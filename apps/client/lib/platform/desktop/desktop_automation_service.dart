@@ -150,19 +150,24 @@ class DesktopAutomationService with WindowListener {
   }
 
   Future<void> _configureAutostart(AppSettings settings) async {
+    if (!LaunchAtLogin.isSupported()) return;
     final info = await PackageInfo.fromPlatform();
-    launchAtStartup.setup(
-      appName: 'ClassSync',
-      appPath: Platform.resolvedExecutable,
-      packageName: info.packageName,
-      args: const ['--startup'],
+    final launchAtLogin = LaunchAtLogin.createWithIdAndDisplayName(
+      info.packageName,
+      'ClassSync',
     );
-    // Refresh existing entries too: older versions used --background and an
-    // upgrade may have moved the executable.
-    if (settings.launchWithWindows) {
-      await launchAtStartup.enable();
-    } else if (await launchAtStartup.isEnabled()) {
-      await launchAtStartup.disable();
+    if (launchAtLogin == null) return;
+    try {
+      launchAtLogin.setProgram(Platform.resolvedExecutable, const [
+        '--startup',
+      ]);
+      if (settings.launchWithWindows) {
+        launchAtLogin.enable();
+      } else if (launchAtLogin.isEnabled) {
+        launchAtLogin.disable();
+      }
+    } finally {
+      launchAtLogin.dispose();
     }
   }
 
