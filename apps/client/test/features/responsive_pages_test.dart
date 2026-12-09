@@ -19,7 +19,7 @@ import 'package:classsync/features/settings/settings_screen.dart';
 import 'package:classsync/features/sync/job_detail_screen.dart';
 import 'package:classsync/features/sync/sync_screen.dart';
 import 'package:drift/native.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 

@@ -6,7 +6,7 @@ import 'package:classsync/core/integrations/relay/account_sync_client.dart';
 import 'package:classsync/core/notifications/classsync_notification_service.dart';
 import 'package:drift/native.dart';
 import 'package:classsync/features/setup/setup_wizard.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
