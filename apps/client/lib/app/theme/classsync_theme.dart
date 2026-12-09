@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 class ClassSyncTheme {
   static const _inkTeal = Color(0xFF24534F);
