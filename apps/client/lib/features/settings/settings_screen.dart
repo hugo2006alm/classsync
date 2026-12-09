@@ -1961,14 +1961,18 @@ Future<void> _exportDiagnostics(
         )
         .toList(),
   };
-  final path = await FilePicker.saveFile(
+  final redacted = SecretRedactor.redact(
+    const JsonEncoder.withIndent('  ').convert(output),
+  );
+  final savedUri = await FilePicker.saveFile(
     dialogTitle: 'Export ClassSync diagnostics',
     fileName: 'classsync-diagnostics.json',
+    bytes: Uint8List.fromList(utf8.encode(redacted)),
   );
-  if (path == null) return;
-  await File(path).writeAsString(
-    SecretRedactor.redact(const JsonEncoder.withIndent('  ').convert(output)),
-  );
+  if (savedUri == null) return;
+  if (savedUri.scheme == 'file') {
+    await File.fromUri(savedUri).writeAsString(redacted);
+  }
   if (context.mounted) {
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Redacted diagnostics exported.')),
