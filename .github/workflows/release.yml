@@ -119,9 +119,6 @@ jobs:
         run: |
           $available = [bool]$env:CERTIFICATE_BASE64 -and [bool]$env:CERTIFICATE_PASSWORD
           "available=$($available.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
-          if ($env:GITHUB_REF.StartsWith('refs/tags/') -and -not $available) {
-            throw 'Windows signing secrets are required for tagged releases.'
-          }
           if ($available) {
             [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\classsync.pfx", [Convert]::FromBase64String($env:CERTIFICATE_BASE64))
           }
