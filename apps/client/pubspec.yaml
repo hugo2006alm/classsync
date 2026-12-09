@@ -50,7 +50,7 @@ dependencies:
   intl: ^0.20.3
   uuid: ^4.6.0
   collection: ^1.19.1
-  file_picker: ^11.0.3
+  file_picker: ^13.6.1
   url_launcher: ^6.3.2
   package_info_plus: ^9.0.1
   connectivity_plus: ^7.3.1
