@@ -52,7 +52,7 @@ dependencies:
   collection: ^1.19.1
   file_picker: ^13.6.1
   url_launcher: ^6.3.2
-  package_info_plus: ^9.0.1
+  package_info_plus: ^10.2.2
   connectivity_plus: ^7.3.1
   path: ^1.9.1
   html: ^0.15.6
