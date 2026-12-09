@@ -14,7 +14,7 @@ import '../../domain/sync/sync_models.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-class DesktopAutomationService with TrayListener, WindowListener {
+class DesktopAutomationService with WindowListener {
   DesktopAutomationService({
     required ProviderContainer container,
     required ClassSyncDatabase database,
@@ -28,9 +28,14 @@ class DesktopAutomationService with TrayListener, WindowListener {
   Timer? _timer;
   List<SyncJob> _jobs = const [];
   AppSettings _settings = AppSettings.defaults;
+  TrayIcon? _trayIcon;
+  Image? _trayIconImage;
+  ListenerId? _trayListenerId;
+  // Keep menu referenced so its native handle stays alive while attached.
+  // ignore: unused_field
+  Menu? _menu;
 
   Future<void> initialize() async {
-    trayManager.addListener(this);
     windowManager.addListener(this);
     final executableDirectory = path.dirname(Platform.resolvedExecutable);
     final iconPath = path.join(
@@ -40,8 +45,25 @@ class DesktopAutomationService with TrayListener, WindowListener {
       'assets',
       'app_icon.ico',
     );
-    await trayManager.setIcon(iconPath);
-    await trayManager.setToolTip('ClassSync');
+    final trayIcon = TrayIcon.create();
+    if (trayIcon != null) {
+      final image =
+          ImageAsset.fromAsset('assets/app_icon.ico') ??
+          Image.fromFile(iconPath);
+      if (image != null) {
+        trayIcon.icon = image;
+        _trayIconImage = image;
+      }
+      trayIcon.setTooltip('ClassSync');
+      trayIcon.setContextMenuTrigger(ContextMenuTrigger.rightClicked);
+      _trayListenerId = trayIcon.addListener((event) {
+        if (event is TrayIconClickedEvent) {
+          _showWindow();
+        }
+      });
+      trayIcon.setVisible(true);
+      _trayIcon = trayIcon;
+    }
     _jobsSubscription = _database.watchJobs().listen((jobs) {
       _jobs = jobs;
       _updateMenu();
@@ -60,35 +82,71 @@ class DesktopAutomationService with TrayListener, WindowListener {
     _timer?.cancel();
     await _jobsSubscription?.cancel();
     await _settingsSubscription?.cancel();
-    trayManager.removeListener(this);
+    final trayIcon = _trayIcon;
+    final listenerId = _trayListenerId;
+    if (trayIcon != null && listenerId != null) {
+      trayIcon.removeListener(listenerId);
+    }
+    _trayListenerId = null;
+    _menu = null;
+    _trayIconImage?.dispose();
+    _trayIconImage = null;
+    _trayIcon?.dispose();
+    _trayIcon = null;
     windowManager.removeListener(this);
   }
 
   Future<void> _updateMenu() async {
+    final trayIcon = _trayIcon;
+    if (trayIcon == null) return;
     final pending = _jobs.where((job) => !job.status.isTerminal).length;
     final lastSync = await _database.readCursor('sync_run_completed');
     final lastLabel = lastSync == null
         ? 'Last sync: never'
         : 'Last sync: ${lastSync.toLocal().hour.toString().padLeft(2, '0')}:${lastSync.toLocal().minute.toString().padLeft(2, '0')}';
-    await trayManager.setContextMenu(
-      Menu(
-        items: [
-          MenuItem(key: 'open', label: 'Open ClassSync'),
-          MenuItem(key: 'sync', label: 'Sync now'),
-          MenuItem(
-            key: 'pause',
-            label: _settings.automaticSync
-                ? 'Pause automation'
-                : 'Resume automation',
-          ),
-          MenuItem.separator(),
-          MenuItem(key: 'last_sync', label: lastLabel, disabled: true),
-          MenuItem(key: 'pending', label: 'Pending: $pending', disabled: true),
-          MenuItem.separator(),
-          MenuItem(key: 'quit', label: 'Quit'),
-        ],
-      ),
+    final menu = Menu.create();
+    if (menu == null) return;
+
+    void addItem(
+      String label, {
+      void Function()? onClick,
+      bool enabled = true,
+    }) {
+      final item = MenuItem.createWithLabelAndType(label, MenuItemType.normal);
+      if (item == null) return;
+      item.isEnabled = enabled;
+      if (onClick != null) {
+        item.addListener((event) {
+          if (event is MenuItemClickedEvent) {
+            onClick();
+          }
+        });
+      }
+      menu.addItem(item);
+    }
+
+    addItem('Open ClassSync', onClick: _showWindow);
+    addItem(
+      'Sync now',
+      onClick: () {
+        _container.read(syncControllerProvider.notifier).run(SyncReason.manual);
+      },
     );
+    addItem(
+      _settings.automaticSync ? 'Pause automation' : 'Resume automation',
+      onClick: () {
+        _database.saveSettings(
+          _settings.copyWith(automaticSync: !_settings.automaticSync),
+        );
+      },
+    );
+    menu.addSeparator();
+    addItem(lastLabel, enabled: false);
+    addItem('Pending: $pending', enabled: false);
+    menu.addSeparator();
+    addItem('Quit', onClick: _quit);
+    trayIcon.setContextMenu(menu);
+    _menu = menu;
   }
 
   Future<void> _configureAutostart(AppSettings settings) async {
@@ -125,31 +183,8 @@ class DesktopAutomationService with TrayListener, WindowListener {
     await windowManager.focus();
   }
 
-  @override
-  void onTrayIconMouseDown() => _showWindow();
-
-  @override
-  void onTrayIconRightMouseDown() => trayManager.popUpContextMenu();
-
-  @override
-  void onTrayMenuItemClick(MenuItem menuItem) {
-    switch (menuItem.key) {
-      case 'open':
-        _showWindow();
-      case 'sync':
-        _container.read(syncControllerProvider.notifier).run(SyncReason.manual);
-      case 'pause':
-        _database.saveSettings(
-          _settings.copyWith(automaticSync: !_settings.automaticSync),
-        );
-      case 'quit':
-        _quit();
-    }
-  }
-
   Future<void> _quit() async {
     await dispose();
-    await trayManager.destroy();
     await windowManager.setPreventClose(false);
     await windowManager.destroy();
   }
