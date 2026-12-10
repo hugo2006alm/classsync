@@ -1,8 +1,9 @@
 # iOS preview on SideStore
 
 ClassSync's iOS preview uses the shared Flutter client and a device IPA built on
-GitHub's macOS runners. The macOS workflow packages an unsigned ARM64 build.
-SideStore signs it with your Apple Account before installation. The bundle ID in
+GitHub's macOS runners. The workflow packages an ad-hoc-signed ARM64 build
+with the timetable widget. SideStore re-signs it with your Apple Account
+before installation. The bundle ID in
 the IPA is `app.classsync.classsync`. Keep the same Apple Account and SideStore
 app identity for in-place updates.
 
@@ -26,8 +27,13 @@ app identity for in-place updates.
    against the release's `SHA256SUMS.txt` or the Actions checksum artifact. In
    PowerShell, use `Get-FileHash .\ClassSync-iOS.ipa -Algorithm SHA256`.
 6. Save the IPA to Files on the iPhone. With LocalDevVPN running, open SideStore,
-   go to **My Apps**, tap **+**, and select the IPA. Open ClassSync and join your
-   existing account using your recovery code, or complete setup on the device.
+   go to **My Apps**, tap **+**, and select the IPA. When SideStore asks about
+   extensions, choose **Keep App Extensions (Register App ID for Each
+   Extension)** to keep ClassSyncWidget with its own profile. Open ClassSync
+   and complete setup or join your existing account.
+7. On iOS 17 or later, add **ClassSync** from the Home Screen or Lock Screen
+   widget gallery. Open ClassSync after syncing your timetable so it can write
+   the widget's shared cache.
 
 A free Personal Team profile lasts seven days. Refresh SideStore and ClassSync
 before the counters expire. Personal Teams have limited app slots and App IDs,
@@ -41,8 +47,8 @@ ClassSync checks GitHub for an iOS release. Open the release from the prompt or
 through SideStore. Checksum verification is manual on iOS. The release workflow
 also generates a source at
 [GitHub Releases](https://github.com/hugo2006alm/classsync/releases/latest/download/sidestore-source.json).
-This URL becomes available after the first release containing the iOS assets.
-Add it under **Sources** in SideStore or keep using the IPA directly.
+Add it under **Sources** in SideStore to install and update the same IPA.
+If prompted when updating, keep ClassSyncWidget with its individual profile.
 
 If ClassSync expires, restore SideStore with iloader if necessary and refresh
 ClassSync in place with the same Apple Account. If Apple invalidates the pairing
@@ -56,26 +62,24 @@ Local-only transcripts and unsynced data require separate preservation.
 
 ## Platform capabilities
 
-| Capability | Android | iOS SideStore | iOS widget configuration |
-| --- | --- | --- | --- |
-| Shared processing, Library, Recordings, SQLite | Shared client | Shared client, device validation pending | Shared client |
-| Pairing and encrypted device sync | Supported | Shared foreground sync, device validation pending | Same |
-| Local notifications | Supported | Supported by the adapter, device validation pending | Same |
-| Automatic work | FCM and WorkManager | Launch and resume, subject to user settings | Same |
-| Push and scheduled background processing | FCM and WorkManager | Unavailable in the current build | Future integration |
-| Timetable widget | Home screen | Unavailable in the free IPA | WidgetKit with a provisioned App Group |
-| Themes | Follows system | System, Light, Dark | Widget follows system rendering |
-| Updates | Verified APK and Android installer | IPA via SideStore | Depends on signing and distribution |
+| Capability | Android | iOS SideStore |
+| --- | --- | --- |
+| Shared processing, Library, Recordings, SQLite | Shared client | Shared client, device validation pending |
+| Pairing and encrypted device sync | Supported | Shared foreground sync, device validation pending |
+| Local notifications | Supported | Supported by the adapter, device validation pending |
+| Automatic work | FCM and WorkManager | Launch and resume, subject to user settings |
+| Push and scheduled background processing | FCM and WorkManager | Unavailable |
+| Timetable widget | Home Screen | Home Screen and Lock Screen on iOS 17+, with a provisioned App Group |
+| Themes | Follows system | System, Light, Dark. The widget follows system rendering. |
+| Updates | Verified APK and Android installer | IPA via SideStore |
 
-The free IPA has no WidgetKit extension, App Group, or APNs entitlement. Its
-foreground processing, local notifications and Keychain access use the standard
-client adapters. Windows can continue unattended processing independently of
-the phone.
+The iOS build uses foreground processing and local notifications. Windows can
+continue unattended processing independently of the phone.
 
 For an App Group build, run `ruby tool/enable_ios_widgets.rb` from
 `apps/client` before building on macOS. The script adds the extension to the
 local Xcode project. Provision both the app and extension under the same team
-and register `group.app.classsync.classsync`. This configuration targets iOS
+and register `group.app.classsync.classsync`. The extension targets iOS
 17 or later and shares a bounded, atomically written timetable cache with the
 widget. No credentials, transcript content, or summaries enter the container.
 The small and Lock Screen widgets prioritise the current class. Medium shows
@@ -112,7 +116,7 @@ and [SideStore sources](https://docs.sidestore.io/docs/advanced/app-sources).
 
 The **iOS package** Actions run builds two separate test artifacts. Each ZIP
 contains an ARM64 device IPA and its SHA-256 file. The regular
-`ClassSync-iOS` artifact remains the fallback and is the release input.
+`ClassSync-iOS` artifact includes the timetable widget and is the release input.
 The experiments require iOS 17 or later for the extension.
 
 | Artifact | What a physical test can establish |
@@ -159,10 +163,10 @@ The experiments require iOS 17 or later for the extension.
    sync timetable** means the extension found a container but could not
    read a valid snapshot. Report status and versions without sharing your
    timetable, Apple Account details, profile or certificate.
-7. To roll back, install the regular **ClassSync-iOS** IPA over the same app
-   with the same account and identity. The fallback has no embedded
-   extension. If a sideloader offers only a fresh install, stop before
-   deleting the installed app.
+7. To return to the release configuration, install the regular
+   **ClassSync-iOS** IPA over the same app with the same account and identity.
+   If a sideloader offers only a fresh install, stop before deleting the
+   installed app.
 
 ### Signing diagnosis and next options
 
