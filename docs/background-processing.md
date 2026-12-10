@@ -44,5 +44,5 @@ while the app is foregrounded; otherwise the durable retry plan continues.
 macOS has network-client entitlement and CI compile coverage, but remains
 preview-only. The iOS SideStore configuration uses the existing launch and resume
 pipeline and local notifications. It does not request APNs or background modes.
-The separate App Group configuration adds a WidgetKit timeline for cached
-timetable data. See [iOS distribution](ios.md).
+The SideStore build includes a WidgetKit timeline for cached timetable data
+using an App Group. See [iOS distribution](ios.md).

@@ -34,13 +34,19 @@ jobs:
           sudo xcode-select -s /Applications/Xcode_26.5.app
           xcodebuild -version
       - run: flutter pub get
-      - run: flutter build ios --release --no-codesign
+      - name: Prepare Flutter's device build and Swift packages
+        run: flutter build ios --release --no-codesign
+      - name: Configure the timetable widget
+        run: ruby tool/enable_ios_widgets.rb app-group
+      - name: Build device app with WidgetKit
+        run: flutter build ios --release --no-codesign
       - name: Verify device bundle and package for SideStore
         run: bash tool/package_ios.sh
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: ClassSync-iOS
           path: apps/client/build/ios/dist/ClassSync-iOS.ipa
+          if-no-files-found: error
       - name: Upload test checksum
         if: github.event_name != 'push'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -53,7 +59,6 @@ jobs:
           swiftc ios/ClassSyncWidget/TimetableWidget{Schedule,Storage}.swift \
             tool/test_ios_widgets.swift -o "$RUNNER_TEMP/test-ios-widgets"
           "$RUNNER_TEMP/test-ios-widgets"
-          ruby tool/enable_ios_widgets.rb
           flutter build ios --simulator --debug
           app=build/ios/iphonesimulator/Runner.app
           widget="$app/PlugIns/ClassSyncWidget.appex"
