@@ -71,6 +71,27 @@ jobs:
         working-directory: apps/client
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      # Git for Windows no longer bundles unzip on newer hosted images.
+      # Keep the pinned Flutter action and use Windows' ZIP-capable tar if needed.
+      - name: Provide ZIP extraction for Flutter on Windows
+        shell: bash
+        run: |
+          if command -v unzip >/dev/null 2>&1; then
+            exit 0
+          fi
+          shim_dir="$(mktemp -d "$RUNNER_TEMP/flutter-unzip.XXXXXX")"
+          cat >"$shim_dir/unzip" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [[ $# -ne 5 || $1 != -q || $2 != -o || $4 != -d ]]; then
+            echo "Unexpected ZIP extraction arguments from the pinned Flutter action" >&2
+            exit 64
+          fi
+          exec "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" \
+            -xf "$(cygpath -w "$3")" -C "$(cygpath -w "$5")"
+          SH
+          chmod +x "$shim_dir/unzip"
+          cygpath -w "$shim_dir" >>"$GITHUB_PATH"
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
         with:
           channel: stable
