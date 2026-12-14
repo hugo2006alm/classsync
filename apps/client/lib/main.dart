@@ -4,7 +4,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
-import 'package:window_manager/window_manager.dart';
+// Compatibility bridge for window_manager 0.6+: migrate to nativeapi separately.
+import 'package:window_manager/legacy.dart';
 
 import 'app/classsync_app.dart';
 import 'app/router/app_router.dart';
@@ -41,19 +42,26 @@ Future<void> main(List<String> arguments) async {
   );
 
   if (Platform.isWindows || Platform.isMacOS) {
+    // ignore: deprecated_member_use
     await windowManager.ensureInitialized();
+    // ignore: deprecated_member_use
     const options = WindowOptions(
       size: Size(1280, 820),
       minimumSize: Size(720, 600),
       center: true,
       title: 'ClassSync',
     );
+    // ignore: deprecated_member_use
     await windowManager.waitUntilReadyToShow(options, () async {
       if (shouldStartHidden(arguments, settings)) {
+        // ignore: deprecated_member_use
         await windowManager.hide();
+        // ignore: deprecated_member_use
         await windowManager.setSkipTaskbar(true);
       } else {
+        // ignore: deprecated_member_use
         await windowManager.show();
+        // ignore: deprecated_member_use
         await windowManager.focus();
       }
     });
