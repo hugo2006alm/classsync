@@ -5,7 +5,8 @@ import 'package:launch_at_startup/launch_at_startup.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path/path.dart' as path;
 import 'package:tray_manager/tray_manager.dart';
-import 'package:window_manager/window_manager.dart';
+// Compatibility bridge for window_manager 0.6+: migrate to nativeapi separately.
+import 'package:window_manager/legacy.dart';
 
 import '../../core/database/classsync_database.dart';
 import '../../core/providers.dart';
@@ -14,6 +15,7 @@ import '../../domain/sync/sync_models.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+// ignore: deprecated_member_use
 class DesktopAutomationService with WindowListener {
   DesktopAutomationService({
     required ProviderContainer container,
@@ -36,6 +38,7 @@ class DesktopAutomationService with WindowListener {
   Menu? _menu;
 
   Future<void> initialize() async {
+    // ignore: deprecated_member_use
     windowManager.addListener(this);
     final executableDirectory = path.dirname(Platform.resolvedExecutable);
     final iconPath = path.join(
@@ -74,6 +77,7 @@ class DesktopAutomationService with WindowListener {
       _configureTimer(settings);
       _updateMenu();
     });
+    // ignore: deprecated_member_use
     await windowManager.setPreventClose(true);
     await _updateMenu();
   }
@@ -93,6 +97,7 @@ class DesktopAutomationService with WindowListener {
     _trayIconImage = null;
     _trayIcon?.dispose();
     _trayIcon = null;
+    // ignore: deprecated_member_use
     windowManager.removeListener(this);
   }
 
@@ -182,21 +187,29 @@ class DesktopAutomationService with WindowListener {
   }
 
   Future<void> _showWindow() async {
+    // ignore: deprecated_member_use
     await windowManager.show();
+    // ignore: deprecated_member_use
     await windowManager.setSkipTaskbar(false);
+    // ignore: deprecated_member_use
     await windowManager.restore();
+    // ignore: deprecated_member_use
     await windowManager.focus();
   }
 
   Future<void> _quit() async {
     await dispose();
+    // ignore: deprecated_member_use
     await windowManager.setPreventClose(false);
+    // ignore: deprecated_member_use
     await windowManager.destroy();
   }
 
   @override
   void onWindowClose() async {
+    // ignore: deprecated_member_use
     await windowManager.hide();
+    // ignore: deprecated_member_use
     await windowManager.setSkipTaskbar(true);
   }
 }
