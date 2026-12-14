@@ -54,12 +54,22 @@ enum _SettingsCategory {
   diagnostics,
 }
 
-class _SettingsBody extends ConsumerWidget {
+class _SettingsBody extends ConsumerStatefulWidget {
   const _SettingsBody({required this.settings});
   final AppSettings settings;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_SettingsBody> createState() => _SettingsBodyState();
+}
+
+class _SettingsBodyState extends ConsumerState<_SettingsBody> {
+  _SettingsCategory _selected = _SettingsCategory.connections;
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = widget.settings;
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
     final destinations =
         <
           ({
@@ -100,7 +110,7 @@ class _SettingsBody extends ConsumerWidget {
             ),
           (
             category: _SettingsCategory.ai,
-            icon: Icons.auto_awesome_rounded,
+            icon: Icons.auto_awesome_outlined,
             title: 'AI & summaries',
             subtitle: 'Models, detail, language, and classification',
           ),
@@ -123,15 +133,23 @@ class _SettingsBody extends ConsumerWidget {
             subtitle: 'Queue health and redacted export',
           ),
         ];
-    return Card(
+
+    Widget buildList({required bool wide}) => Material(
+      color: scheme.surfaceContainerLowest,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
       clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
           if (Platform.isIOS) ...[
             ListTile(
-              minTileHeight: 72,
-              leading: const CircleAvatar(
-                child: Icon(Icons.brightness_6_rounded),
+              minTileHeight: 64,
+              leading: Icon(
+                Icons.brightness_6_outlined,
+                size: 20,
+                color: scheme.onSurfaceVariant,
               ),
               title: const Text('Appearance'),
               trailing: DropdownButton<ThemeMode>(
@@ -163,27 +181,110 @@ class _SettingsBody extends ConsumerWidget {
                 },
               ),
             ),
-            const Divider(height: 1),
+            Divider(height: 1, color: scheme.outlineVariant),
           ],
           for (var index = 0; index < destinations.length; index++) ...[
-            ListTile(
-              minTileHeight: 72,
-              leading: CircleAvatar(child: Icon(destinations[index].icon)),
-              title: Text(destinations[index].title),
-              subtitle: Text(destinations[index].subtitle),
-              trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => _SettingsCategoryPage(
-                    category: destinations[index].category,
+            Builder(
+              builder: (context) {
+                final item = destinations[index];
+                final selected = wide && _selected == item.category;
+                return Material(
+                  color: selected
+                      ? scheme.primaryContainer
+                      : Colors.transparent,
+                  child: InkWell(
+                    onTap: () {
+                      if (wide) {
+                        setState(() => _selected = item.category);
+                      } else {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) =>
+                                _SettingsCategoryPage(category: item.category),
+                          ),
+                        );
+                      }
+                    },
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: wide ? 13 : 15,
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            item.icon,
+                            size: 19,
+                            color: selected
+                                ? scheme.onPrimaryContainer
+                                : scheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  item.title,
+                                  style: text.titleSmall?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                    color: selected
+                                        ? scheme.onPrimaryContainer
+                                        : scheme.onSurface,
+                                  ),
+                                ),
+                                if (!wide) ...[
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    item.subtitle,
+                                    style: text.bodySmall?.copyWith(
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                          if (!wide) ...[
+                            const SizedBox(width: 8),
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              size: 19,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
                   ),
-                ),
-              ),
+                );
+              },
             ),
-            if (index < destinations.length - 1) const Divider(height: 1),
+            if (index < destinations.length - 1)
+              Divider(height: 1, color: scheme.outlineVariant),
           ],
         ],
       ),
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final wide = constraints.maxWidth >= 860;
+        if (!wide) return buildList(wide: false);
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(width: 272, child: buildList(wide: true)),
+            const SizedBox(width: 24),
+            Expanded(
+              child: _SettingsDetailBody(
+                settings: settings,
+                category: _selected,
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }

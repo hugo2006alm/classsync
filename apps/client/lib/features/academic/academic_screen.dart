@@ -153,26 +153,36 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
               ),
               const SizedBox(height: 12),
             ],
-            if (refresh.running)
-              Text(
-                'Updating ${refresh.stage ?? 'academic sources'}…',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            if (_section == 1)
-              Text(
-                'Stored locally · Available offline',
-                style: Theme.of(context).textTheme.bodySmall,
-              )
-            else if (updated != null)
-              Text(
-                'Last updated ${DateFormat.MMMd().add_Hm().format(updated.toLocal())} · Available offline',
-                style: Theme.of(context).textTheme.bodySmall,
-              )
-            else
-              Text(
-                'Not updated yet · Refresh to load this section',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
+            Row(
+              children: [
+                Icon(
+                  refresh.running
+                      ? Icons.sync_rounded
+                      : _section == 1
+                      ? Icons.offline_pin_outlined
+                      : updated != null
+                      ? Icons.cloud_done_outlined
+                      : Icons.schedule_rounded,
+                  size: 15,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    refresh.running
+                        ? 'Updating ${refresh.stage ?? 'academic sources'}…'
+                        : _section == 1
+                        ? 'Stored locally · Available offline'
+                        : updated != null
+                        ? 'Last updated ${DateFormat.MMMd().add_Hm().format(updated.toLocal())} · Available offline'
+                        : 'Not updated yet · Refresh to load this section',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
+            ),
             if (refresh.errors.isNotEmpty)
               ExpansionTile(
                 tilePadding: EdgeInsets.zero,
@@ -1739,10 +1749,29 @@ class _Banner extends StatelessWidget {
   final String text;
 
   @override
-  Widget build(BuildContext context) => Card(
-    color: Theme.of(context).colorScheme.surfaceContainerHigh,
-    child: ListTile(leading: Icon(icon), title: Text(text)),
-  );
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(icon, size: 19, color: scheme.onSurfaceVariant),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(text, style: Theme.of(context).textTheme.bodyMedium),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _TimetableSection extends StatelessWidget {

@@ -113,7 +113,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('No ClassSync account'), findsNothing);
-    expect(find.textContaining('Good '), findsOneWidget);
+    expect(find.text('Study desk'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

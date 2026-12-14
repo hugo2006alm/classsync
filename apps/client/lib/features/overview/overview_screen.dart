@@ -13,6 +13,7 @@ import '../../domain/sync/sync_coordinator.dart';
 import '../../domain/sync/sync_models.dart';
 import '../shared/page_frame.dart';
 import '../shared/status_badge.dart';
+import '../sync/lecture_connectivity.dart';
 
 class OverviewScreen extends ConsumerStatefulWidget {
   const OverviewScreen({super.key, this.clock = DateTime.now});
@@ -57,6 +58,7 @@ class _OverviewScreenState extends ConsumerState<OverviewScreen>
         .valueOrNull
         ?.displayName
         .trim();
+    final offline = ref.watch(lectureOfflineProvider).valueOrNull == true;
     final syncState = ref.watch(syncControllerProvider);
     final semester = AcademicSemester.derive(subjects);
     final pending = jobs
@@ -97,65 +99,183 @@ class _OverviewScreenState extends ConsumerState<OverviewScreen>
     final showSyncHealth =
         attention + failures > 0 || syncState.isLoading || syncState.hasError;
 
+    final subtitleParts = [
+      semester?.label ?? 'University overview',
+      if (displayName != null && displayName.isNotEmpty) displayName,
+    ];
+
+    final nextClassWidget = choices.isEmpty
+        ? null
+        : _NextClassCard(
+            slot: choices[index],
+            isCurrent: !choices[index].start.isAfter(now),
+            onPrevious: index > 0
+                ? () => setState(
+                    () => _selectedClassId = choices[index - 1].externalId,
+                  )
+                : null,
+            onNext: index + 1 < choices.length
+                ? () => setState(
+                    () => _selectedClassId = choices[index + 1].externalId,
+                  )
+                : null,
+            showNavigation: choices.length > 1,
+          );
+
+    final healthWidget = showSyncHealth
+        ? _SyncHealthCard(
+            attention: attention,
+            failures: failures,
+            pending: pending,
+            state: syncState,
+          )
+        : null;
+
+    final offlineBanner = offline ? const _OfflineStrip() : null;
+
+    final generalWidget = _GeneralInfo(
+      activeClasses: subjects.length,
+      pending: pending,
+      processing: processing,
+      needsAttention: attention + failures,
+    );
+
+    final summariesWidget = _RecentSummaries(jobs: recent);
+
     return PageFrame(
-      title:
-          '${_greeting()}, ${displayName?.isNotEmpty == true ? displayName : 'ClassSync'}',
-      subtitle: semester?.label ?? 'University overview',
+      title: 'Study desk',
+      subtitle: subtitleParts.join(' · '),
       actions: [
         FilledButton.icon(
           onPressed: syncState.isLoading
               ? null
-              : () => ref
-                    .read(syncControllerProvider.notifier)
-                    .run(SyncReason.manual),
+              : () async {
+                  await ref
+                      .read(syncControllerProvider.notifier)
+                      .run(SyncReason.manual);
+                  if (!context.mounted) return;
+                  final nextState = ref.read(syncControllerProvider);
+                  final messenger = ScaffoldMessenger.of(context);
+                  messenger.hideCurrentSnackBar();
+                  if (nextState.hasError) {
+                    messenger.showSnackBar(
+                      SnackBar(
+                        content: Text('Sync failed: ${nextState.error}'),
+                        action: SnackBarAction(
+                          label: 'Open queue',
+                          onPressed: () => context.go('/sync'),
+                        ),
+                      ),
+                    );
+                  } else if (nextState.valueOrNull case final result?) {
+                    final summary =
+                        result.discovered == 0 &&
+                            result.processed == 0 &&
+                            result.failed == 0
+                        ? 'Sync complete · Everything is up to date.'
+                        : 'Sync complete · ${result.discovered} discovered · ${result.processed} processed'
+                              '${result.failed > 0 ? ' · ${result.failed} failed' : ''}';
+                    messenger.showSnackBar(SnackBar(content: Text(summary)));
+                  }
+                },
           icon: syncState.isLoading
               ? const SizedBox.square(
-                  dimension: 18,
+                  dimension: 16,
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
-              : const Icon(Icons.sync_rounded),
+              : const Icon(Icons.sync_rounded, size: 18),
           label: const Text('Sync now'),
         ),
       ],
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (choices.isNotEmpty) ...[
-            _NextClassCard(
-              slot: choices[index],
-              isCurrent: !choices[index].start.isAfter(now),
-              onPrevious: index > 0
-                  ? () => setState(
-                      () => _selectedClassId = choices[index - 1].externalId,
-                    )
-                  : null,
-              onNext: index + 1 < choices.length
-                  ? () => setState(
-                      () => _selectedClassId = choices[index + 1].externalId,
-                    )
-                  : null,
-              showNavigation: choices.length > 1,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final wide = constraints.maxWidth >= 860 && nextClassWidget != null;
+          if (!wide) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (offlineBanner != null) ...[
+                  offlineBanner,
+                  const SizedBox(height: 16),
+                ],
+                if (nextClassWidget != null) ...[
+                  nextClassWidget,
+                  const SizedBox(height: 20),
+                ],
+                if (healthWidget != null) ...[
+                  healthWidget,
+                  const SizedBox(height: 20),
+                ],
+                generalWidget,
+                const SizedBox(height: 24),
+                summariesWidget,
+              ],
+            );
+          }
+
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                flex: 7,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (offlineBanner != null) ...[
+                      offlineBanner,
+                      const SizedBox(height: 16),
+                    ],
+                    if (healthWidget != null) ...[
+                      healthWidget,
+                      const SizedBox(height: 20),
+                    ],
+                    summariesWidget,
+                    const SizedBox(height: 24),
+                    generalWidget,
+                  ],
+                ),
+              ),
+              const SizedBox(width: 24),
+              Expanded(flex: 4, child: nextClassWidget),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _OfflineStrip extends StatelessWidget {
+  const _OfflineStrip();
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: [
+            Icon(
+              Icons.wifi_off_rounded,
+              size: 18,
+              color: scheme.onSurfaceVariant,
             ),
-            const SizedBox(height: 20),
-          ],
-          if (showSyncHealth) ...[
-            _SyncHealthCard(
-              attention: attention,
-              failures: failures,
-              pending: pending,
-              state: syncState,
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Offline · Saved summaries remain readable locally. Sync resumes when back online.',
+                style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+              ),
             ),
-            const SizedBox(height: 20),
           ],
-          _GeneralInfo(
-            activeClasses: subjects.length,
-            pending: pending,
-            processing: processing,
-            needsAttention: attention + failures,
-          ),
-          const SizedBox(height: 28),
-          _RecentSummaries(jobs: recent),
-        ],
+        ),
       ),
     );
   }
@@ -176,48 +296,114 @@ class _SyncHealthCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final hasIssue = attention + failures > 0;
+    final text = Theme.of(context).textTheme;
+    final hasIssue = attention + failures > 0 || state.hasError;
     final title = state.isLoading
         ? 'Syncing lectures'
         : hasIssue
-        ? '${attention + failures} items need attention'
+        ? '${attention + failures} ${attention + failures == 1 ? 'item needs' : 'items need'} attention'
         : pending > 0
         ? '$pending transcripts waiting'
         : 'All caught up';
+
+    final breakdown = <String>[
+      if (attention > 0) '$attention needs review',
+      if (failures > 0) '$failures failed',
+    ];
     final message = state.when(
       loading: () => 'Checking relay, Fireflies, and local queue.',
       error: (error, stack) => error.toString(),
-      data: (result) => result == null
-          ? 'ClassSync will stay quiet while everything is healthy.'
-          : '${result.discovered} discovered · ${result.processed} processed · ${result.failed} failed',
+      data: (result) {
+        if (breakdown.isNotEmpty) {
+          return '${breakdown.join(' · ')}. Open the lecture queue to resolve.';
+        }
+        return result == null
+            ? 'ClassSync stays quiet while everything is healthy.'
+            : '${result.discovered} discovered · ${result.processed} processed · ${result.failed} failed';
+      },
     );
-    return Card(
-      color: hasIssue ? scheme.errorContainer : scheme.primaryContainer,
+
+    final fg = hasIssue ? scheme.onErrorContainer : scheme.onPrimaryContainer;
+    final bg = hasIssue
+        ? scheme.errorContainer.withValues(alpha: 0.65)
+        : scheme.primaryContainer;
+    final border = hasIssue
+        ? scheme.error.withValues(alpha: 0.35)
+        : scheme.primary.withValues(alpha: 0.25);
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: border),
+      ),
       child: Padding(
-        padding: const EdgeInsets.all(22),
-        child: Row(
-          children: [
-            Icon(
-              hasIssue
-                  ? Icons.notifications_active_rounded
-                  : Icons.check_circle_rounded,
-              size: 34,
-              color: hasIssue
-                  ? scheme.onErrorContainer
-                  : scheme.onPrimaryContainer,
-            ),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Column(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final compact = constraints.maxWidth < 420;
+            final actionButton = hasIssue
+                ? OutlinedButton(
+                    onPressed: () => context.go('/sync'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: fg,
+                      side: BorderSide(color: fg.withValues(alpha: 0.35)),
+                    ),
+                    child: const Text('Review queue'),
+                  )
+                : null;
+            final summaryRow = Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Icon(
+                    hasIssue
+                        ? Icons.rule_rounded
+                        : Icons.check_circle_outline_rounded,
+                    size: 20,
+                    color: fg,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(title, style: text.titleMedium?.copyWith(color: fg)),
+                      const SizedBox(height: 2),
+                      Text(
+                        message,
+                        style: text.bodySmall?.copyWith(
+                          color: fg.withValues(alpha: 0.9),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            );
+            if (compact || actionButton == null) {
+              return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(title, style: Theme.of(context).textTheme.titleLarge),
-                  const SizedBox(height: 4),
-                  Text(message),
+                  summaryRow,
+                  if (actionButton != null) ...[
+                    const SizedBox(height: 12),
+                    actionButton,
+                  ],
                 ],
-              ),
-            ),
-          ],
+              );
+            }
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(child: summaryRow),
+                const SizedBox(width: 12),
+                actionButton,
+              ],
+            );
+          },
         ),
       ),
     );
@@ -241,64 +427,101 @@ class _NextClassCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
     final details = [
       if (slot.lessonType?.trim().isNotEmpty == true) slot.lessonType!,
       if (slot.className?.trim().isNotEmpty == true) slot.className!,
       if (slot.room?.trim().isNotEmpty == true) 'Room ${slot.room!}',
       if (slot.lecturer?.trim().isNotEmpty == true) 'Teacher ${slot.lecturer!}',
     ];
-    return Card(
-      color: Theme.of(context).colorScheme.primaryContainer,
+    final dayLabel = DateFormat.EEEE().add_MMMd().format(slot.start.toLocal());
+    final timeLabel =
+        '${DateFormat.Hm().format(slot.start.toLocal())}–${DateFormat.Hm().format(slot.end.toLocal())}';
+
+    return Material(
+      color: scheme.surfaceContainerLowest,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(
+          color: isCurrent
+              ? scheme.primary.withValues(alpha: 0.5)
+              : scheme.outlineVariant,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
       child: InkWell(
-        borderRadius: BorderRadius.circular(12),
         onTap: () => context.go('/academic?section=0'),
         child: Padding(
-          padding: const EdgeInsets.all(22),
-          child: Row(
+          padding: const EdgeInsets.all(20),
+          child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Icon(Icons.event_available_rounded, size: 36),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
+              Row(
+                children: [
+                  Icon(
+                    isCurrent
+                        ? Icons.schedule_rounded
+                        : Icons.event_available_outlined,
+                    size: 16,
+                    color: scheme.primary,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
                       isCurrent ? 'Current class' : 'Next class',
-                      style: Theme.of(context).textTheme.labelLarge,
+                      style: text.labelLarge?.copyWith(color: scheme.primary),
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      slot.subjectName,
-                      style: Theme.of(context).textTheme.headlineSmall,
+                  ),
+                  Text(
+                    'Timetable',
+                    style: text.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
                     ),
-                    const SizedBox(height: 6),
-                    Text(
-                      '${DateFormat.EEEE().add_MMMd().format(slot.start.toLocal())} · ${DateFormat.Hm().format(slot.start.toLocal())}–${DateFormat.Hm().format(slot.end.toLocal())}',
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    Icons.arrow_forward_rounded,
+                    size: 16,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Text(slot.subjectName, style: text.headlineSmall),
+              const SizedBox(height: 8),
+              Text(
+                '$dayLabel · $timeLabel',
+                style: text.bodyMedium?.copyWith(fontWeight: FontWeight.w500),
+              ),
+              if (details.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(
+                  details.join(' · '),
+                  style: text.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+              if (showNavigation) ...[
+                const SizedBox(height: 12),
+                Divider(height: 1, color: scheme.outlineVariant),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    IconButton(
+                      tooltip: 'Previous class',
+                      onPressed: onPrevious,
+                      icon: const Icon(Icons.chevron_left),
                     ),
-                    if (details.isNotEmpty) ...[
-                      const SizedBox(height: 4),
-                      Text(details.join(' · ')),
-                    ],
-                    if (showNavigation)
-                      Wrap(
-                        children: [
-                          IconButton(
-                            tooltip: 'Previous class',
-                            onPressed: onPrevious,
-                            icon: const Icon(Icons.chevron_left),
-                          ),
-                          IconButton(
-                            tooltip: 'Following class',
-                            onPressed: onNext,
-                            icon: const Icon(Icons.chevron_right),
-                          ),
-                        ],
-                      ),
+                    IconButton(
+                      tooltip: 'Following class',
+                      onPressed: onNext,
+                      icon: const Icon(Icons.chevron_right),
+                    ),
                   ],
                 ),
-              ),
-              const Icon(Icons.chevron_right_rounded),
+              ],
             ],
           ),
         ),
@@ -321,70 +544,113 @@ class _GeneralInfo extends StatelessWidget {
   final int needsAttention;
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      const SectionHeader('General'),
-      Card(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-          child: Wrap(
-            spacing: 22,
-            runSpacing: 12,
-            children: [
-              _CompactMetric(
-                icon: Icons.school_outlined,
-                label:
-                    '$activeClasses active ${activeClasses == 1 ? 'class' : 'classes'}',
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SectionHeader('General'),
+        Material(
+          color: scheme.surfaceContainerLowest,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(color: scheme.outlineVariant),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: SizedBox(
+            width: double.infinity,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  _CompactMetric(
+                    icon: Icons.school_outlined,
+                    label:
+                        '$activeClasses active ${activeClasses == 1 ? 'class' : 'classes'}',
+                    tooltip: 'Open classes',
+                    onTap: () => context.go('/classes'),
+                  ),
+                  if (pending > 0)
+                    _CompactMetric(
+                      icon: Icons.schedule_rounded,
+                      label: '$pending pending',
+                      tooltip: 'Open lecture queue',
+                      onTap: () => context.go('/sync'),
+                    ),
+                  if (processing > 0)
+                    _CompactMetric(
+                      icon: Icons.autorenew_rounded,
+                      label: '$processing processing',
+                      tooltip: 'Open lecture queue',
+                      onTap: () => context.go('/sync'),
+                    ),
+                  _CompactMetric(
+                    icon: needsAttention > 0
+                        ? Icons.warning_amber_rounded
+                        : Icons.check_circle_outline_rounded,
+                    label: needsAttention > 0
+                        ? '$needsAttention need attention'
+                        : 'Sync healthy',
+                    color: needsAttention > 0 ? scheme.error : scheme.primary,
+                    tooltip: 'Open lecture queue',
+                    onTap: () => context.go('/sync'),
+                  ),
+                ],
               ),
-              if (pending > 0)
-                _CompactMetric(
-                  icon: Icons.schedule_rounded,
-                  label: '$pending pending',
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _CompactMetric extends StatelessWidget {
+  const _CompactMetric({
+    required this.icon,
+    required this.label,
+    required this.tooltip,
+    required this.onTap,
+    this.color,
+  });
+
+  final IconData icon;
+  final String label;
+  final String tooltip;
+  final VoidCallback onTap;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 17, color: color ?? scheme.onSurfaceVariant),
+              const SizedBox(width: 7),
+              Flexible(
+                child: Text(
+                  label,
+                  style: Theme.of(
+                    context,
+                  ).textTheme.bodyMedium?.copyWith(color: color),
                 ),
-              if (processing > 0)
-                _CompactMetric(
-                  icon: Icons.autorenew_rounded,
-                  label: '$processing processing',
-                ),
-              _CompactMetric(
-                icon: needsAttention > 0
-                    ? Icons.warning_amber_rounded
-                    : Icons.check_circle_outline_rounded,
-                label: needsAttention > 0
-                    ? '$needsAttention need attention'
-                    : 'Sync healthy',
-                color: needsAttention > 0
-                    ? Theme.of(context).colorScheme.error
-                    : null,
               ),
             ],
           ),
         ),
       ),
-    ],
-  );
-}
-
-class _CompactMetric extends StatelessWidget {
-  const _CompactMetric({required this.icon, required this.label, this.color});
-
-  final IconData icon;
-  final String label;
-  final Color? color;
-
-  @override
-  Widget build(BuildContext context) => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      Icon(icon, size: 19, color: color),
-      const SizedBox(width: 7),
-      Text(
-        label,
-        style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: color),
-      ),
-    ],
-  );
+    );
+  }
 }
 
 class _RecentSummaries extends StatelessWidget {
@@ -392,46 +658,139 @@ class _RecentSummaries extends StatelessWidget {
   final List<SyncJob> jobs;
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      SectionHeader(
-        'Recent summaries',
-        action: TextButton(
-          onPressed: () => context.go('/sync'),
-          child: const Text('View sync'),
-        ),
-      ),
-      if (jobs.isEmpty)
-        const EmptyState(
-          icon: Icons.auto_stories_outlined,
-          title: 'No summaries yet',
-          message: 'Completed lecture summaries will appear here.',
-        )
-      else
-        Card(
-          child: Column(
-            children: [
-              for (var index = 0; index < jobs.length; index++) ...[
-                ListTile(
-                  title: Text(jobs[index].summaryTitle ?? jobs[index].title),
-                  subtitle: Text(
-                    '${jobs[index].subjectName ?? 'Unclassified'} · ${DateFormat.MMMd().format(jobs[index].meetingDate.toLocal())}',
-                  ),
-                  trailing: StatusBadge(jobs[index].status),
-                  onTap: () => context.go('/sync/${jobs[index].id}'),
-                ),
-                if (index < jobs.length - 1) const Divider(),
-              ],
-            ],
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SectionHeader(
+          'Recent summaries',
+          meta: jobs.isEmpty ? null : '${jobs.length} ready',
+          action: TextButton(
+            onPressed: () => context.go('/sync'),
+            child: const Text('View sync'),
           ),
         ),
-    ],
-  );
+        if (jobs.isEmpty)
+          const EmptyState(
+            icon: Icons.auto_stories_outlined,
+            title: 'No summaries yet',
+            message: 'Completed lecture summaries will appear here.',
+          )
+        else
+          Material(
+            color: scheme.surfaceContainerLowest,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: BorderSide(color: scheme.outlineVariant),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                for (var index = 0; index < jobs.length; index++) ...[
+                  _RecentSummaryRow(job: jobs[index]),
+                  if (index < jobs.length - 1)
+                    Divider(height: 1, color: scheme.outlineVariant),
+                ],
+              ],
+            ),
+          ),
+      ],
+    );
+  }
 }
 
-String _greeting() => switch (DateTime.now().hour) {
-  < 12 => 'Good morning',
-  < 18 => 'Good afternoon',
-  _ => 'Good evening',
-};
+class _RecentSummaryRow extends StatelessWidget {
+  const _RecentSummaryRow({required this.job});
+  final SyncJob job;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final hasLocal = job.summaryJson != null || job.transcriptJson != null;
+    final provenance = hasLocal ? 'Saved locally' : 'Synced state';
+    final date = DateFormat.MMMd().format(job.meetingDate.toLocal());
+
+    return InkWell(
+      onTap: () => context.go('/sync/${job.id}'),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final scale = MediaQuery.textScalerOf(context).scale(1);
+            final stack = constraints.maxWidth < 400 || scale >= 1.4;
+            final details = Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  job.summaryTitle ?? job.title,
+                  style: text.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 3),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      '${job.subjectName ?? 'Unclassified'} · $date',
+                      style: text.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          hasLocal
+                              ? Icons.offline_pin_outlined
+                              : Icons.cloud_done_outlined,
+                          size: 13,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text(
+                            provenance,
+                            style: text.labelSmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
+            );
+            if (stack) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  details,
+                  const SizedBox(height: 8),
+                  StatusBadge(job.status),
+                ],
+              );
+            }
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(child: details),
+                const SizedBox(width: 12),
+                StatusBadge(job.status),
+                const SizedBox(width: 6),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  size: 18,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}

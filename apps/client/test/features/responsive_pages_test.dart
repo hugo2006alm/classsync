@@ -174,8 +174,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.textContaining(', Hugo'), findsOneWidget);
-    expect(find.textContaining(', ClassSync'), findsNothing);
+    expect(find.textContaining('Hugo'), findsOneWidget);
+    expect(find.textContaining('ClassSync'), findsNothing);
     await _disposeApp(tester);
   });
 
