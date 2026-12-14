@@ -22,7 +22,9 @@ Widget discardRecordingLabel(BuildContext context) {
     children: [
       Icon(Icons.delete_outline_rounded, color: color),
       const SizedBox(width: 8),
-      Text('Discard transcript', style: TextStyle(color: color)),
+      Flexible(
+        child: Text('Discard transcript', style: TextStyle(color: color)),
+      ),
     ],
   );
 }

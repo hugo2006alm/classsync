@@ -534,7 +534,7 @@ void main() {
     await tester.pumpWidget(_app(database, const SyncScreen()));
     await tester.pumpAndSettle();
 
-    final title = tester.getRect(find.text('Sync').first);
+    final title = tester.getRect(find.text('Lecture queue'));
     final importButton = tester.getRect(find.text('Import transcript'));
     expect(title.width, greaterThan(100));
     expect(importButton.top, greaterThan(title.bottom));
