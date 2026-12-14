@@ -66,10 +66,25 @@ class ClassDetailScreen extends ConsumerWidget {
         ),
       );
     }
+
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final needsReview = jobs
+        .where((job) => job.status == SyncJobStatus.needsReview)
+        .length;
+    final savedLocally = jobs
+        .where((job) => job.summaryJson != null || job.transcriptJson != null)
+        .length;
+
     return PageFrame(
       title: subject.name,
       subtitle: '${subject.semesterLabel} · ${subject.status}',
       actions: [
+        OutlinedButton.icon(
+          onPressed: () => context.go('/classes'),
+          icon: const Icon(Icons.arrow_back_rounded, size: 18),
+          label: const Text('All classes'),
+        ),
         if (subject.notionUrl case final url?)
           OutlinedButton.icon(
             onPressed: () async {
@@ -85,38 +100,64 @@ class ClassDetailScreen extends ConsumerWidget {
                 );
               }
             },
-            icon: const Icon(Icons.open_in_new_rounded),
+            icon: const Icon(Icons.open_in_new_rounded, size: 18),
             label: const Text('Open in Notion'),
           ),
       ],
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(
-            height: 150,
-            child: Row(
-              children: [
-                Expanded(
-                  child: MetricCard(
-                    label: 'Recent summaries',
-                    value: '${summaries.length}',
-                    icon: Icons.auto_stories_rounded,
-                  ),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainerLowest,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: scheme.outlineVariant),
+            ),
+            child: SizedBox(
+              width: double.infinity,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 18,
+                  vertical: 14,
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: MetricCard(
-                    label: 'Needs review',
-                    value:
-                        '${jobs.where((job) => job.status.name == 'needsReview').length}',
-                    icon: Icons.help_rounded,
-                  ),
+                child: Wrap(
+                  spacing: 24,
+                  runSpacing: 10,
+                  children: [
+                    _ClassStat(
+                      icon: Icons.auto_stories_outlined,
+                      label: 'Recent summaries',
+                      value: '${summaries.length}',
+                    ),
+                    _ClassStat(
+                      icon: Icons.offline_pin_outlined,
+                      label: 'Saved locally',
+                      value: '$savedLocally',
+                    ),
+                    _ClassStat(
+                      icon: Icons.rule_rounded,
+                      label: 'Needs review',
+                      value: '$needsReview',
+                      accent: needsReview > 0 ? scheme.tertiary : null,
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
-          const SizedBox(height: 28),
-          const SectionHeader('Recent summaries'),
+          const SizedBox(height: 24),
+          SectionHeader(
+            'Recent summaries',
+            action: notionValue.hasError && summaries.isNotEmpty
+                ? TextButton.icon(
+                    onPressed: () => ref.invalidate(
+                      notionSubjectSummariesProvider(subjectId),
+                    ),
+                    icon: const Icon(Icons.refresh_rounded, size: 16),
+                    label: const Text('Retry Notion refresh'),
+                  )
+                : null,
+          ),
           if (notionValue.isLoading && summaries.isEmpty)
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 40),
@@ -130,7 +171,7 @@ class ClassDetailScreen extends ConsumerWidget {
               action: FilledButton.icon(
                 onPressed: () =>
                     ref.invalidate(notionSubjectSummariesProvider(subjectId)),
-                icon: const Icon(Icons.refresh_rounded),
+                icon: const Icon(Icons.refresh_rounded, size: 18),
                 label: const Text('Try again'),
               ),
             )
@@ -145,18 +186,13 @@ class ClassDetailScreen extends ConsumerWidget {
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (notionValue.hasError)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: TextButton.icon(
-                      onPressed: () => ref.invalidate(
-                        notionSubjectSummariesProvider(subjectId),
-                      ),
-                      icon: const Icon(Icons.refresh_rounded),
-                      label: const Text('Retry Notion refresh'),
-                    ),
+                Material(
+                  color: scheme.surfaceContainerLowest,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    side: BorderSide(color: scheme.outlineVariant),
                   ),
-                Card(
+                  clipBehavior: Clip.antiAlias,
                   child: Column(
                     children: [
                       for (
@@ -164,33 +200,123 @@ class ClassDetailScreen extends ConsumerWidget {
                         index < summaries.length;
                         index++
                       ) ...[
-                        ListTile(
-                          title: Text(summaries[index].title),
-                          subtitle: Text(
-                            '${DateFormat.yMMMd().format(summaries[index].date.toLocal())} · ${summaries[index].isNotionOnly ? 'Notion' : 'ClassSync'}',
-                          ),
-                          trailing: summaries[index].job == null
-                              ? const Icon(Icons.open_in_new_rounded)
-                              : StatusBadge(summaries[index].job!.status),
-                          onTap: () =>
-                              _openRecentSummary(context, summaries[index]),
-                        ),
+                        _ClassSummaryRow(summary: summaries[index]),
                         if (index < summaries.length - 1)
-                          const Divider(height: 1),
+                          Divider(height: 1, color: scheme.outlineVariant),
                       ],
                     ],
                   ),
                 ),
                 if (summaries.length == 20)
-                  const Padding(
-                    padding: EdgeInsets.only(top: 10),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10),
                     child: Text(
                       'Showing 20 most recent summaries. Open Library to browse everything.',
+                      style: text.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
                     ),
                   ),
               ],
             ),
         ],
+      ),
+    );
+  }
+}
+
+class _ClassStat extends StatelessWidget {
+  const _ClassStat({
+    required this.icon,
+    required this.label,
+    required this.value,
+    this.accent,
+  });
+
+  final IconData icon;
+  final String label;
+  final String value;
+  final Color? accent;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 17, color: accent ?? scheme.onSurfaceVariant),
+        const SizedBox(width: 8),
+        Text(
+          value,
+          style: text.titleMedium?.copyWith(
+            color: accent ?? scheme.onSurface,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+        const SizedBox(width: 6),
+        Text(
+          label,
+          style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+        ),
+      ],
+    );
+  }
+}
+
+class _ClassSummaryRow extends StatelessWidget {
+  const _ClassSummaryRow({required this.summary});
+  final _RecentSummary summary;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final hasLocal =
+        summary.job?.summaryJson != null || summary.job?.transcriptJson != null;
+    final sourceLabel = summary.isNotionOnly
+        ? 'Notion'
+        : hasLocal
+        ? 'ClassSync · Saved locally'
+        : 'ClassSync · Synced';
+
+    return InkWell(
+      onTap: () => _openRecentSummary(context, summary),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    summary.title,
+                    style: text.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    '${DateFormat.yMMMd().format(summary.date.toLocal())} · $sourceLabel',
+                    style: text.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            if (summary.job == null)
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 20,
+                color: scheme.onSurfaceVariant,
+              )
+            else
+              StatusBadge(summary.job!.status),
+          ],
+        ),
       ),
     );
   }

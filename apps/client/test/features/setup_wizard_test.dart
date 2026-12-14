@@ -95,7 +95,7 @@ void main() {
 
     await tester.pumpWidget(_testApp());
 
-    expect(find.text('SETUP SYLLABUS'), findsOneWidget);
+    expect(find.text('Setup syllabus'), findsOneWidget);
     expect(find.text('Have these three things ready'), findsOneWidget);
     expect(find.text('Academic'), findsOneWidget);
     expect(
@@ -117,7 +117,7 @@ void main() {
 
     expect(find.text('ClassSync'), findsOneWidget);
     expect(find.text('1 / 9'), findsOneWidget);
-    expect(find.text('SETUP SYLLABUS'), findsNothing);
+    expect(find.text('Setup syllabus'), findsNothing);
     expect(find.widgetWithText(FilledButton, 'Start setup'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });

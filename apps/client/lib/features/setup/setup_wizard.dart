@@ -1265,10 +1265,10 @@ class _SetupRail extends StatelessWidget {
             ),
             const SizedBox(height: 36),
             Text(
-              'SETUP SYLLABUS',
-              style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                color: scheme.onPrimary.withValues(alpha: 0.72),
-                fontWeight: FontWeight.w700,
+              'Setup syllabus',
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                color: scheme.onPrimary.withValues(alpha: 0.78),
+                fontWeight: FontWeight.w600,
               ),
             ),
             const SizedBox(height: 14),
@@ -1430,10 +1430,9 @@ class _SetupHeader extends StatelessWidget {
               Text('ClassSync', style: Theme.of(context).textTheme.titleLarge),
             ] else
               Text(
-                'SETUP IN PROGRESS',
+                'Setup progress',
                 style: Theme.of(context).textTheme.labelLarge?.copyWith(
                   color: scheme.onSurfaceVariant,
-                  fontWeight: FontWeight.w700,
                 ),
               ),
             const Spacer(),
@@ -1543,25 +1542,6 @@ class _StepBody extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: scheme.secondaryContainer,
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Icon(icon, color: scheme.onSecondaryContainer),
-                  ),
-                ),
-                const SizedBox(height: 18),
-                Text(
-                  eyebrow,
-                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                    color: scheme.secondary,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                const SizedBox(height: 8),
                 Text(title, style: Theme.of(context).textTheme.displaySmall),
                 const SizedBox(height: 10),
                 Text(
@@ -1570,7 +1550,7 @@ class _StepBody extends StatelessWidget {
                     color: scheme.onSurfaceVariant,
                   ),
                 ),
-                const SizedBox(height: 26),
+                const SizedBox(height: 24),
                 child,
                 const SizedBox(height: 8),
               ],
@@ -1590,43 +1570,39 @@ class _GuideCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Card(
-      color: scheme.surfaceContainerLow,
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
       child: Padding(
-        padding: const EdgeInsets.all(18),
+        padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(title, style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 14),
+            const SizedBox(height: 12),
             for (var index = 0; index < items.length; index++) ...[
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: scheme.secondaryContainer,
-                      shape: BoxShape.circle,
-                    ),
-                    child: SizedBox.square(
-                      dimension: 26,
-                      child: Center(
-                        child: Text(
-                          '${index + 1}',
-                          style: Theme.of(context).textTheme.labelMedium
-                              ?.copyWith(
-                                color: scheme.onSecondaryContainer,
-                                fontWeight: FontWeight.w800,
-                              ),
-                        ),
+                  SizedBox(
+                    width: 22,
+                    child: Text(
+                      '${index + 1}.',
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: scheme.primary,
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     ),
                   ),
-                  const SizedBox(width: 11),
+                  const SizedBox(width: 6),
                   Expanded(child: Text(items[index])),
                 ],
               ),
-              if (index < items.length - 1) const SizedBox(height: 11),
+              if (index < items.length - 1) const SizedBox(height: 10),
             ],
           ],
         ),
@@ -1645,20 +1621,23 @@ class _InfoStrip extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: scheme.primaryContainer.withValues(alpha: 0.7),
-        borderRadius: BorderRadius.circular(14),
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: scheme.outlineVariant),
       ),
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(icon, size: 20, color: scheme.onPrimaryContainer),
+            Icon(icon, size: 18, color: scheme.primary),
             const SizedBox(width: 10),
             Expanded(
               child: Text(
                 message,
-                style: TextStyle(color: scheme.onPrimaryContainer),
+                style: Theme.of(
+                  context,
+                ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
               ),
             ),
           ],

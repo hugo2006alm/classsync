@@ -7,11 +7,41 @@ import '../../domain/academic/academic_models.dart';
 import '../../domain/sync/sync_models.dart';
 import '../shared/page_frame.dart';
 
-class ClassesScreen extends ConsumerWidget {
+class ClassesScreen extends ConsumerStatefulWidget {
   const ClassesScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<ClassesScreen> createState() => _ClassesScreenState();
+}
+
+class _ClassesScreenState extends ConsumerState<ClassesScreen> {
+  var _refreshing = false;
+
+  Future<void> _refresh() async {
+    if (_refreshing) return;
+    setState(() => _refreshing = true);
+    try {
+      await ref.read(syncCoordinatorProvider).refreshActiveSubjects();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(content: Text('Classes refreshed from Notion.')),
+        );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(content: Text('Could not refresh classes: $error')),
+        );
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final subjects = ref.watch(subjectsProvider);
     final jobs = ref.watch(syncJobsProvider).valueOrNull ?? const [];
     return PageFrame(
@@ -19,10 +49,14 @@ class ClassesScreen extends ConsumerWidget {
       subtitle: 'Current, future, and completed subjects from Notion',
       actions: [
         OutlinedButton.icon(
-          onPressed: () =>
-              ref.read(syncCoordinatorProvider).refreshActiveSubjects(),
-          icon: const Icon(Icons.refresh_rounded),
-          label: const Text('Refresh'),
+          onPressed: _refreshing ? null : _refresh,
+          icon: _refreshing
+              ? const SizedBox.square(
+                  dimension: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.refresh_rounded, size: 18),
+          label: Text(_refreshing ? 'Refreshing' : 'Refresh'),
         ),
       ],
       child: subjects.when(
@@ -41,7 +75,10 @@ class ClassesScreen extends ConsumerWidget {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const SectionHeader('Active classes'),
+              SectionHeader(
+                'Active classes',
+                meta: active.isEmpty ? null : '${active.length} in progress',
+              ),
               if (active.isEmpty)
                 const EmptyState(
                   icon: Icons.school_outlined,
@@ -50,7 +87,7 @@ class ClassesScreen extends ConsumerWidget {
                       'Mark current subjects In progress in Notion, then refresh.',
                 )
               else
-                _ClassGrid(items: active, jobs: jobs),
+                _SubjectLedger(items: active, jobs: jobs),
               const SizedBox(height: 24),
               _ClassDrawer(
                 icon: Icons.upcoming_outlined,
@@ -59,7 +96,7 @@ class ClassesScreen extends ConsumerWidget {
                 items: future,
                 jobs: jobs,
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
               _ClassDrawer(
                 icon: Icons.history_rounded,
                 title: 'Previous classes',
@@ -78,6 +115,210 @@ class ClassesScreen extends ConsumerWidget {
 bool _isDone(AcademicSubject subject) =>
     subject.status.trim().toLowerCase() == 'done';
 
+class _SubjectLedger extends StatelessWidget {
+  const _SubjectLedger({required this.items, required this.jobs});
+
+  final List<AcademicSubject> items;
+  final List<SyncJob> jobs;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: scheme.surfaceContainerLowest,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: [
+          for (var index = 0; index < items.length; index++) ...[
+            _SubjectRow(
+              subject: items[index],
+              compact: false,
+              jobs: jobs
+                  .where((job) => job.subjectId == items[index].notionId)
+                  .toList(),
+            ),
+            if (index < items.length - 1)
+              Divider(height: 1, color: scheme.outlineVariant),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _SubjectRow extends StatelessWidget {
+  const _SubjectRow({
+    required this.subject,
+    required this.jobs,
+    required this.compact,
+  });
+
+  final AcademicSubject subject;
+  final List<SyncJob> jobs;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final summaries = jobs.where((job) => job.summaryTitle != null).toList();
+    final localCount = jobs
+        .where((job) => job.summaryJson != null || job.transcriptJson != null)
+        .length;
+    final needsReview = jobs
+        .where((job) => job.status == SyncJobStatus.needsReview)
+        .length;
+
+    return InkWell(
+      onTap: () =>
+          context.go('/classes/${Uri.encodeComponent(subject.notionId)}'),
+      child: Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: 18,
+          vertical: compact ? 12 : 16,
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Icon(
+              compact ? Icons.book_outlined : Icons.menu_book_outlined,
+              size: 20,
+              color: compact ? scheme.onSurfaceVariant : scheme.primary,
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        subject.name,
+                        style: compact
+                            ? text.titleSmall?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              )
+                            : text.titleMedium,
+                      ),
+                      Text(
+                        subject.semesterLabel,
+                        style: text.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (!compact) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      summaries.isEmpty
+                          ? 'No local summaries yet'
+                          : 'Latest: ${summaries.first.summaryTitle}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: text.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            if (compact)
+              Text(
+                subject.status,
+                style: text.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              )
+            else
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (needsReview > 0)
+                    _SubjectMetaPill(
+                      icon: Icons.rule_rounded,
+                      label: '$needsReview review',
+                      color: scheme.tertiary,
+                    ),
+                  if (localCount > 0)
+                    _SubjectMetaPill(
+                      icon: Icons.offline_pin_outlined,
+                      label: '$localCount local',
+                      color: scheme.primary,
+                    )
+                  else if (summaries.isNotEmpty)
+                    _SubjectMetaPill(
+                      icon: Icons.cloud_done_outlined,
+                      label: '${summaries.length} synced',
+                      color: scheme.onSurfaceVariant,
+                    ),
+                ],
+              ),
+            const SizedBox(width: 8),
+            Icon(
+              Icons.chevron_right_rounded,
+              size: 20,
+              color: scheme.onSurfaceVariant,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SubjectMetaPill extends StatelessWidget {
+  const _SubjectMetaPill({
+    required this.icon,
+    required this.label,
+    required this.color,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 14, color: color),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                color: scheme.onSurface,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _ClassDrawer extends StatelessWidget {
   const _ClassDrawer({
     required this.icon,
@@ -94,139 +335,63 @@ class _ClassDrawer extends StatelessWidget {
   final List<SyncJob> jobs;
 
   @override
-  Widget build(BuildContext context) => Card(
-    clipBehavior: Clip.antiAlias,
-    child: ExpansionTile(
-      key: PageStorageKey(title),
-      leading: Icon(icon),
-      title: Text(title),
-      subtitle: Text('${items.length} · $hint'),
-      childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
-      children: [
-        if (items.isEmpty)
-          Padding(
-            padding: const EdgeInsets.all(18),
-            child: Text(
-              'No ${title.toLowerCase()} found.',
-              style: Theme.of(context).textTheme.bodyMedium,
-            ),
-          )
-        else
-          _ClassGrid(items: items, jobs: jobs, compact: true),
-      ],
-    ),
-  );
-}
-
-class _ClassGrid extends StatelessWidget {
-  const _ClassGrid({
-    required this.items,
-    required this.jobs,
-    this.compact = false,
-  });
-
-  final List<AcademicSubject> items;
-  final List<SyncJob> jobs;
-  final bool compact;
-
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final columns = constraints.maxWidth >= 1100
-          ? 3
-          : constraints.maxWidth >= 680
-          ? 2
-          : 1;
-      return GridView.builder(
-        key: PageStorageKey(
-          'class-grid:${items.map((item) => item.notionId).join(',')}',
-        ),
-        primary: false,
-        shrinkWrap: true,
-        physics: const NeverScrollableScrollPhysics(),
-        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: columns,
-          crossAxisSpacing: 14,
-          mainAxisSpacing: 14,
-          mainAxisExtent: compact ? 148 : (columns == 1 ? 210 : 230),
-        ),
-        itemCount: items.length,
-        itemBuilder: (context, index) => _ClassCard(
-          subject: items[index],
-          compact: compact,
-          jobs: jobs
-              .where((job) => job.subjectId == items[index].notionId)
-              .toList(),
-        ),
-      );
-    },
-  );
-}
-
-class _ClassCard extends StatelessWidget {
-  const _ClassCard({
-    required this.subject,
-    required this.jobs,
-    required this.compact,
-  });
-  final AcademicSubject subject;
-  final List<SyncJob> jobs;
-  final bool compact;
-
-  @override
   Widget build(BuildContext context) {
-    final summaries = jobs.where((job) => job.summaryTitle != null).toList();
-    return Card(
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    return Material(
+      color: scheme.surfaceContainerLowest,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
       clipBehavior: Clip.antiAlias,
-      margin: EdgeInsets.zero,
-      child: InkWell(
-        onTap: () =>
-            context.go('/classes/${Uri.encodeComponent(subject.notionId)}'),
-        child: Padding(
-          padding: EdgeInsets.all(compact ? 16 : 20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(
-                    compact ? Icons.book_outlined : Icons.menu_book_rounded,
-                    color: Theme.of(context).colorScheme.primary,
-                  ),
-                  const Spacer(),
-                  if (compact)
-                    Text(
-                      subject.status,
-                      style: Theme.of(context).textTheme.labelSmall,
+      child: Theme(
+        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+        child: ExpansionTile(
+          key: PageStorageKey(title),
+          leading: Icon(icon, size: 20, color: scheme.onSurfaceVariant),
+          title: Text(
+            title,
+            style: text.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+          ),
+          subtitle: Text(
+            '${items.length} · $hint',
+            style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+          children: [
+            Divider(height: 1, color: scheme.outlineVariant),
+            if (items.isEmpty)
+              Padding(
+                padding: const EdgeInsets.all(18),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    'No ${title.toLowerCase()} found.',
+                    style: text.bodyMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
                     ),
-                  const SizedBox(width: 8),
-                  const Icon(Icons.arrow_forward_rounded, size: 20),
+                  ),
+                ),
+              )
+            else
+              Column(
+                children: [
+                  for (var index = 0; index < items.length; index++) ...[
+                    _SubjectRow(
+                      subject: items[index],
+                      compact: true,
+                      jobs: jobs
+                          .where(
+                            (job) => job.subjectId == items[index].notionId,
+                          )
+                          .toList(),
+                    ),
+                    if (index < items.length - 1)
+                      Divider(height: 1, color: scheme.outlineVariant),
+                  ],
                 ],
               ),
-              const Spacer(),
-              Text(
-                subject.name,
-                maxLines: compact ? 1 : 2,
-                overflow: TextOverflow.ellipsis,
-                style: compact
-                    ? Theme.of(context).textTheme.titleMedium
-                    : Theme.of(context).textTheme.titleLarge,
-              ),
-              const SizedBox(height: 4),
-              Text(subject.semesterLabel),
-              if (!compact) ...[
-                const SizedBox(height: 14),
-                Text(
-                  summaries.isEmpty
-                      ? 'No local summaries yet'
-                      : 'Latest: ${summaries.first.summaryTitle}',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              ],
-            ],
-          ),
+          ],
         ),
       ),
     );

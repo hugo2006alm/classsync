@@ -62,9 +62,33 @@ private struct TimetableView: View {
     let entry: TimetableEntry
     @Environment(\.widgetFamily) private var family
     @Environment(\.widgetRenderingMode) private var renderingMode
+    @Environment(\.colorScheme) private var colorScheme
 
     private var primary: Lesson? { entry.current.first ?? entry.next }
+    private var following: [Lesson] {
+        guard let first = primary else { return [] }
+        return entry.lessons.filter { $0.id != first.id }
+    }
     private var title: String { entry.current.isEmpty ? "Next class" : "Current class" }
+    private func dayLabel(for lesson: Lesson) -> String {
+        let calendar = Calendar.current
+        if calendar.isDate(lesson.begins, inSameDayAs: entry.date) { return "Today" }
+        if let tomorrow = calendar.date(byAdding: .day, value: 1, to: entry.date),
+           calendar.isDate(lesson.begins, inSameDayAs: tomorrow) {
+            return "Tomorrow"
+        }
+        return lesson.begins.formatted(.dateTime.weekday(.abbreviated))
+    }
+    private var paperBackground: Color {
+        colorScheme == .dark
+            ? Color(red: 0.082, green: 0.098, blue: 0.094)
+            : Color(red: 0.996, green: 0.988, blue: 0.973)
+    }
+    private var accentColor: Color {
+        colorScheme == .dark
+            ? Color(red: 0.612, green: 0.820, blue: 0.788)
+            : Color(red: 0.141, green: 0.325, blue: 0.310)
+    }
     private var emptyLabel: String {
         if let status = entry.status { return status }
         guard let schedule = entry.schedule, entry.date < schedule.expires else {
@@ -78,7 +102,7 @@ private struct TimetableView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .containerBackground(for: .widget) {
                 if renderingMode == .fullColor {
-                    Color(uiColor: .secondarySystemBackground)
+                    paperBackground
                 }
             }
             .widgetURL(URL(string: "classsync://timetable/academic?section=0"))
@@ -107,58 +131,244 @@ private struct TimetableView: View {
             }
         case .systemLarge:
             VStack(alignment: .leading, spacing: 8) {
-                Text("Today").font(.headline).widgetAccentable()
-                if entry.today.isEmpty {
-                    if let lesson = primary {
-                        lessonRow(lesson, title: title, detailed: true)
+                HStack {
+                    Text(entry.today.isEmpty ? "Up next" : "Today")
+                        .font(.headline)
+                        .foregroundStyle(accentColor)
+                        .widgetAccentable()
+                    Spacer()
+                    Text("Timetable").font(.caption).foregroundStyle(.secondary)
+                }
+                Divider()
+                if let lesson = primary {
+                    heroLessonBlock(lesson, label: title)
+                    if !following.isEmpty {
+                        Divider()
+                        let rest = Array(following.prefix(3))
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Following")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            ForEach(Array(rest.enumerated()), id: \.element.id) { index, item in
+                                compactLessonRow(item)
+                                if index < rest.count - 1 {
+                                    Divider()
+                                }
+                            }
+                        }
                     } else {
-                        Text(emptyLabel)
+                        Spacer(minLength: 8)
+                        Divider()
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.circle")
+                                .font(.caption)
+                                .foregroundStyle(accentColor)
+                                .widgetAccentable()
+                            Text("No other classes in the next 4 days")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                     }
                 } else {
-                    ForEach(Array(entry.today.prefix(4))) { lesson in
-                        lessonRow(lesson, title: lesson.begins <= entry.date ? "Current class" : nil, detailed: true)
-                    }
+                    Spacer(minLength: 4)
+                    emptyCard
+                    Spacer(minLength: 4)
                 }
             }
         case .systemMedium:
-            HStack(alignment: .top, spacing: 12) {
-                if let lesson = primary {
-                    lessonRow(lesson, title: title, detailed: true)
-                    if !entry.current.isEmpty, let next = entry.next {
+            if let lesson = primary {
+                if let second = following.first {
+                    HStack(alignment: .top, spacing: 12) {
+                        lessonRow(lesson, title: title, detailed: true)
                         Divider()
-                        lessonRow(next, title: "Next class", detailed: true)
+                        let secondDay = dayLabel(for: second)
+                        let secondTitle = !entry.current.isEmpty
+                            ? "Next class"
+                            : (secondDay == "Today" ? "Following" : secondDay)
+                        lessonRow(second, title: secondTitle, detailed: true)
                     }
                 } else {
-                    Text(emptyLabel)
+                    singleMediumHero(lesson, label: title)
                 }
+            } else {
+                emptyCard
             }
         default:
             if let lesson = primary {
                 lessonRow(lesson, title: title, detailed: false)
             } else {
-                Text(emptyLabel)
+                emptyCard
             }
+        }
+    }
+
+    private func singleMediumHero(_ lesson: Lesson, label: String) -> some View {
+        let day = dayLabel(for: lesson)
+        let meta = [lesson.type, lesson.group, lesson.teacher]
+            .filter { !$0.isEmpty }
+            .joined(separator: " \u{00B7} ")
+        let deadline = lesson.begins > entry.date ? lesson.begins : lesson.ends
+        return HStack(alignment: .top, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(label)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(accentColor)
+                    .widgetAccentable()
+                Text(lesson.subject)
+                    .font(.title3.weight(.semibold))
+                    .lineLimit(2)
+                if !meta.isEmpty {
+                    Text(meta)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(day)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                (Text(lesson.begins, style: .time) + Text(verbatim: "\u{2013}") + Text(lesson.ends, style: .time))
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                if !lesson.room.isEmpty {
+                    Text("Room \(lesson.room)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(accentColor)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Text(timerInterval: entry.date...deadline, countsDown: true)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .frame(width: 112, alignment: .leading)
+        }
+        .privacySensitive()
+    }
+
+    private func heroLessonBlock(_ lesson: Lesson, label: String) -> some View {
+        let day = dayLabel(for: lesson)
+        let meta = [lesson.type, lesson.group, lesson.teacher]
+            .filter { !$0.isEmpty }
+            .joined(separator: " \u{00B7} ")
+        let deadline = lesson.begins > entry.date ? lesson.begins : lesson.ends
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(label)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(accentColor)
+                    .widgetAccentable()
+                Spacer()
+                Text(timerInterval: entry.date...deadline, countsDown: true)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            Text(lesson.subject)
+                .font(.headline.weight(.semibold))
+                .lineLimit(2)
+            HStack(spacing: 8) {
+                (Text(day == "Today" ? "" : "\(day) \u{00B7} ")
+                    + Text(lesson.begins, style: .time)
+                    + Text(verbatim: "\u{2013}")
+                    + Text(lesson.ends, style: .time))
+                    .font(.caption.monospacedDigit())
+                    .lineLimit(1)
+                if !lesson.room.isEmpty {
+                    Text("Room \(lesson.room)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(accentColor)
+                        .lineLimit(1)
+                }
+            }
+            if !meta.isEmpty {
+                Text(meta)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .privacySensitive()
+    }
+
+    private func compactLessonRow(_ lesson: Lesson) -> some View {
+        let day = dayLabel(for: lesson)
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(lesson.subject)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                (Text(day == "Today" ? "" : "\(day) \u{00B7} ")
+                    + Text(lesson.begins, style: .time)
+                    + Text(verbatim: "\u{2013}")
+                    + Text(lesson.ends, style: .time))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if !lesson.room.isEmpty {
+                Text(lesson.room)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(accentColor)
+                    .lineLimit(1)
+            }
+        }
+        .privacySensitive()
+    }
+
+    private var emptyCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Image(systemName: "calendar")
+                .font(.subheadline)
+                .foregroundStyle(accentColor)
+                .widgetAccentable()
+            Text(emptyLabel)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(3)
         }
     }
 
     private func lessonRow(_ lesson: Lesson, title: String?, detailed: Bool) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            if let title { Text(title).font(.caption.weight(.semibold)).widgetAccentable() }
+            if let title {
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(accentColor)
+                    .widgetAccentable()
+            }
             Text(lesson.subject).font(.subheadline.weight(.semibold)).lineLimit(2)
             (Text(lesson.begins, style: .time) + Text(verbatim: "\u{2013}") + Text(lesson.ends, style: .time))
-                .font(.caption)
+                .font(.caption.monospacedDigit())
                 .lineLimit(1)
             if !lesson.room.isEmpty {
-                Text(lesson.room).font(.caption.weight(.semibold)).lineLimit(1)
+                Text("Room \(lesson.room)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(accentColor)
+                    .lineLimit(1)
             }
             if detailed {
-                Text([lesson.group, lesson.type, lesson.teacher].filter { !$0.isEmpty }.joined(separator: " \u{00B7} "))
-                    .font(.caption2)
-                    .lineLimit(2)
+                let meta = [lesson.group, lesson.type, lesson.teacher].filter { !$0.isEmpty }.joined(separator: " \u{00B7} ")
+                if !meta.isEmpty {
+                    Text(meta)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
                 if family == .systemMedium {
                     let deadline = lesson.begins > entry.date ? lesson.begins : lesson.ends
                     Text(timerInterval: entry.date...deadline, countsDown: true)
                         .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
                 }
             }
         }

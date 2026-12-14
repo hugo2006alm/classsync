@@ -1,4 +1,5 @@
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -24,20 +25,35 @@ class LibraryScreen extends ConsumerStatefulWidget {
 }
 
 class _LibraryScreenState extends ConsumerState<LibraryScreen> {
+  final _searchController = TextEditingController();
   String _query = '';
   String? _semester;
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  void _clearFilters() {
+    _searchController.clear();
+    setState(() {
+      _query = '';
+      _semester = null;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
     final value = ref.watch(notionLibraryProvider);
     return PageFrame(
       title: 'Library',
-      subtitle: 'Your Notion lecture notebooks, organized by semester',
+      subtitle: 'Notion lecture notebooks, organized by semester',
       actions: [
-        IconButton(
-          tooltip: 'Refresh from Notion',
+        OutlinedButton.icon(
           onPressed: () => ref.invalidate(notionLibraryProvider),
-          icon: const Icon(Icons.refresh_rounded),
+          icon: const Icon(Icons.refresh_rounded, size: 18),
+          label: const Text('Refresh'),
         ),
       ],
       child: value.when(
@@ -52,6 +68,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   }
 
   Widget _body(NotionLibraryData data) {
+    final scheme = Theme.of(context).colorScheme;
     final semesterLabels =
         data.summaries
             .map((summary) => _semesterFor(summary, data.subjects))
@@ -81,35 +98,72 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 360),
               child: TextField(
-                decoration: const InputDecoration(
-                  prefixIcon: Icon(Icons.search_rounded),
+                controller: _searchController,
+                decoration: InputDecoration(
+                  prefixIcon: const Icon(Icons.search_rounded, size: 20),
                   hintText: 'Search lectures or classes',
+                  suffixIcon: _query.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: 'Clear search',
+                          onPressed: () {
+                            _searchController.clear();
+                            setState(() => _query = '');
+                          },
+                          icon: const Icon(Icons.close_rounded, size: 18),
+                        ),
                 ),
                 onChanged: (value) => setState(() => _query = value),
               ),
             ),
-            DropdownButton<String?>(
-              value: _semester,
-              hint: const Text('All semesters'),
-              items: [
-                const DropdownMenuItem<String?>(
-                  value: null,
-                  child: Text('All semesters'),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 260),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerLowest,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: scheme.outlineVariant),
                 ),
-                ...semesterLabels.map(
-                  (label) => DropdownMenuItem<String?>(
-                    value: label,
-                    child: Text(label),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String?>(
+                      isExpanded: true,
+                      value: _semester,
+                      hint: const Text(
+                        'All semesters',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      items: [
+                        const DropdownMenuItem<String?>(
+                          value: null,
+                          child: Text(
+                            'All semesters',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        ...semesterLabels.map(
+                          (label) => DropdownMenuItem<String?>(
+                            value: label,
+                            child: Text(label, overflow: TextOverflow.ellipsis),
+                          ),
+                        ),
+                      ],
+                      onChanged: (value) => setState(() => _semester = value),
+                    ),
                   ),
                 ),
-              ],
-              onChanged: (value) => setState(() => _semester = value),
+              ),
             ),
           ],
         ),
         const SizedBox(height: 24),
         if (summaries.isEmpty)
-          const _EmptyLibrary()
+          _EmptyLibrary(
+            onClear: _query.isNotEmpty || _semester != null
+                ? _clearFilters
+                : null,
+          )
         else
           for (final (index, group) in _grouped(
             summaries,
@@ -173,6 +227,8 @@ class _SemesterSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
     final bySubject = <String, List<NotionSummaryRecord>>{};
     for (final summary in summaries) {
       final key = summary.subjectIds.firstOrNull ?? '__unlinked__';
@@ -185,31 +241,38 @@ class _SemesterSection extends StatelessWidget {
         return left.compareTo(right);
       });
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Card(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: Material(
+        color: scheme.surfaceContainerLowest,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: scheme.outlineVariant),
+        ),
         clipBehavior: Clip.antiAlias,
-        child: ExpansionTile(
-          key: PageStorageKey('semester:$label'),
-          initiallyExpanded: initiallyExpanded,
-          leading: CircleAvatar(
-            radius: 16,
-            backgroundColor: Theme.of(context).colorScheme.tertiaryContainer,
-            child: Text('${summaries.length}'),
+        child: Theme(
+          data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+          child: ExpansionTile(
+            key: PageStorageKey('semester:$label'),
+            initiallyExpanded: initiallyExpanded,
+            title: Text(label, style: text.titleMedium),
+            subtitle: Text(
+              '${summaries.length} ${summaries.length == 1 ? 'lecture' : 'lectures'} · ${groups.length} ${groups.length == 1 ? 'subject' : 'subjects'}',
+              style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+            children: [
+              Divider(height: 1, color: scheme.outlineVariant),
+              for (final (index, group) in groups.indexed) ...[
+                _SubjectSection(
+                  subject: subjects[group.key],
+                  summaries: group.value,
+                  subjects: subjects,
+                  initiallyExpanded: index == 0,
+                ),
+                if (index < groups.length - 1)
+                  Divider(height: 1, color: scheme.outlineVariant),
+              ],
+            ],
           ),
-          title: Text(label, style: Theme.of(context).textTheme.titleLarge),
-          subtitle: Text(
-            '${groups.length} ${groups.length == 1 ? 'subject' : 'subjects'}',
-          ),
-          children: [
-            const Divider(height: 1),
-            for (final (index, group) in groups.indexed)
-              _SubjectSection(
-                subject: subjects[group.key],
-                summaries: group.value,
-                subjects: subjects,
-                initiallyExpanded: index == 0,
-              ),
-          ],
         ),
       ),
     );
@@ -231,21 +294,28 @@ class _SubjectSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
     final ordered = [
       ...summaries,
     ]..sort((a, b) => (b.date ?? DateTime(0)).compareTo(a.date ?? DateTime(0)));
     return ExpansionTile(
       key: PageStorageKey('subject:${subject?.notionId ?? 'unlinked'}'),
       initiallyExpanded: initiallyExpanded,
-      leading: const Icon(Icons.book_outlined),
-      title: Text(subject?.name ?? 'Unlinked notes'),
+      tilePadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 2),
+      leading: Icon(Icons.book_outlined, size: 18, color: scheme.primary),
+      title: Text(
+        subject?.name ?? 'Unlinked notes',
+        style: text.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+      ),
       subtitle: Text(
         '${ordered.length} ${ordered.length == 1 ? 'lecture' : 'lectures'}',
+        style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
       ),
       children: [
         for (var index = 0; index < ordered.length; index++) ...[
+          Divider(height: 1, indent: 50, color: scheme.outlineVariant),
           _SummaryTile(summary: ordered[index], subjects: subjects),
-          if (index < ordered.length - 1) const Divider(height: 1, indent: 72),
         ],
       ],
     );
@@ -259,17 +329,49 @@ class _SummaryTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
     final subject = _subjectFor(summary, subjects);
     final date = summary.date == null
         ? 'Date not set'
         : DateFormat.yMMMd().format(summary.date!);
-    return ListTile(
-      minTileHeight: 76,
-      leading: const CircleAvatar(child: Icon(Icons.description_outlined)),
-      title: Text(summary.title, maxLines: 2, overflow: TextOverflow.ellipsis),
-      subtitle: Text('${subject?.name ?? 'Unlinked class'} · $date'),
-      trailing: const Icon(Icons.chevron_right_rounded),
+    return InkWell(
       onTap: () => _openSummary(context, summary),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(50, 12, 18, 12),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    summary.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: text.bodyLarge?.copyWith(
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '${subject?.name ?? 'Unlinked class'} · $date · Notion',
+                    style: text.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            Icon(
+              Icons.chevron_right_rounded,
+              size: 18,
+              color: scheme.onSurfaceVariant,
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -297,91 +399,148 @@ class LibraryDetailScreen extends ConsumerWidget {
         : _summaryNeighbours(current, library.summaries);
     final effectiveTitle = current?.title ?? title;
     final effectiveUrl = current?.url ?? notionUrl;
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(effectiveTitle),
-        actions: [
-          if (effectiveUrl != null)
-            IconButton(
-              tooltip: 'Open in Notion',
-              onPressed: () async {
-                final opened = await launchTrustedUrl(
-                  effectiveUrl,
-                  allowedHosts: trustedNotionHosts,
-                );
-                if (!opened && context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Could not open this Notion page.'),
-                    ),
-                  );
-                }
-              },
-              icon: const Icon(Icons.open_in_new_rounded),
+    final scheme = Theme.of(context).colorScheme;
+
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape): () {
+          if (Navigator.of(context).canPop()) {
+            Navigator.of(context).pop();
+          } else {
+            context.go('/library');
+          }
+        },
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+          appBar: AppBar(
+            backgroundColor: scheme.surface,
+            surfaceTintColor: Colors.transparent,
+            scrolledUnderElevation: 0,
+            bottom: PreferredSize(
+              preferredSize: const Size.fromHeight(1),
+              child: Divider(height: 1, color: scheme.outlineVariant),
             ),
-        ],
-      ),
-      body: SafeArea(
-        child: content.when(
-          loading: () => const Center(child: CircularProgressIndicator()),
-          error: (error, stack) => _LibraryError(
-            message: error.toString(),
-            onRetry: () => ref.invalidate(notionPageContentProvider(pageId)),
+            title: Text(
+              effectiveTitle,
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            actions: [
+              if (effectiveUrl != null)
+                IconButton(
+                  tooltip: 'Open in Notion',
+                  onPressed: () async {
+                    final opened = await launchTrustedUrl(
+                      effectiveUrl,
+                      allowedHosts: trustedNotionHosts,
+                    );
+                    if (!opened && context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Could not open this Notion page.'),
+                        ),
+                      );
+                    }
+                  },
+                  icon: const Icon(Icons.open_in_new_rounded, size: 20),
+                ),
+            ],
           ),
-          data: (blocks) => blocks.isEmpty
-              ? const _EmptyLibrary(
-                  message: 'This Notion page has no content yet.',
-                )
-              : ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(24, 20, 24, 56),
-                  itemCount: blocks.length,
-                  itemBuilder: (context, index) => _NotionBlock(blocks[index]),
+          body: SafeArea(
+            child: content.when(
+              loading: () => const Center(child: CircularProgressIndicator()),
+              error: (error, stack) => Padding(
+                padding: const EdgeInsets.all(24),
+                child: _LibraryError(
+                  message: error.toString(),
+                  onRetry: () =>
+                      ref.invalidate(notionPageContentProvider(pageId)),
+                ),
+              ),
+              data: (blocks) => blocks.isEmpty
+                  ? const Padding(
+                      padding: EdgeInsets.all(24),
+                      child: _EmptyLibrary(
+                        message: 'This Notion page has no content yet.',
+                      ),
+                    )
+                  : Align(
+                      alignment: Alignment.topCenter,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 740),
+                        child: ListView.builder(
+                          padding: const EdgeInsets.fromLTRB(24, 24, 24, 56),
+                          itemCount: blocks.length,
+                          itemBuilder: (context, index) =>
+                              _NotionBlock(blocks[index]),
+                        ),
+                      ),
+                    ),
+            ),
+          ),
+          bottomNavigationBar:
+              neighbours.previous == null && neighbours.next == null
+              ? null
+              : SafeArea(
+                  top: false,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerLow,
+                      border: Border(
+                        top: BorderSide(color: scheme.outlineVariant),
+                      ),
+                    ),
+                    child: Center(
+                      heightFactor: 1,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 740),
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  onPressed: neighbours.previous == null
+                                      ? null
+                                      : () => _openSummary(
+                                          context,
+                                          neighbours.previous!,
+                                          replace: true,
+                                        ),
+                                  icon: const Icon(
+                                    Icons.arrow_back_rounded,
+                                    size: 18,
+                                  ),
+                                  label: const Text('Previous'),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: FilledButton.icon(
+                                  onPressed: neighbours.next == null
+                                      ? null
+                                      : () => _openSummary(
+                                          context,
+                                          neighbours.next!,
+                                          replace: true,
+                                        ),
+                                  icon: const Icon(
+                                    Icons.arrow_forward_rounded,
+                                    size: 18,
+                                  ),
+                                  label: const Text('Next'),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
         ),
       ),
-      bottomNavigationBar:
-          neighbours.previous == null && neighbours.next == null
-          ? null
-          : SafeArea(
-              top: false,
-              child: Material(
-                elevation: 8,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: neighbours.previous == null
-                              ? null
-                              : () => _openSummary(
-                                  context,
-                                  neighbours.previous!,
-                                  replace: true,
-                                ),
-                          icon: const Icon(Icons.arrow_back_rounded),
-                          label: const Text('Previous'),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: FilledButton.icon(
-                          onPressed: neighbours.next == null
-                              ? null
-                              : () => _openSummary(
-                                  context,
-                                  neighbours.next!,
-                                  replace: true,
-                                ),
-                          icon: const Icon(Icons.arrow_forward_rounded),
-                          label: const Text('Next'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
     );
   }
 }
@@ -465,15 +624,26 @@ class _NotionBlock extends StatelessWidget {
           decoration: BoxDecoration(
             color:
                 _notionBackgroundColor(block.color) ??
-                scheme.surfaceContainerHigh,
+                scheme.surfaceContainerLow,
             borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: scheme.outlineVariant),
           ),
           child: Padding(
             padding: const EdgeInsets.all(14),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(block.icon ?? '📌', style: theme.textTheme.titleMedium),
+                if (block.icon case final icon? when icon.trim().isNotEmpty)
+                  Text(icon, style: theme.textTheme.titleMedium)
+                else
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Icon(
+                      Icons.bookmark_outline_rounded,
+                      size: 18,
+                      color: scheme.primary,
+                    ),
+                  ),
                 const SizedBox(width: 10),
                 Expanded(child: richText),
               ],
@@ -483,8 +653,9 @@ class _NotionBlock extends StatelessWidget {
       case 'code':
         child = DecoratedBox(
           decoration: BoxDecoration(
-            color: scheme.surfaceContainerHighest,
+            color: scheme.surfaceContainerLow,
             borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: scheme.outlineVariant),
           ),
           child: Padding(
             padding: const EdgeInsets.all(14),
@@ -507,6 +678,7 @@ class _NotionBlock extends StatelessWidget {
                   spans: block.spans,
                   style: theme.textTheme.bodyMedium?.copyWith(
                     fontFamily: 'monospace',
+                    fontFamilyFallback: const ['Consolas', 'Menlo', 'Manrope'],
                   ),
                 ),
               ],
@@ -520,6 +692,7 @@ class _NotionBlock extends StatelessWidget {
             decoration: BoxDecoration(
               color: scheme.surfaceContainerLow,
               borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: scheme.outlineVariant),
             ),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -604,9 +777,9 @@ class _NotionBlock extends StatelessWidget {
     return Padding(
       padding: EdgeInsets.fromLTRB(
         12.0 * block.depth,
-        headingLevel > 0 ? 18 : 5,
+        headingLevel > 0 ? 20 : 6,
         0,
-        5,
+        6,
       ),
       child: child,
     );
@@ -731,41 +904,36 @@ class _LibraryError extends StatelessWidget {
   final VoidCallback onRetry;
 
   @override
-  Widget build(BuildContext context) => Center(
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        const Icon(Icons.cloud_off_rounded, size: 42),
-        const SizedBox(height: 12),
-        const Text('Could not load your Notion library.'),
-        const SizedBox(height: 6),
-        Text(message, textAlign: TextAlign.center),
-        const SizedBox(height: 14),
-        FilledButton.icon(
-          onPressed: onRetry,
-          icon: const Icon(Icons.refresh_rounded),
-          label: const Text('Try again'),
-        ),
-      ],
+  Widget build(BuildContext context) => EmptyState(
+    icon: Icons.cloud_off_rounded,
+    title: 'Could not load your Notion library.',
+    message: message,
+    action: FilledButton.icon(
+      onPressed: onRetry,
+      icon: const Icon(Icons.refresh_rounded, size: 18),
+      label: const Text('Try again'),
     ),
   );
 }
 
 class _EmptyLibrary extends StatelessWidget {
-  const _EmptyLibrary({this.message = 'No summaries match these filters.'});
+  const _EmptyLibrary({
+    this.message = 'No summaries match these filters.',
+    this.onClear,
+  });
   final String message;
+  final VoidCallback? onClear;
 
   @override
-  Widget build(BuildContext context) => Card(
-    child: Padding(
-      padding: const EdgeInsets.all(28),
-      child: Row(
-        children: [
-          const Icon(Icons.menu_book_outlined, size: 34),
-          const SizedBox(width: 16),
-          Expanded(child: Text(message)),
-        ],
-      ),
-    ),
+  Widget build(BuildContext context) => EmptyState(
+    icon: Icons.menu_book_outlined,
+    title: 'Nothing to show',
+    message: message,
+    action: onClear == null
+        ? null
+        : OutlinedButton(
+            onPressed: onClear,
+            child: const Text('Clear filters'),
+          ),
   );
 }

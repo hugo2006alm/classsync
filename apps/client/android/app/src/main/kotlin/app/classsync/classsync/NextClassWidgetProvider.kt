@@ -102,10 +102,12 @@ class NextClassWidgetProvider : AppWidgetProvider() {
             if (boundary == null) alarms.cancel(refresh)
             else alarms.set(AlarmManager.RTC, boundary, refresh)
 
+            val activeIndex = if (next != null) choices.indexOf(next).coerceAtLeast(0) else 0
             views.setViewVisibility(R.id.widget_cycle, if (choices.size > 1) View.VISIBLE else View.GONE)
             views.setOnClickPendingIntent(R.id.widget_cycle, broadcast(context, CYCLE, id))
-            views.setTextViewText(R.id.widget_label,
-                if (next != null && next.optLong("start") <= now) "Current class" else "Next class")
+            val baseLabel = if (next != null && next.optLong("start") <= now) "Current class" else "Next class"
+            val labelText = if (choices.size > 1) "$baseLabel · ${activeIndex + 1}/${choices.size}" else baseLabel
+            views.setTextViewText(R.id.widget_label, labelText)
             if (next == null) {
                 views.setTextViewText(R.id.widget_subject, "No class in next four days")
                 views.setTextViewText(R.id.widget_time, "Open ClassSync to refresh your timetable")

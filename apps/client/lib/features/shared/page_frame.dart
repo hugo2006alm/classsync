@@ -7,48 +7,42 @@ class PageFrame extends StatelessWidget {
     super.key,
     this.subtitle,
     this.actions = const [],
+    this.maxWidth = 1160,
   });
 
   final String title;
   final String? subtitle;
   final List<Widget> actions;
   final Widget child;
+  final double maxWidth;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final compact = constraints.maxWidth < 600;
-      final horizontalPadding = compact ? 18.0 : 24.0;
-      final heading = Row(
+      final horizontalPadding = compact ? 16.0 : 32.0;
+      final scheme = Theme.of(context).colorScheme;
+      final text = Theme.of(context).textTheme;
+      final heading = Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
-            width: 5,
-            height: 54,
-            decoration: BoxDecoration(
-              color: Theme.of(context).colorScheme.secondary,
-              borderRadius: BorderRadius.circular(99),
+          Text(title, style: compact ? text.headlineSmall : text.headlineLarge),
+          if (subtitle != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              subtitle!,
+              style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
             ),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(title, style: Theme.of(context).textTheme.headlineLarge),
-                if (subtitle != null) ...[
-                  const SizedBox(height: 6),
-                  Text(
-                    subtitle!,
-                    style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
+          ],
         ],
+      );
+
+      Widget constrain(Widget content) => Align(
+        alignment: Alignment.topLeft,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: maxWidth),
+          child: content,
+        ),
       );
 
       return CustomScrollView(
@@ -57,46 +51,56 @@ class PageFrame extends StatelessWidget {
             child: Padding(
               padding: EdgeInsets.fromLTRB(
                 horizontalPadding,
-                compact ? 22 : 28,
+                compact ? 20 : 28,
                 horizontalPadding,
                 0,
               ),
-              child: compact
-                  ? Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        heading,
-                        if (actions.isNotEmpty) ...[
-                          const SizedBox(height: 18),
-                          Wrap(spacing: 8, runSpacing: 8, children: actions),
-                        ],
+              child: constrain(
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (compact) ...[
+                      heading,
+                      if (actions.isNotEmpty) ...[
+                        const SizedBox(height: 14),
+                        Wrap(spacing: 8, runSpacing: 8, children: actions),
                       ],
-                    )
-                  : Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(child: heading),
-                        if (actions.isNotEmpty) ...[
-                          const SizedBox(width: 16),
-                          ConstrainedBox(
-                            constraints: BoxConstraints(
-                              maxWidth: constraints.maxWidth * 0.46,
+                    ] else
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(child: heading),
+                          if (actions.isNotEmpty) ...[
+                            const SizedBox(width: 16),
+                            ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxWidth: constraints.maxWidth * 0.44,
+                              ),
+                              child: Wrap(
+                                alignment: WrapAlignment.end,
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: actions,
+                              ),
                             ),
-                            child: Wrap(
-                              alignment: WrapAlignment.end,
-                              spacing: 8,
-                              runSpacing: 8,
-                              children: actions,
-                            ),
-                          ),
+                          ],
                         ],
-                      ],
-                    ),
+                      ),
+                    const SizedBox(height: 18),
+                    Divider(height: 1, color: scheme.outlineVariant),
+                  ],
+                ),
+              ),
             ),
           ),
           SliverPadding(
-            padding: EdgeInsets.all(horizontalPadding),
-            sliver: SliverToBoxAdapter(child: child),
+            padding: EdgeInsets.fromLTRB(
+              horizontalPadding,
+              20,
+              horizontalPadding,
+              32,
+            ),
+            sliver: SliverToBoxAdapter(child: constrain(child)),
           ),
         ],
       );
@@ -105,31 +109,42 @@ class PageFrame extends StatelessWidget {
 }
 
 class SectionHeader extends StatelessWidget {
-  const SectionHeader(this.title, {super.key, this.action});
+  const SectionHeader(this.title, {super.key, this.action, this.meta});
   final String title;
   final Widget? action;
+  final String? meta;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 12),
-    child: Row(
-      children: [
-        Container(
-          width: 8,
-          height: 8,
-          decoration: BoxDecoration(
-            color: Theme.of(context).colorScheme.secondary,
-            shape: BoxShape.circle,
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Expanded(
+            child: Wrap(
+              spacing: 10,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(title, style: text.titleMedium),
+                if (meta != null)
+                  Text(
+                    meta!,
+                    style: text.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+              ],
+            ),
           ),
-        ),
-        const SizedBox(width: 9),
-        Expanded(
-          child: Text(title, style: Theme.of(context).textTheme.titleLarge),
-        ),
-        ?action,
-      ],
-    ),
-  );
+          ?action,
+        ],
+      ),
+    );
+  }
 }
 
 class EmptyState extends StatelessWidget {
@@ -147,35 +162,44 @@ class EmptyState extends StatelessWidget {
   final Widget? action;
 
   @override
-  Widget build(BuildContext context) => Card(
-    child: Padding(
-      padding: const EdgeInsets.all(28),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 460),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                icon,
-                size: 40,
-                color: Theme.of(context).colorScheme.primary,
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLowest,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(icon, size: 22, color: scheme.onSurfaceVariant),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(title, style: text.titleMedium),
+                  const SizedBox(height: 4),
+                  Text(
+                    message,
+                    style: text.bodyMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  if (action != null) ...[const SizedBox(height: 14), action!],
+                ],
               ),
-              const SizedBox(height: 14),
-              Text(
-                title,
-                style: Theme.of(context).textTheme.titleLarge,
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 6),
-              Text(message, textAlign: TextAlign.center),
-              if (action != null) ...[const SizedBox(height: 18), action!],
-            ],
-          ),
+            ),
+          ],
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class MetricCard extends StatelessWidget {
@@ -195,52 +219,61 @@ class MetricCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final compact = constraints.maxWidth < 180;
-        return Card(
-          color: emphasis ? scheme.secondaryContainer : null,
-          child: Padding(
-            padding: EdgeInsets.all(compact ? 14 : 18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+    final text = Theme.of(context).textTheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: emphasis
+            ? scheme.secondaryContainer
+            : scheme.surfaceContainerLowest,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: emphasis
+              ? scheme.secondary.withValues(alpha: 0.35)
+              : scheme.outlineVariant,
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Row(
               children: [
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: emphasis
-                        ? scheme.onSecondaryContainer.withValues(alpha: 0.1)
-                        : scheme.primaryContainer,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.all(8),
-                    child: Icon(
-                      icon,
-                      size: 20,
+                Icon(
+                  icon,
+                  size: 16,
+                  color: emphasis
+                      ? scheme.onSecondaryContainer
+                      : scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    label,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: text.bodySmall?.copyWith(
                       color: emphasis
                           ? scheme.onSecondaryContainer
-                          : scheme.onPrimaryContainer,
+                          : scheme.onSurfaceVariant,
                     ),
-                  ),
-                ),
-                const Spacer(),
-                Text(value, style: Theme.of(context).textTheme.headlineSmall),
-                const SizedBox(height: 2),
-                Text(
-                  label,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: emphasis
-                        ? scheme.onSecondaryContainer
-                        : scheme.onSurfaceVariant,
                   ),
                 ),
               ],
             ),
-          ),
-        );
-      },
+            const SizedBox(height: 8),
+            Text(
+              value,
+              style: text.headlineSmall?.copyWith(
+                color: emphasis
+                    ? scheme.onSecondaryContainer
+                    : scheme.onSurface,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
