@@ -8,144 +8,362 @@ import '../../core/providers.dart';
 import '../../domain/academic/academic_models.dart';
 import '../../domain/sync/sync_models.dart';
 import '../shared/page_frame.dart';
-import '../shared/status_badge.dart';
+import 'job_detail_screen.dart';
+import 'lecture_connectivity.dart';
 import 'recording_actions.dart';
 
-enum _JobFilter { all, pending, processing, review, completed, failed }
+enum _JobGroup {
+  review('Needs review', Icons.rule_rounded),
+  failed('Failed', Icons.error_outline_rounded),
+  ready('Ready to study', Icons.menu_book_outlined),
+  processing('Processing', Icons.autorenew_rounded),
+  pending('Pending', Icons.schedule_rounded),
+  completed('Completed', Icons.task_alt_rounded);
+
+  const _JobGroup(this.label, this.icon);
+  final String label;
+  final IconData icon;
+
+  static _JobGroup? of(SyncJob job) => switch (job.status) {
+    SyncJobStatus.ignored => null,
+    SyncJobStatus.needsReview => review,
+    SyncJobStatus.failedRetryable ||
+    SyncJobStatus.failedTerminal ||
+    SyncJobStatus.corrupt => failed,
+    SyncJobStatus.success || SyncJobStatus.duplicate =>
+      job.summaryJson != null ||
+              job.notionUrl != null ||
+              recordingLibraryLocation(job) != null
+          ? ready
+          : completed,
+    _ when job.status.isProcessing => processing,
+    _ => pending,
+  };
+}
+
+SyncJob? _suggestedLecture(List<SyncJob> jobs) {
+  for (final group in _JobGroup.values) {
+    final job = jobs.where((job) => _JobGroup.of(job) == group).firstOrNull;
+    if (job != null) return job;
+  }
+  return null;
+}
+
+class SyncWorkspace extends ConsumerWidget {
+  const SyncWorkspace({required this.child, this.jobId, super.key});
+
+  final Widget child;
+  final String? jobId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final jobs = ref.watch(syncJobsProvider).value ?? const <SyncJob>[];
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const queueWidth = 384.0;
+        final wide = constraints.maxWidth >= 940;
+        final selected = jobId ?? (wide ? _suggestedLecture(jobs)?.id : null);
+        return Stack(
+          children: [
+            PositionedDirectional(
+              start: 0,
+              top: 0,
+              bottom: 0,
+              width: wide ? queueWidth : constraints.maxWidth,
+              child: Visibility(
+                visible: wide || jobId == null,
+                maintainState: true,
+                child: SyncScreen(selectedJobId: selected),
+              ),
+            ),
+            PositionedDirectional(
+              start: wide ? queueWidth + 1 : 0,
+              end: 0,
+              top: 0,
+              bottom: 0,
+              child: Visibility(
+                visible: wide || jobId != null,
+                maintainState: true,
+                child: child,
+              ),
+            ),
+            if (wide)
+              const PositionedDirectional(
+                top: 0,
+                bottom: 0,
+                start: queueWidth,
+                child: VerticalDivider(width: 1),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class SyncLanding extends ConsumerWidget {
+  const SyncLanding({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final jobs = ref.watch(syncJobsProvider).valueOrNull ?? const [];
+    final job = _suggestedLecture(jobs);
+    if (job != null) {
+      return JobDetailScreen(
+        key: ValueKey(job.id),
+        jobId: job.id,
+        showBack: false,
+      );
+    }
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Text(
+          'Lecture details will appear here',
+          style: Theme.of(context).textTheme.titleMedium,
+          textAlign: TextAlign.center,
+        ),
+      ),
+    );
+  }
+}
 
 enum _JobAction { openSummary, changeSubject, language, discard }
 
 class SyncScreen extends ConsumerStatefulWidget {
-  const SyncScreen({super.key});
+  const SyncScreen({this.selectedJobId, super.key});
+
+  final String? selectedJobId;
 
   @override
   ConsumerState<SyncScreen> createState() => _SyncScreenState();
 }
 
 class _SyncScreenState extends ConsumerState<SyncScreen> {
-  _JobFilter _filter = _JobFilter.all;
+  _JobGroup? _filter;
+
+  void _sync() =>
+      ref.read(syncControllerProvider.notifier).run(SyncReason.manual);
 
   @override
   Widget build(BuildContext context) {
     final jobsValue = ref.watch(syncJobsProvider);
     final syncState = ref.watch(syncControllerProvider);
-    return PageFrame(
-      title: 'Sync',
-      subtitle: 'Lecture processing queue and history',
-      actions: [
-        OutlinedButton.icon(
-          onPressed: () => _showManualImport(context),
-          icon: const Icon(Icons.note_add_outlined),
-          label: const Text('Import transcript'),
-        ),
-        FilledButton.icon(
-          onPressed: syncState.isLoading
-              ? null
-              : () => ref
-                    .read(syncControllerProvider.notifier)
-                    .run(SyncReason.manual),
-          icon: syncState.isLoading
-              ? const SizedBox.square(
-                  dimension: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Icon(Icons.sync_rounded),
-          label: const Text('Sync now'),
-        ),
-      ],
-      child: jobsValue.when(
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (error, stack) => EmptyState(
-          icon: Icons.error_outline_rounded,
-          title: 'Could not load sync queue',
-          message: error.toString(),
-        ),
-        data: (jobs) {
-          final visibleJobs = jobs
-              .where((job) => job.status != SyncJobStatus.ignored)
-              .toList();
-          final filtered = visibleJobs.where(_matchesFilter).toList();
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: _JobFilter.values
-                      .map(
-                        (filter) => Padding(
-                          padding: const EdgeInsets.only(right: 8),
-                          child: FilterChip(
-                            label: Text(_filterLabel(filter)),
-                            selected: _filter == filter,
-                            onSelected: (_) => setState(() => _filter = filter),
+    final offline = ref.watch(lectureOfflineProvider).valueOrNull == true;
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final syncError = syncState.error;
+    final syncOffline =
+        syncError is IntegrationException && syncError.code == 'offline';
+    final groups = <_JobGroup, List<SyncJob>>{};
+    for (final job in jobsValue.value ?? const <SyncJob>[]) {
+      final group = _JobGroup.of(job);
+      if (group != null) (groups[group] ??= []).add(job);
+    }
+
+    return ColoredBox(
+      color: scheme.surface,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 760),
+          child: CustomScrollView(
+            primary: false,
+            slivers: [
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(20, 24, 20, 16),
+                sliver: SliverToBoxAdapter(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Semantics(
+                        header: true,
+                        child: Text('Lecture queue', style: text.headlineLarge),
+                      ),
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          OutlinedButton.icon(
+                            onPressed: syncState.isLoading ? null : _sync,
+                            icon: const Icon(Icons.sync_rounded),
+                            label: Text(
+                              syncState.isLoading ? 'Syncing…' : 'Sync now',
+                            ),
+                          ),
+                          TextButton.icon(
+                            onPressed: () => _showManualImport(context),
+                            icon: const Icon(Icons.note_add_outlined),
+                            label: const Text('Import transcript'),
+                          ),
+                        ],
+                      ),
+                      if (syncState.isLoading) ...[
+                        const SizedBox(height: 12),
+                        const LinearProgressIndicator(
+                          semanticsLabel: 'Sync in progress',
+                        ),
+                      ],
+                      if (offline || syncOffline || syncState.hasError) ...[
+                        const SizedBox(height: 16),
+                        Semantics(
+                          liveRegion: true,
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(
+                                offline || syncOffline
+                                    ? Icons.cloud_off_outlined
+                                    : Icons.error_outline_rounded,
+                                color: offline || syncOffline
+                                    ? scheme.onSurfaceVariant
+                                    : scheme.error,
+                                size: 20,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  offline
+                                      ? 'Offline. Saved lectures are still available.'
+                                      : syncOffline
+                                      ? 'The last sync lost its connection. Use Sync now to try again.'
+                                      : syncError is IntegrationException
+                                      ? syncError.userMessage
+                                      : 'Sync failed. Use Sync now to try again.',
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      )
-                      .toList(),
-                ),
-              ),
-              const SizedBox(height: 18),
-              if (syncState.hasError)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 16),
-                  child: MaterialBanner(
-                    content: Text(syncState.error.toString()),
-                    actions: [
-                      TextButton(
-                        onPressed: () => ref
-                            .read(syncControllerProvider.notifier)
-                            .run(SyncReason.manual),
-                        child: const Text('Retry'),
-                      ),
-                    ],
-                  ),
-                ),
-              if (filtered.isEmpty)
-                EmptyState(
-                  icon: visibleJobs.isEmpty
-                      ? Icons.inbox_outlined
-                      : Icons.filter_alt_off_rounded,
-                  title: visibleJobs.isEmpty
-                      ? 'No transcripts discovered yet'
-                      : 'No matching jobs',
-                  message: visibleJobs.isEmpty
-                      ? 'Sync now checks the relay and Fireflies recovery range.'
-                      : 'Choose another status filter.',
-                )
-              else
-                Card(
-                  clipBehavior: Clip.antiAlias,
-                  child: Column(
-                    children: [
-                      for (var index = 0; index < filtered.length; index++) ...[
-                        _JobRow(job: filtered[index]),
-                        if (index < filtered.length - 1) const Divider(),
+                      ],
+                      if (groups.isNotEmpty) ...[
+                        const SizedBox(height: 16),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          children: [
+                            _filterChip(null, 'All'),
+                            for (final group in _JobGroup.values)
+                              if (groups.containsKey(group) || _filter == group)
+                                _filterChip(
+                                  group,
+                                  '${group.label} (${groups[group]?.length ?? 0})',
+                                ),
+                          ],
+                        ),
                       ],
                     ],
                   ),
                 ),
+              ),
+              if (jobsValue.isLoading && !jobsValue.hasValue)
+                const SliverToBoxAdapter(
+                  child: LinearProgressIndicator(
+                    semanticsLabel: 'Loading lectures',
+                  ),
+                )
+              else if (jobsValue.hasError && !jobsValue.hasValue)
+                _queueMessage(
+                  EmptyState(
+                    icon: Icons.error_outline_rounded,
+                    title: 'Could not load lecture queue',
+                    message: 'Reload the list to try again.',
+                    action: TextButton(
+                      onPressed: () => ref.invalidate(syncJobsProvider),
+                      child: const Text('Reload queue'),
+                    ),
+                  ),
+                )
+              else if (groups.isEmpty)
+                _queueMessage(
+                  const EmptyState(
+                    icon: Icons.inbox_outlined,
+                    title: 'No transcripts discovered yet',
+                    message:
+                        'Sync to look for completed recordings, or import a transcript.',
+                  ),
+                )
+              else if (_filter != null && !groups.containsKey(_filter))
+                _queueMessage(
+                  EmptyState(
+                    icon: Icons.filter_alt_off_rounded,
+                    title: 'No matching lectures',
+                    message:
+                        'This queue no longer has lectures with that status.',
+                    action: TextButton(
+                      onPressed: () => setState(() => _filter = null),
+                      child: const Text('Show all lectures'),
+                    ),
+                  ),
+                )
+              else
+                for (final group in _JobGroup.values)
+                  if (groups[group] case final entries?
+                      when _filter == null || _filter == group)
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+                      sliver: SliverMainAxisGroup(
+                        slivers: [
+                          SliverToBoxAdapter(
+                            child: Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    group.icon,
+                                    size: 20,
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Semantics(
+                                      header: true,
+                                      child: Text(
+                                        group.label,
+                                        style: text.titleMedium,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          const SliverToBoxAdapter(child: Divider()),
+                          SliverList.separated(
+                            itemCount: entries.length,
+                            itemBuilder: (context, index) {
+                              final job = entries[index];
+                              return _JobRow(
+                                key: ValueKey(job.id),
+                                job: job,
+                                selected: job.id == widget.selectedJobId,
+                              );
+                            },
+                            separatorBuilder: (context, index) =>
+                                const Divider(),
+                          ),
+                          const SliverToBoxAdapter(child: Divider()),
+                        ],
+                      ),
+                    ),
             ],
-          );
-        },
+          ),
+        ),
       ),
     );
   }
 
-  bool _matchesFilter(SyncJob job) => switch (_filter) {
-    _JobFilter.all => true,
-    _JobFilter.pending =>
-      job.status == SyncJobStatus.discovered ||
-          job.status == SyncJobStatus.queued,
-    _JobFilter.processing => job.status.isProcessing,
-    _JobFilter.review => job.status == SyncJobStatus.needsReview,
-    _JobFilter.completed =>
-      job.status == SyncJobStatus.success ||
-          job.status == SyncJobStatus.duplicate,
-    _JobFilter.failed =>
-      job.status == SyncJobStatus.failedRetryable ||
-          job.status == SyncJobStatus.failedTerminal,
-  };
+  Widget _filterChip(_JobGroup? group, String label) => ChoiceChip(
+    label: Text(label),
+    selected: _filter == group,
+    onSelected: (_) => setState(() => _filter = group),
+  );
+
+  Widget _queueMessage(Widget child) => SliverPadding(
+    padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+    sliver: SliverToBoxAdapter(child: child),
+  );
 
   Future<void> _showManualImport(BuildContext context) async {
     final titleController = TextEditingController();
@@ -243,8 +461,9 @@ class _SyncScreenState extends ConsumerState<SyncScreen> {
 }
 
 class _JobRow extends ConsumerWidget {
-  const _JobRow({required this.job});
+  const _JobRow({required this.job, required this.selected, super.key});
   final SyncJob job;
+  final bool selected;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -260,106 +479,103 @@ class _JobRow extends ConsumerWidget {
                   .firstOrNull
                   ?.name ??
               'Fireflies';
-    return InkWell(
-      onTap: () => _openJob(context, job),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 15),
-        child: Row(
-          children: [
-            CircleAvatar(
-              backgroundColor: Theme.of(
-                context,
-              ).colorScheme.surfaceContainerHighest,
-              child: Icon(
-                job.sourceType == 'manual'
-                    ? Icons.note_add_outlined
-                    : Icons.mic_none_rounded,
-              ),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    job.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    [
-                      sourceName,
-                      DateFormat.yMMMd().add_Hm().format(
-                        job.meetingDate.toLocal(),
+
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final note = switch (job.status) {
+      SyncJobStatus.needsReview => 'Choose a class',
+      SyncJobStatus.failedRetryable ||
+      SyncJobStatus.failedTerminal => 'Open to see what failed',
+      SyncJobStatus.corrupt => 'Open diagnostics',
+      SyncJobStatus.fetchingTranscript => 'Fetching transcript',
+      SyncJobStatus.classifying => 'Identifying class',
+      SyncJobStatus.summarizing => 'Writing summary',
+      SyncJobStatus.publishing => 'Publishing summary',
+      _ => null,
+    };
+    final available = [
+      if (job.summaryJson != null)
+        'Local summary'
+      else if (recordingLibraryLocation(job) != null || job.notionUrl != null)
+        'Summary in Notion',
+      if (job.transcriptJson != null) 'Local transcript',
+    ];
+    return Material(
+      color: selected ? scheme.primaryContainer : Colors.transparent,
+      child: Row(
+        children: [
+          Expanded(
+            child: Semantics(
+              selected: selected,
+              button: true,
+              child: InkWell(
+                focusColor: scheme.primary.withValues(alpha: 0.20),
+                onTap: () => _openJob(context, job),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 12, 0, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(job.title, style: theme.textTheme.titleMedium),
+                      const SizedBox(height: 4),
+                      Text(
+                        [
+                          job.subjectName ?? sourceName,
+                          DateFormat.MMMd().format(job.meetingDate.toLocal()),
+                        ].join(' · '),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
                       ),
-                      if (job.subjectName != null) job.subjectName!,
-                      if (job.summaryLanguageOverride case final language?)
-                        'Summary: $language',
-                      if (job.classificationConfidence != null)
-                        '${(job.classificationConfidence! * 100).round()}% heuristic',
-                    ].join(' · '),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            if (recordingLibraryLocation(job) != null) ...[
-              IconButton.filledTonal(
-                tooltip: 'Read summary in Library',
-                onPressed: () => context.push(recordingLibraryLocation(job)!),
-                icon: const Icon(Icons.auto_stories_rounded),
-              ),
-              const SizedBox(width: 4),
-            ],
-            PopupMenuButton<_JobAction>(
-              tooltip: 'Transcript actions',
-              onSelected: (action) =>
-                  _handleAction(context, ref, subjects, action),
-              itemBuilder: (context) => [
-                if (recordingLibraryLocation(job) != null)
-                  const PopupMenuItem(
-                    value: _JobAction.openSummary,
-                    child: ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: Icon(Icons.auto_stories_rounded),
-                      title: Text('Read summary'),
-                    ),
-                  ),
-                if (!job.status.isProcessing && subjects.isNotEmpty)
-                  const PopupMenuItem(
-                    value: _JobAction.changeSubject,
-                    child: ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: Icon(Icons.edit_outlined),
-                      title: Text('Change class'),
-                    ),
-                  ),
-                PopupMenuItem(
-                  value: _JobAction.language,
-                  enabled: !job.status.isProcessing,
-                  child: const ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.translate_rounded),
-                    title: Text('Summary language'),
+                      if (note != null || available.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          [?note, ...available].join(' · '),
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color:
+                                note != null &&
+                                    _JobGroup.of(job) == _JobGroup.failed
+                                ? scheme.error
+                                : scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
-                if (job.canDiscardAt(DateTime.now()))
-                  PopupMenuItem(
-                    value: _JobAction.discard,
-                    child: discardRecordingLabel(context),
-                  ),
-              ],
+              ),
             ),
-            const SizedBox(width: 4),
-            StatusBadge(job.status),
-            const SizedBox(width: 4),
-            const Icon(Icons.chevron_right_rounded),
-          ],
-        ),
+          ),
+          PopupMenuButton<_JobAction>(
+            tooltip: 'Transcript actions',
+            onSelected: (action) =>
+                _handleAction(context, ref, subjects, action),
+            itemBuilder: (context) => [
+              if (recordingLibraryLocation(job) != null)
+                const PopupMenuItem(
+                  value: _JobAction.openSummary,
+                  child: Text('Read summary'),
+                ),
+              if (!job.status.isProcessing && subjects.isNotEmpty)
+                const PopupMenuItem(
+                  value: _JobAction.changeSubject,
+                  child: Text('Change class'),
+                ),
+              PopupMenuItem(
+                value: _JobAction.language,
+                enabled: !job.status.isProcessing,
+                child: Text(
+                  'Summary language${job.summaryLanguageOverride == null ? '' : ': ${job.summaryLanguageOverride}'}',
+                ),
+              ),
+              if (job.canDiscardAt(DateTime.now()))
+                PopupMenuItem(
+                  value: _JobAction.discard,
+                  child: discardRecordingLabel(context),
+                ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -579,12 +795,3 @@ void _openJob(BuildContext context, SyncJob job) {
 extension _FirstOrNull<T> on Iterable<T> {
   T? get firstOrNull => isEmpty ? null : first;
 }
-
-String _filterLabel(_JobFilter filter) => switch (filter) {
-  _JobFilter.all => 'All',
-  _JobFilter.pending => 'Pending',
-  _JobFilter.processing => 'Processing',
-  _JobFilter.review => 'Needs review',
-  _JobFilter.completed => 'Completed',
-  _JobFilter.failed => 'Failed',
-};

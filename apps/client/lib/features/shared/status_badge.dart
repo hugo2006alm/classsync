@@ -25,6 +25,11 @@ class StatusBadge extends StatelessWidget {
         scheme.error,
         Icons.error_rounded,
       ),
+      SyncJobStatus.corrupt => (
+        'Invalid status',
+        scheme.error,
+        Icons.error_outline_rounded,
+      ),
       SyncJobStatus.ignored => ('Ignored', scheme.outline, Icons.block_rounded),
       _ when status.isProcessing => (
         'Processing',
@@ -35,6 +40,7 @@ class StatusBadge extends StatelessWidget {
     };
     return Semantics(
       label: 'Status: $label',
+      excludeSemantics: true,
       child: DecoratedBox(
         decoration: BoxDecoration(
           color: color.withValues(alpha: 0.12),
@@ -47,9 +53,14 @@ class StatusBadge extends StatelessWidget {
             children: [
               Icon(icon, size: 15, color: color),
               const SizedBox(width: 5),
-              Text(
-                label,
-                style: TextStyle(color: color, fontWeight: FontWeight.w600),
+              Flexible(
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    color: scheme.onSurface,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
               ),
             ],
           ),

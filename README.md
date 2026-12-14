@@ -23,8 +23,11 @@ them with Gemini, and publishes structured study notes to Notion.
   claims, and retry-safe ClassSync-owned page sections.
 - Controlled regenerate, reclassify, and republish actions update the existing
   Notion page instead of creating a duplicate.
-- Job details expose the complete transcript in a full-screen reader on mobile
-  and distinguish locally retained content from status synced by another device.
+- **Sync** groups the lecture queue by what is ready to study, what needs
+  review, what failed, and what is still in progress. Wide windows show the
+  queue beside the selected lecture. Job details mark summaries and transcripts
+  stored on the device, and a full-screen transcript reader works offline
+  whenever the transcript is stored locally.
 - Minimal Cloudflare Worker + D1 relay storing IDs and timestamps only.
 - Private per-person account namespaces with AES-256-GCM device sync for keys,
   shared preferences, bounded lecture status metadata, and lecture tasks.

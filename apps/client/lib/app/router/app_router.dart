@@ -73,15 +73,31 @@ final routerProvider = Provider<GoRouter>(
               ),
             ),
           ),
-          GoRoute(
-            path: '/sync',
-            pageBuilder: (context, state) =>
-                const NoTransitionPage(child: SyncScreen()),
+          ShellRoute(
+            builder: (context, state, child) => SyncWorkspace(
+              jobId: state.pathParameters['jobId'],
+              child: child,
+            ),
             routes: [
               GoRoute(
-                path: ':jobId',
-                builder: (context, state) =>
-                    JobDetailScreen(jobId: state.pathParameters['jobId']!),
+                path: '/sync',
+                pageBuilder: (context, state) =>
+                    const NoTransitionPage(child: SyncLanding()),
+                routes: [
+                  GoRoute(
+                    path: ':jobId',
+                    pageBuilder: (context, state) {
+                      final jobId = state.pathParameters['jobId']!;
+                      return NoTransitionPage(
+                        key: state.pageKey,
+                        child: JobDetailScreen(
+                          key: ValueKey(jobId),
+                          jobId: jobId,
+                        ),
+                      );
+                    },
+                  ),
+                ],
               ),
             ],
           ),
