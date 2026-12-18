@@ -143,6 +143,7 @@ class _OverviewScreenState extends ConsumerState<OverviewScreen>
     final summariesWidget = _RecentSummaries(jobs: recent);
 
     return PageFrame(
+      folio: AtlasFolio.desk,
       title: 'Study desk',
       subtitle: subtitleParts.join(' · '),
       actions: [

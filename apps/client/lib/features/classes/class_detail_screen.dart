@@ -77,6 +77,7 @@ class ClassDetailScreen extends ConsumerWidget {
         .length;
 
     return PageFrame(
+      folio: AtlasFolio.classes,
       title: subject.name,
       subtitle: '${subject.semesterLabel} · ${subject.status}',
       actions: [

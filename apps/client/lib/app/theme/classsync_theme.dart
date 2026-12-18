@@ -1,10 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 
 class ClassSyncTheme {
-  static const _inkTeal = Color(0xFF24534F);
-  static const _coral = Color(0xFFB85439);
-  static const _paper = Color(0xFFF6F2EA);
-  static const _paperDark = Color(0xFF151918);
+  static const _inkTeal = Color(0xFF263B59);
+  static const _coral = Color(0xFF914D2B);
+  static const _paper = Color(0xFFF6F3E9);
+  static const _paperDark = Color(0xFF161A23);
 
   static ThemeData light() => _theme(Brightness.light);
   static ThemeData dark() => _theme(Brightness.dark);
@@ -17,14 +17,14 @@ class ClassSyncTheme {
       dynamicSchemeVariant: DynamicSchemeVariant.fidelity,
     );
     final scheme = generated.copyWith(
-      primary: dark ? const Color(0xFF9CD1C9) : _inkTeal,
-      onPrimary: dark ? const Color(0xFF072E2B) : Colors.white,
+      primary: dark ? const Color(0xFFB2C7F0) : _inkTeal,
+      onPrimary: dark ? const Color(0xFF142038) : Colors.white,
       primaryContainer: dark
-          ? const Color(0xFF183834)
-          : const Color(0xFFE0ECE7),
+          ? const Color(0xFF2D3C55)
+          : const Color(0xFFDFE8F8),
       onPrimaryContainer: dark
-          ? const Color(0xFFC8EFE9)
-          : const Color(0xFF143532),
+          ? const Color(0xFFE0E9FF)
+          : const Color(0xFF182A49),
       secondary: dark ? const Color(0xFFF2AA95) : _coral,
       onSecondary: dark ? const Color(0xFF4D1B0F) : Colors.white,
       secondaryContainer: dark
@@ -43,19 +43,19 @@ class ClassSyncTheme {
           : const Color(0xFF473309),
       surface: dark ? _paperDark : _paper,
       surfaceContainerLowest: dark
-          ? const Color(0xFF101413)
+          ? const Color(0xFF11151B)
           : const Color(0xFFFFFDF9),
       surfaceContainerLow: dark
-          ? const Color(0xFF1B201E)
+          ? const Color(0xFF1C232D)
           : const Color(0xFFF1ECE1),
       surfaceContainer: dark
-          ? const Color(0xFF212725)
+          ? const Color(0xFF222A35)
           : const Color(0xFFEAE3D5),
       surfaceContainerHigh: dark
-          ? const Color(0xFF272E2B)
+          ? const Color(0xFF29313C)
           : const Color(0xFFE3DAC9),
-      outline: dark ? const Color(0xFF8C9690) : const Color(0xFF72716A),
-      outlineVariant: dark ? const Color(0xFF2E3633) : const Color(0xFFDDD4C6),
+      outline: dark ? const Color(0xFF8C9690) : const Color(0xFF706F62),
+      outlineVariant: dark ? const Color(0xFF404954) : const Color(0xFFCEC9B8),
     );
     final base = ThemeData(
       useMaterial3: true,
@@ -167,7 +167,7 @@ class ClassSyncTheme {
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
-          minimumSize: const Size(40, 40),
+          minimumSize: const Size(44, 44),
           textStyle: const TextStyle(
             fontFamily: 'Manrope',
             fontWeight: FontWeight.w600,

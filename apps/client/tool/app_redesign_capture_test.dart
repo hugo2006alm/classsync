@@ -297,6 +297,7 @@ void main() {
   for (final (name, size, mode, platform) in [
     ('desktop', const Size(1440, 960), ThemeMode.light, TargetPlatform.windows),
     ('phone', const Size(412, 892), ThemeMode.dark, TargetPlatform.android),
+    ('iphone', const Size(390, 844), ThemeMode.light, TargetPlatform.iOS),
   ]) {
     testWidgets('$name full app captures', (tester) async {
       await tester.runAsync(() async {
@@ -354,6 +355,7 @@ void main() {
         '/library/page-bfs?title=Breadth-first+search+and+shortest+paths',
       );
       await captureRoute('academic', '/academic');
+      await captureRoute('queue', '/sync');
       await captureRoute('settings', '/settings');
     }, variant: TargetPlatformVariant({platform}));
   }

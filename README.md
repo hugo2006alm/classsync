@@ -6,6 +6,15 @@ them with Gemini, and publishes structured study notes to Notion.
 
 ![ClassSync icon](apps/client/assets/classsync_icon.png)
 
+## Using the workspace
+
+On a phone, Overview, Classes, Library and Academic stay in the bottom bar.
+**More** opens the lecture queue and Settings; on desktop these destinations
+remain in the rail, with Ctrl+1 through Ctrl+6 in their displayed order.
+Search the Classes index by name, semester or status, including subjects from
+older semesters. In Academic, **Back to this week** appears after browsing away
+from the current timetable. Sync and retention rules are unchanged.
+
 ## What is included
 
 - Flutter client for Windows and Android; macOS receives compile coverage but

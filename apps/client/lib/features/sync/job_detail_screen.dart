@@ -124,10 +124,7 @@ class JobDetailScreen extends ConsumerWidget {
                           ),
                         ),
                         const SizedBox(height: 12),
-                        Semantics(
-                          header: true,
-                          child: Text(job.title, style: text.headlineLarge),
-                        ),
+                        AtlasHeading(folio: AtlasFolio.queue, title: job.title),
                         const SizedBox(height: 8),
                         Text(
                           [

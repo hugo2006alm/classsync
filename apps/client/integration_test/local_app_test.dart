@@ -52,6 +52,19 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      Future<void> goTo(String label) async {
+        final more = find.byTooltip('More destinations');
+        if ((label == 'Sync' || label == 'Settings') &&
+            more.evaluate().isNotEmpty) {
+          await tester.tap(more);
+          await tester.pumpAndSettle();
+          await tester.tap(find.widgetWithText(ListTile, label));
+        } else {
+          await tester.tap(find.text(label).first);
+        }
+        await tester.pumpAndSettle();
+      }
+
       for (final label in [
         'Classes',
         'Library',
@@ -60,15 +73,13 @@ void main() {
         'Settings',
         'Overview',
       ]) {
-        await tester.tap(find.text(label).first);
-        await tester.pumpAndSettle();
+        await goTo(label);
         expect(tester.takeException(), isNull, reason: label);
       }
       await tester.tap(find.text('Academic').first);
       await tester.pumpAndSettle();
       await verifyAcademicTabs(tester);
-      await tester.tap(find.text('Sync').first);
-      await tester.pumpAndSettle();
+      await goTo('Sync');
       expect(find.text('No transcripts discovered yet'), findsOneWidget);
       await tester.tap(find.text('Import transcript'));
       await tester.pumpAndSettle();

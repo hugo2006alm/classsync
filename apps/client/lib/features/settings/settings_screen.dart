@@ -32,6 +32,7 @@ class SettingsScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final settingsValue = ref.watch(settingsProvider);
     return PageFrame(
+      folio: AtlasFolio.settings,
       title: 'Settings',
       subtitle: 'Integrations, automation, AI, storage, and diagnostics',
       child: settingsValue.when(

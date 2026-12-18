@@ -112,6 +112,7 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
         : ref.watch(academicFreshnessProvider(freshnessStage)).valueOrNull;
     final connections = ref.watch(academicConnectionStateProvider).valueOrNull;
     return PageFrame(
+      folio: AtlasFolio.academic,
       title: 'Academic',
       subtitle: 'Your week, rooms and deadlines',
       actions: [
@@ -1807,6 +1808,7 @@ class _TimetableSection extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final effectiveView = view ?? _TimetableView.table;
+        final thisWeek = _startOfWeek(DateTime.now());
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -1833,6 +1835,12 @@ class _TimetableSection extends StatelessWidget {
                 ),
               ],
             ),
+            if (!DateUtils.isSameDay(weekStart, thisWeek))
+              TextButton.icon(
+                onPressed: () => onWeekChanged(thisWeek),
+                icon: const Icon(Icons.today_outlined),
+                label: const Text('Back to this week'),
+              ),
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 6),
               child: Text(
