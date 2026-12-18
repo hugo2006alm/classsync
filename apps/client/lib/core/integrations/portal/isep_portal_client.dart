@@ -80,7 +80,7 @@ abstract interface class PortalAdapter {
   Future<List<PortalNotification>> getNotifications();
   Future<List<OfficialLessonSummary>> getLessonSummaries();
   Future<List<TuitionCharge>> getTuitionCharges();
-  Future<List<AbsenceSummary>> getAbsences();
+  Future<List<AbsenceSummary>> getAbsences({bool estimateTotals = false});
   Future<List<SchoolCalendarEntry>> getSchoolCalendar();
 }
 
@@ -123,7 +123,18 @@ class IsepPortalClient implements PortalAdapter {
     try {
       // `/` resolves to host root and loses WebForms fields when redirected.
       // `./` targets the real form action at `/intranet/`.
-      final login = await _request('./');
+      // This operation only reads the blank form and contains no credentials.
+      // Permit one short transient retry of the GET, never of the login POST.
+      late final _PortalResponse login;
+      try {
+        login = await _request('./');
+      } on DioException catch (error) {
+        final failure = IntegrationException.fromDio('ISEP Portal', error);
+        final wait = failure.retryAfter ?? const Duration(milliseconds: 450);
+        if (!failure.retryable || wait > const Duration(seconds: 2)) rethrow;
+        await Future<void>.delayed(wait);
+        login = await _request('./');
+      }
       final state = _hiddenFields(login.document);
       final action = login.document.querySelector('form')?.attributes['action'];
       final response = await _request(
@@ -172,12 +183,18 @@ class IsepPortalClient implements PortalAdapter {
     if (_cookies.isEmpty || _dashboardUrl == null) return false;
     try {
       final response = await _request(_dashboardUrl.toString());
-      if (_isLoginPage(response.document)) return false;
+      if (_isLoginPage(response.document) ||
+          response.url.path.toLowerCase().endsWith('/guest.aspx')) {
+        return false;
+      }
+      // Reuse authentication, not the previous refresh's data pages.
+      _pageCache.clear();
       _dashboard = response.document;
       _dashboardUrl = response.url;
       return true;
-    } on DioException {
-      return false;
+    } on DioException catch (error) {
+      final failure = IntegrationException.fromDio('ISEP Portal', error);
+      throw failure;
     }
   }
 
@@ -352,7 +369,9 @@ class IsepPortalClient implements PortalAdapter {
   }
 
   @override
-  Future<List<AbsenceSummary>> getAbsences() async {
+  Future<List<AbsenceSummary>> getAbsences({
+    bool estimateTotals = false,
+  }) async {
     final page = await _featurePage(const [
       'ficha aluno',
       'dados do aluno',
@@ -371,7 +390,15 @@ class IsepPortalClient implements PortalAdapter {
       {'cst': student},
     );
     final years = _jsonMaps(yearsResponse['years']);
-    if (yearsResponse['ok'] != true || years.isEmpty) return const [];
+    if (yearsResponse['ok'] != true || yearsResponse['years'] is! List) {
+      throw _unverifiedAttendance;
+    }
+    if (years.isEmpty) {
+      if ((yearsResponse['years'] as List).isNotEmpty) {
+        throw _unverifiedAttendance;
+      }
+      return const [];
+    }
     final currentYear = years.last;
     final yearCode = currentYear['code'];
     if (yearCode is! String && yearCode is! num) {
@@ -382,13 +409,18 @@ class IsepPortalClient implements PortalAdapter {
       '../escolas/isep/seraa/wsSERAAhelper.asmx/GetStudentAttendance',
       {'cst': student, 'cye': yearCode},
     );
-    if (attendanceResponse['ok'] != true) return const [];
+    if (attendanceResponse['ok'] != true ||
+        attendanceResponse['faltas'] is! Map ||
+        (attendanceResponse['faltas'] as Map)['PeriodosLetivos'] is! List) {
+      throw _unverifiedAttendance;
+    }
     var values = _parser.parseAttendanceData(
       attendanceResponse['faltas'],
       academicYear: currentYear['name']?.toString(),
       sourceUrl: page.url,
     );
-    if (values.isEmpty ||
+    if (!estimateTotals ||
+        values.isEmpty ||
         values.every(
           (item) =>
               item.totalPlannedClasses != null &&
@@ -413,6 +445,14 @@ class IsepPortalClient implements PortalAdapter {
     ], preferredPath: 'educacao/ver_calendario_escolar.aspx');
     return _parser.parseSchoolCalendar(page.html, sourceUrl: page.url);
   }
+
+  static const _unverifiedAttendance = IntegrationException(
+    integration: 'ISEP Portal',
+    code: 'attendance_unverified',
+    userMessage:
+        'Portal did not confirm an attendance response. The previous figures have been kept.',
+    retryable: false,
+  );
 
   Future<List<AbsenceSummary>> _withFullTermClassTotals(
     List<AbsenceSummary> values,
@@ -466,11 +506,14 @@ class IsepPortalClient implements PortalAdapter {
                 .whereType<String>()
                 .map(SubjectMapper.normalize)
                 .where((value) => value.isNotEmpty);
-        return slotNames.any(
-          (slotName) => names.any(
-            (name) => _academicNameSimilarity(slotName, name) >= 0.55,
-          ),
-        );
+        // Never join different UCs merely because their names partly overlap.
+        final code = item.subjectCode?.trim();
+        if (code != null &&
+            code.isNotEmpty &&
+            slot.portalSubjectId?.isNotEmpty == true) {
+          return code == slot.portalSubjectId;
+        }
+        return slotNames.any(names.contains);
       }).toList();
       final total = item.measuredInHours
           ? matching.fold<double>(
@@ -490,8 +533,15 @@ class IsepPortalClient implements PortalAdapter {
             )
           : tpPl.length.toDouble();
       return item.copyWith(
-        totalPlannedClasses: total > 0 ? total : null,
-        tpPlPlannedClasses: tpPlTotal > 0 ? tpPlTotal : null,
+        totalPlannedClasses:
+            item.totalPlannedClasses ?? (total > 0 ? total : null),
+        tpPlPlannedClasses:
+            item.tpPlPlannedClasses ?? (tpPlTotal > 0 ? tpPlTotal : null),
+        totalSource:
+            (item.totalPlannedClasses == null && total > 0) ||
+                (item.tpPlPlannedClasses == null && tpPlTotal > 0)
+            ? 'timetable'
+            : item.totalSource,
       );
     }).toList();
   }
@@ -554,24 +604,6 @@ class IsepPortalClient implements PortalAdapter {
             (item) => item.map((key, value) => MapEntry(key.toString(), value)),
           )
           .toList();
-
-  static double _academicNameSimilarity(String left, String right) {
-    if (left == right || left.contains(right) || right.contains(left)) {
-      return 1;
-    }
-    const ignored = {'de', 'da', 'do', 'das', 'dos', 'e', 'i', 'ii'};
-    Set<String> tokens(String value) => value
-        .split(RegExp(r'\s+'))
-        .where((token) => token.length > 1 && !ignored.contains(token))
-        .toSet();
-    final leftTokens = tokens(left);
-    final rightTokens = tokens(right);
-    if (leftTokens.isEmpty || rightTokens.isEmpty) return 0;
-    final denominator = leftTokens.length < rightTokens.length
-        ? leftTokens.length
-        : rightTokens.length;
-    return leftTokens.intersection(rightTokens).length / denominator;
-  }
 
   bool get _hasStudentPage =>
       _dashboard
@@ -847,16 +879,9 @@ class IsepPortalClient implements PortalAdapter {
     String method = 'GET',
     Map<String, String>? data,
   }) async {
-    final attempts = method == 'GET' ? 3 : 1;
-    for (var attempt = 1; attempt <= attempts; attempt++) {
-      try {
-        return await _requestOnce(path, method: method, data: data);
-      } on DioException {
-        if (attempt == attempts) rethrow;
-        await Future<void>.delayed(Duration(milliseconds: 250 * attempt));
-      }
-    }
-    throw StateError('Portal retry loop completed unexpectedly.');
+    // Retries are owned by the explicit read operation above transport.
+    // In particular, never replay a login, unsafe response or a write.
+    return _requestOnce(path, method: method, data: data);
   }
 
   Future<_PortalResponse> _requestOnce(
@@ -1093,15 +1118,22 @@ class IsepPortalParser {
   List<TimetableSlot> parseTimetable(String html, {required String sourceUrl}) {
     final document = html_parser.parse(html);
     final result = <TimetableSlot>[];
+    var confirmedEmptyWeek = false;
     // Portal serializes calendar records as JS literals. Parse the bounded
     // data grammar only; never evaluate code supplied by the remote page.
     for (final script in document.querySelectorAll('script')) {
       final source = script.text;
+      if (RegExp(
+        r'^\s*return\s*\{\s*events\s*:\s*\[\s*\]\s*\}\s*;?\s*$',
+      ).hasMatch(source)) {
+        confirmedEmptyWeek = true;
+      }
       if (!source.contains('function getEventData()')) continue;
       final events = RegExp(
         r'events\s*:\s*\[([\s\S]*?)\]\s*[,}]',
       ).firstMatch(source);
       if (events == null) continue;
+      if (events.group(1)!.trim().isEmpty) confirmedEmptyWeek = true;
       final entries = RegExp(
         r'\{([\s\S]*?)\}\s*,?',
       ).allMatches(events.group(1)!);
@@ -1306,7 +1338,7 @@ class IsepPortalParser {
         ),
       );
     }
-    if (RegExp(r'events\s*:\s*\[\s*\]').hasMatch(html)) return const [];
+    if (result.isEmpty && confirmedEmptyWeek) return const [];
     return _requireParsed(
       _dedupe(result, (item) => item.externalId),
       'timetable',
@@ -1975,14 +2007,29 @@ class IsepPortalParser {
     Map<String, dynamic> object(dynamic value) => value is Map
         ? value.map((key, value) => MapEntry(key.toString(), value))
         : <String, dynamic>{};
-    List<Map<String, dynamic>> objects(dynamic value) =>
-        (value as List<dynamic>? ?? const []).map(object).toList();
+    const unknownAttendance = IntegrationException(
+      integration: 'ISEP Portal',
+      code: 'attendance_unverified',
+      userMessage:
+          'Portal returned incomplete attendance figures. The saved figures were kept.',
+      retryable: false,
+    );
+    List<Map<String, dynamic>> objects(dynamic value) {
+      if (value is! List ||
+          value.length > 2000 ||
+          value.any((item) => item is! Map)) {
+        throw unknownAttendance;
+      }
+      return value.map(object).toList();
+    }
+
     double? numeric(Map<String, dynamic> value, List<String> keys) {
       for (final key in keys) {
         final item = value[key];
-        if (item is num) return item.toDouble();
-        final parsed = double.tryParse('${item ?? ''}'.replaceAll(',', '.'));
-        if (parsed != null) return parsed;
+        final parsed = item is num
+            ? item.toDouble()
+            : double.tryParse('${item ?? ''}'.replaceAll(',', '.'));
+        if (parsed != null && parsed.isFinite && parsed >= 0) return parsed;
       }
       return null;
     }
@@ -1993,14 +2040,20 @@ class IsepPortalParser {
       final periodName = period['Name']?.toString() ?? '';
       for (final subject in objects(period['UCs'])) {
         final name = subject['Name']?.toString().trim() ?? '';
-        if (name.isEmpty) continue;
+        if (name.isEmpty || subject['FaltasEmHoras'] is! bool) {
+          throw unknownAttendance;
+        }
         final measuredInHours = subject['FaltasEmHoras'] == true;
-        final lessonTypes = objects(subject['TiposAula']);
+        final lessonTypes = objects(
+          subject['TiposAula'] ?? (measuredInHours ? const [] : null),
+        );
+        if (!measuredInHours && lessonTypes.isEmpty) throw unknownAttendance;
         double absences;
         double? total;
         if (measuredInHours) {
           absences =
-              numeric(object(subject['ResumoFaltas']), const ['Horas']) ?? 0;
+              numeric(object(subject['ResumoFaltas']), const ['Horas']) ??
+              (throw unknownAttendance);
           total = numeric(subject, const [
             'HorasPrevistas',
             'TotalHoras',
@@ -2009,18 +2062,20 @@ class IsepPortalParser {
         } else {
           absences = 0;
           var planned = 0.0;
-          var hasPlanned = false;
+          var hasPlanned = true;
           for (final type in lessonTypes) {
             absences +=
-                numeric(object(type['ResumoFaltas']), const ['Numero']) ?? 0;
+                numeric(object(type['ResumoFaltas']), const ['Numero']) ??
+                (throw unknownAttendance);
             final typeTotal = numeric(type, const [
               'AulasPrevistas',
               'TotalAulas',
               'NumeroAulasPrevistas',
             ]);
             if (typeTotal != null) {
-              hasPlanned = true;
               planned += typeTotal;
+            } else {
+              hasPlanned = false;
             }
           }
           total = hasPlanned
@@ -2034,7 +2089,8 @@ class IsepPortalParser {
         var tpPlAbsences = 0.0;
         var tpPlPlanned = 0.0;
         var hasTpPl = false;
-        var hasTpPlPlanned = false;
+        var hasTpPlPlanned = true;
+        var completeTpPlCounts = true;
         for (final type in lessonTypes) {
           final typeLabel =
               const [
@@ -2052,12 +2108,15 @@ class IsepPortalParser {
           if (typeLabel.isEmpty) continue;
           hasTpPl = true;
           final summary = object(type['ResumoFaltas']);
-          tpPlAbsences +=
-              numeric(
-                summary,
-                measuredInHours ? const ['Horas'] : const ['Numero'],
-              ) ??
-              0;
+          final reported = numeric(
+            summary,
+            measuredInHours ? const ['Horas'] : const ['Numero'],
+          );
+          if (reported == null) {
+            completeTpPlCounts = false;
+          } else {
+            tpPlAbsences += reported;
+          }
           final planned = numeric(
             type,
             measuredInHours
@@ -2069,8 +2128,9 @@ class IsepPortalParser {
                   ],
           );
           if (planned != null) {
-            hasTpPlPlanned = true;
             tpPlPlanned += planned;
+          } else {
+            hasTpPlPlanned = false;
           }
         }
         result.add(
@@ -2084,8 +2144,8 @@ class IsepPortalParser {
             subjectCode: subject['CDE']?.toString(),
             absences: absences,
             totalPlannedClasses: total,
-            tpPlAbsences: hasTpPl ? tpPlAbsences : null,
-            tpPlPlannedClasses: hasTpPlPlanned ? tpPlPlanned : null,
+            tpPlAbsences: hasTpPl && completeTpPlCounts ? tpPlAbsences : null,
+            tpPlPlannedClasses: hasTpPl && hasTpPlPlanned ? tpPlPlanned : null,
             academicYear: academicYear,
             measuredInHours: measuredInHours,
             sourceUrl: sourceUrl,

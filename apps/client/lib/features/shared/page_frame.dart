@@ -1,17 +1,22 @@
 import 'package:material_ui/material_ui.dart';
 
+export 'atlas_heading.dart';
+import 'atlas_heading.dart';
+
 class PageFrame extends StatelessWidget {
   const PageFrame({
     required this.title,
     required this.child,
     super.key,
     this.subtitle,
+    this.folio,
     this.actions = const [],
     this.maxWidth = 1160,
   });
 
   final String title;
   final String? subtitle;
+  final AtlasFolio? folio;
   final List<Widget> actions;
   final Widget child;
   final double maxWidth;
@@ -23,19 +28,36 @@ class PageFrame extends StatelessWidget {
       final horizontalPadding = compact ? 16.0 : 32.0;
       final scheme = Theme.of(context).colorScheme;
       final text = Theme.of(context).textTheme;
-      final heading = Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(title, style: compact ? text.headlineSmall : text.headlineLarge),
-          if (subtitle != null) ...[
-            const SizedBox(height: 4),
-            Text(
-              subtitle!,
-              style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
-            ),
-          ],
-        ],
-      );
+      final heading = folio != null
+          ? SizedBox(
+              width: double.infinity,
+              child: AtlasHeading(
+                folio: folio!,
+                title: title,
+                subtitle: subtitle,
+              ),
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Semantics(
+                  header: true,
+                  child: Text(
+                    title,
+                    style: compact ? text.headlineSmall : text.headlineLarge,
+                  ),
+                ),
+                if (subtitle != null) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    subtitle!,
+                    style: text.bodyMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ],
+            );
 
       Widget constrain(Widget content) => Align(
         alignment: Alignment.topLeft,
@@ -59,7 +81,7 @@ class PageFrame extends StatelessWidget {
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (compact) ...[
+                    if (compact || folio != null) ...[
                       heading,
                       if (actions.isNotEmpty) ...[
                         const SizedBox(height: 14),
@@ -86,8 +108,10 @@ class PageFrame extends StatelessWidget {
                           ],
                         ],
                       ),
-                    const SizedBox(height: 18),
-                    Divider(height: 1, color: scheme.outlineVariant),
+                    if (folio == null) ...[
+                      const SizedBox(height: 18),
+                      Divider(height: 1, color: scheme.outlineVariant),
+                    ],
                   ],
                 ),
               ),
@@ -129,7 +153,10 @@ class SectionHeader extends StatelessWidget {
               runSpacing: 4,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Text(title, style: text.titleMedium),
+                Semantics(
+                  header: true,
+                  child: Text(title, style: text.titleMedium),
+                ),
                 if (meta != null)
                   Text(
                     meta!,
@@ -183,7 +210,10 @@ class EmptyState extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(title, style: text.titleMedium),
+                  Semantics(
+                    header: true,
+                    child: Text(title, style: text.titleMedium),
+                  ),
                   const SizedBox(height: 4),
                   Text(
                     message,

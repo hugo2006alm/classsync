@@ -146,25 +146,30 @@ publication.
 Portal stages refresh independently. Timetable, exams, notices, and absences
 expire after 30 minutes; grades and finance after 6 hours; enrolment, history,
 FUC context, summaries, and the school calendar after 24 hours. Opening
-Academic reads the cache and does not
-force network work. App startup/resume and periodic sync refresh only expired
-stages. Academic's labeled header Reload forces every configured stage; the
-small wheel beside each page title forces only that page's owning stages. A
-manual page reload waits for any in-flight refresh and then runs, so its request
-cannot be discarded. The active Academic section is re-evaluated between
+Academic paints the confirmed local snapshot first. With automatic sync enabled,
+foreground visits, resume and network recovery refresh affected sections when
+they are missing, due, or last failed. Known-offline automatic requests do not
+make calls. A transient source read can retry once (450 ms, or a short server
+Retry-After); authentication, server-declared longer waits, invalid layouts and
+writes are not replayed. A verified live session is reused only for the same
+source identity and database account epoch; response data pages are invalidated.
+**Refresh section** requests only the current section. To force a full check,
+open **Sources and freshness → Refresh all sources**. Distinct scopes are queued
+behind active requests so a manual request is not silently discarded. The active Academic section is re-evaluated between
 requests so its next pending stage moves first without cancelling in-flight
 work. A timetable refresh calls Portal's read-only calendar methods for the
-selected week and the following four weeks, preserving each week's official
-classes and exceptions. Navigating to an uncached empty week automatically
-requests that same five-week window. Portal's JavaScript date rollover at month
+selected week and the following four weeks during full sync. Navigating to a
+missing week requests only that week; successful empty weeks are cached too.
+The section shows its own saved verification time, not another week's time. Portal's JavaScript date rollover at month
 boundaries is parsed with bounded JavaScript-compatible semantics.
 
 Attendance summaries are validated against the Portal JSON schema. To show the
 requested full-term percentage rather than a percentage of classes elapsed so
-far, ClassSync matches each UC edition identifier to timetable events and
-counts the complete active teaching interval from the school calendar. If the
-Portal omits that mapping or interval, the UI shows the absence count without a
-misleading percentage.
+far, automatic refresh uses the official denominator when provided. Explicitly
+refreshing Absences can also count the complete teaching interval against
+matching UC editions in the official timetable. This slower calculation is
+labelled as an estimate; ambiguous mappings are not guessed. Previous
+versions' totals with no provenance are marked as such until refreshed.
 
 Exam registration integration is deliberately read-only. ClassSync records the
 Portal-reported state, opening/closing window, exam date, and fee when present,

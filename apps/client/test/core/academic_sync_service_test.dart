@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:classsync/core/academic/academic_sync_service.dart';
 import 'package:classsync/core/database/classsync_database.dart';
 import 'package:classsync/core/integrations/moodle/moodle_client.dart';
+import 'package:classsync/core/integrations/integration_exception.dart';
+import 'package:classsync/domain/academic/academic_hub_actions.dart';
 import 'package:classsync/core/integrations/portal/isep_portal_client.dart';
 import 'package:classsync/core/notifications/classsync_notification_service.dart';
 import 'package:classsync/core/security/secure_credential_store.dart';
@@ -422,7 +424,10 @@ void main() {
       expect(moodle.authenticatedUsername, 'new-student');
       expect(moodle.authenticatedPassword, 'moodle-secret');
 
-      await service.connectMoodle(username: 'new-student', password: '');
+      await service.connectMoodle(
+        username: '1234567@isep.ipp.pt',
+        password: '',
+      );
       expect(moodle.authenticatedPassword, 'new-secret');
     },
   );
@@ -453,7 +458,7 @@ void main() {
     expect(portal.authenticationCount, 1);
     expect(portal.requests, ['timetable']);
     expect(portal.timetableFrom, DateTime(2026, 10, 5));
-    expect(portal.timetableWeeks, 5);
+    expect(portal.timetableWeeks, 1);
     expect(moodle.synchronizationCount, 0);
     expect(academicStagesForSection(1), isEmpty);
     expect(academicStagesForSection(4), {
@@ -461,9 +466,301 @@ void main() {
       'history',
       'enrollment',
       'formulas',
+      'exams',
     });
     expect(academicStagesForSection(5), {'finance'});
   });
+
+  test(
+    'cold / warm / expired empty weeks read only the visible week',
+    () async {
+      portal.emptyWeek = true;
+      final week = DateTime(2026, 12, 14);
+      Future<AcademicSyncResult> open(DateTime from) => service.synchronize(
+        force: false,
+        onlyStages: {'timetable'},
+        timetableFrom: from,
+      );
+      await open(week);
+      expect(portal.requests, ['timetable']);
+      expect(portal.timetableWeeks, 1);
+      expect(await database.readCursor(academicWeekKey(week)), isNotNull);
+      await open(week.add(const Duration(days: 2)));
+      expect(portal.authenticationCount, 1);
+      expect(portal.requests, ['timetable']);
+      final past = DateTime.now().toUtc().subtract(const Duration(hours: 2));
+      await database.saveCursor(academicWeekKey(week), past);
+      await database.saveCursor(
+        'academic_attempt_${academicWeekKey(week)}',
+        past,
+      );
+      await open(week);
+      expect(
+        portal.authenticationCount,
+        1,
+      ); // The same account's verified session was reused.
+      expect(portal.requests.length, 2);
+      await open(week.add(const Duration(days: 7)));
+      expect(portal.requests.length, 3);
+    },
+  );
+
+  test('identical overlapping refreshes share one network request', () async {
+    portal.timetableGate = Completer<void>();
+    final week = DateTime(2026, 12, 14);
+    Future<AcademicSyncResult> open() =>
+        service.synchronize(onlyStages: {'timetable'}, timetableFrom: week);
+    final a = open();
+    await portal.timetableStarted.future;
+    final b = open();
+    portal.timetableGate!.complete();
+    await Future.wait([a, b]);
+    expect(portal.authenticationCount, 1);
+    expect(portal.requests, ['timetable']);
+  });
+
+  test(
+    'one transient registration read recovers before reporting an issue',
+    () async {
+      final delays = <Duration>[];
+      service = AcademicSyncService(
+        database: database,
+        credentials: credentials,
+        portal: portal,
+        moodle: moodle,
+        notifications: notifications,
+        delay: (value) async => delays.add(value),
+      );
+      portal.transientRegistrationFailures = 1;
+      final result = await service.synchronize(
+        force: false,
+        onlyStages: {'exams'},
+      );
+      expect(result.errors, isEmpty);
+      expect(portal.registrationReads, 2);
+      expect(delays, [const Duration(milliseconds: 450)]);
+      expect(await database.readCursor('academic_problem_exams'), isNull);
+      expect(await database.readCursor('academic_success_exams'), isNotNull);
+    },
+  );
+
+  test(
+    'unresolved partial source auto-recovers on reconnection without refetching healthy Moodle',
+    () async {
+      var online = true;
+      service = AcademicSyncService(
+        database: database,
+        credentials: credentials,
+        portal: portal,
+        moodle: moodle,
+        notifications: notifications,
+        networkAvailable: () => online,
+        delay: (_) async {},
+      );
+      service.focusedSection = 2;
+      portal.transientRegistrationFailures = 2;
+      await service.recoverVisible();
+      expect(portal.registrationReads, 2);
+      expect(await database.readCursor('academic_problem_exams'), isNotNull);
+      expect(moodle.synchronizationCount, 1);
+      online = false;
+      await service.recoverVisible();
+      expect(portal.registrationReads, 2);
+      online = true;
+      await Future.wait([
+        service.recoverVisible(reconnected: true),
+        service.recoverVisible(reconnected: true),
+      ]);
+      expect(portal.registrationReads, 3);
+      expect(portal.authenticationCount, 1);
+      expect(portal.validations, 1);
+      expect(moodle.synchronizationCount, 1);
+      expect(await database.readCursor('academic_problem_exams'), isNull);
+      expect(await database.readCursor('academic_success_exams'), isNotNull);
+      await service.recoverVisible();
+      expect(portal.registrationReads, 3);
+    },
+  );
+
+  test(
+    'failed sign-in is never retried by the recover/reconnect path',
+    () async {
+      final delays = <Duration>[];
+      service = AcademicSyncService(
+        database: database,
+        credentials: credentials,
+        portal: portal,
+        moodle: moodle,
+        notifications: notifications,
+        delay: (value) async => delays.add(value),
+      );
+      portal.denyAuth = true;
+      await service.recoverVisible();
+      await service.recoverVisible(reconnected: true);
+      expect(portal.authenticationCount, 1);
+      expect(portal.requests, isEmpty);
+      expect(delays, isEmpty);
+      expect(
+        await database.readCursor('academic_authrefused_portal'),
+        isNotNull,
+      );
+    },
+  );
+
+  test(
+    'matching course and type alone do not prove this exam registration',
+    () async {
+      portal.wrongExamPeriod = true;
+      await service.synchronize(onlyStages: {'exams'});
+      final saved = (await database.readAcademicRecords(
+        source: AcademicSource.portal,
+        kind: AcademicRecordKind.evaluation,
+      )).single;
+      expect(
+        EvaluationEvent.fromJson(saved.payload).registrationState,
+        ExamRegistrationState.unknown,
+      );
+      expect(
+        (await database.readAcademicRecords(
+          kind: AcademicRecordKind.examRegistration,
+        )).single.externalId,
+        'different-period',
+      );
+    },
+  );
+
+  test(
+    'one failed source keeps previous registration and its verification date',
+    () async {
+      await service.synchronize(onlyStages: {'exams'});
+      final before = await database.readCursor('academic_success_exams');
+      portal.registrationFails = true;
+      final result = await service.synchronize(onlyStages: {'exams', 'grades'});
+      expect(result.errors.join(' '), contains('Exam registrations'));
+      expect(await database.readCursor('academic_success_exams'), before);
+      expect(await database.readCursor('academic_problem_exams'), isNotNull);
+      expect(
+        await database.readCursor('academic_problem_examRegistrations'),
+        isNotNull,
+      );
+      expect(
+        await database.readCursor('academic_success_examRegistrations'),
+        isNotNull,
+      );
+      expect(await database.readCursor('academic_success_grades'), isNotNull);
+      expect(
+        (await database.readAcademicRecords(
+          kind: AcademicRecordKind.examRegistration,
+        )).single.externalId,
+        'exam-1',
+      );
+      portal.registrationFails = false;
+      await service.synchronize(onlyStages: {'exams'});
+      expect(await database.readCursor('academic_problem_exams'), isNull);
+    },
+  );
+
+  test(
+    'account replacement purges source data and never uses an old password for a new identity',
+    () async {
+      await service.synchronize();
+      final old = (await database.readAcademicRecords(
+        kind: AcademicRecordKind.grade,
+      )).single;
+      await database.upsertAcademicRecord(
+        old.copyWith(payload: {...old.payload, 'value': 1}),
+      );
+      await service.addManualGrade(
+        const GradeComponent(
+          externalId: 'manual',
+          subjectName: 'Sample',
+          name: 'Practice',
+          source: GradeValueSource.manual,
+        ),
+      );
+      await expectLater(
+        service.connectPortal(username: 'other'),
+        throwsA(isA<AcademicActionFailure>()),
+      );
+      expect(await database.readAcademicRecord(old.key), isNotNull);
+      await service.connectPortal(username: 'other', password: 'test-password');
+      expect(
+        await database.readAcademicRecords(source: AcademicSource.portal),
+        isEmpty,
+      );
+      expect(
+        await database.readAcademicRecords(source: AcademicSource.fuc),
+        isEmpty,
+      );
+      expect(
+        (await database.watchAcademicChanges().first).where(
+          (row) => row.recordKey.startsWith('portal:'),
+        ),
+        isEmpty,
+      );
+      expect(
+        await database.readAcademicRecords(source: AcademicSource.manual),
+        isNotEmpty,
+      );
+      expect(
+        await database.readAcademicRecords(source: AcademicSource.moodle),
+        isNotEmpty,
+      );
+      expect(await database.readCursor('academic_success_grades'), isNull);
+      expect(await database.readCursor('academic_success_moodle'), isNotNull);
+    },
+  );
+
+  test(
+    'section provenance separates never verified, stale, failed and verified',
+    () {
+      final now = DateTime.utc(2026, 12, 18, 12);
+      String state(DateTime? saved, DateTime? failed) => AcademicSectionHealth(
+        updated: saved,
+        failed: failed,
+        maxAge: const Duration(hours: 6),
+      ).at(now);
+      expect(state(null, null), 'Not verified yet');
+      expect(state(null, now), 'Could not verify');
+      expect(state(now, null), 'Checked');
+      expect(
+        state(now.subtract(const Duration(hours: 6)), null),
+        contains('refresh due'),
+      );
+      expect(state(now, now), contains('update failed'));
+    },
+  );
+
+  test(
+    'late refresh cannot repopulate private records after account replacement',
+    () async {
+      final ready = Completer<void>(), resume = Completer<void>();
+      final candidate = AcademicRecord(
+        key: 'portal:grade:old',
+        source: AcademicSource.portal,
+        kind: AcademicRecordKind.grade,
+        externalId: 'old',
+        title: 'Private fixture',
+        payload: const {},
+        syncedAt: DateTime.now().toUtc(),
+      );
+      final oldRequest = database.withAcademicAccountEpoch(() async {
+        ready.complete();
+        await resume.future;
+        await database.replaceAcademicRecords(
+          source: AcademicSource.portal,
+          kind: AcademicRecordKind.grade,
+          records: [candidate],
+        );
+      });
+      await ready.future;
+      await database.clearAcademicSourceCache(portal: true);
+      final rejected = expectLater(oldRequest, throwsStateError);
+      resume.complete();
+      await rejected;
+      expect(await database.readAcademicRecord(candidate.key), isNull);
+    },
+  );
 
   test('manual section reload runs after an in-flight refresh', () async {
     portal.timetableGate = Completer<void>();
@@ -477,7 +774,10 @@ void main() {
     await timetable;
     await grades;
 
-    expect(portal.authenticationCount, 2);
+    expect(
+      portal.authenticationCount,
+      1,
+    ); // The same account's verified session was reused.
     final records = await database.readAcademicRecords();
     expect(
       records.where((record) => record.kind == AcademicRecordKind.grade),
@@ -528,6 +828,13 @@ class _MemoryCredentials extends SecureCredentialStore {
 
 class _FakePortal implements PortalAdapter {
   bool authenticated = false;
+  bool emptyWeek = false;
+  bool registrationFails = false;
+  int transientRegistrationFailures = 0;
+  int registrationReads = 0;
+  bool wrongExamPeriod = false;
+  bool denyAuth = false;
+  int validations = 0;
   int authenticationCount = 0;
   String? lastUsername;
   String? lastPassword;
@@ -553,15 +860,27 @@ class _FakePortal implements PortalAdapter {
 
   @override
   Future<PortalProfile> authenticate(PortalCredentials credentials) async {
-    authenticated = true;
     authenticationCount++;
+    if (denyAuth) {
+      throw const IntegrationException(
+        integration: 'fixture',
+        code: 'invalid_credentials',
+        userMessage: 'Sign in again.',
+        retryable: false,
+        statusCode: 401,
+      );
+    }
+    authenticated = true;
     lastUsername = credentials.username;
     lastPassword = credentials.password;
     return const PortalProfile(displayName: 'Student');
   }
 
   @override
-  Future<bool> validateSession() async => authenticated;
+  Future<bool> validateSession() async {
+    validations++;
+    return authenticated;
+  }
 
   @override
   Future<List<EnrollmentSubject>> getEnrollment() async => const [
@@ -584,6 +903,7 @@ class _FakePortal implements PortalAdapter {
     timetableWeeks = weeks;
     if (!timetableStarted.isCompleted) timetableStarted.complete();
     await timetableGate?.future;
+    if (emptyWeek) return [];
     return [
       TimetableSlot(
         externalId: 'slot-1',
@@ -611,16 +931,49 @@ class _FakePortal implements PortalAdapter {
   ];
 
   @override
-  Future<List<ExamRegistration>> getExamRegistrations() async => const [
-    ExamRegistration(
-      externalId: 'exam-1',
-      subjectCode: 'BDAD',
-      subjectName: 'Bases de Dados',
-      examType: 'Exam',
-      state: ExamRegistrationState.registered,
-      sourceUrl: 'https://portal.isep.ipp.pt/registration',
-    ),
-  ];
+  Future<List<ExamRegistration>> getExamRegistrations() async {
+    registrationReads++;
+    if (transientRegistrationFailures > 0) {
+      transientRegistrationFailures--;
+      throw const IntegrationException(
+        integration: 'fixture',
+        code: 'timeout',
+        userMessage: 'Temporary read timeout.',
+        retryable: true,
+      );
+    }
+    if (registrationFails) {
+      throw const IntegrationException(
+        integration: 'Portal',
+        code: 'unverified_fixture',
+        userMessage: 'Cannot verify registration.',
+        retryable: false,
+      );
+    }
+    if (wrongExamPeriod) {
+      return [
+        ExamRegistration(
+          externalId: 'different-period',
+          subjectCode: 'BDAD',
+          subjectName: 'Bases de Dados',
+          examType: 'Exam',
+          examAt: DateTime.now().add(const Duration(days: 45)),
+          state: ExamRegistrationState.registered,
+          sourceUrl: 'https://portal.isep.ipp.pt/registration',
+        ),
+      ];
+    }
+    return const [
+      ExamRegistration(
+        externalId: 'exam-1',
+        subjectCode: 'BDAD',
+        subjectName: 'Bases de Dados',
+        examType: 'Exam',
+        state: ExamRegistrationState.registered,
+        sourceUrl: 'https://portal.isep.ipp.pt/registration',
+      ),
+    ];
+  }
 
   @override
   Future<List<GradeComponent>> getGrades() async => const [
@@ -693,7 +1046,9 @@ class _FakePortal implements PortalAdapter {
   Future<List<TuitionCharge>> getTuitionCharges() async => tuitionCharges;
 
   @override
-  Future<List<AbsenceSummary>> getAbsences() async => const [
+  Future<List<AbsenceSummary>> getAbsences({
+    bool estimateTotals = false,
+  }) async => const [
     AbsenceSummary(
       id: 'bdad:2026',
       subjectName: 'Bases de Dados',

@@ -7,6 +7,7 @@ import '../../domain/academic/academic_hub_actions.dart';
 import '../../domain/academic/academic_models.dart';
 import '../../domain/academic/portal_record_validation.dart';
 import '../database/classsync_database.dart';
+import 'academic_account_guard.dart';
 import '../integrations/integration_exception.dart';
 import '../integrations/moodle/moodle_client.dart';
 import '../integrations/portal/isep_portal_client.dart';
@@ -35,12 +36,17 @@ class AcademicSyncService implements AcademicHubActions {
     required MoodleClient moodle,
     required ClassSyncNotificationService notifications,
     Future<void> Function()? synchronizeTasks,
+    this.onConnectionChanged,
+    bool Function()? networkAvailable,
+    Future<void> Function(Duration)? delay,
   }) : _database = database,
        _credentials = credentials,
        _portal = portal,
        _moodle = moodle,
        _notifications = notifications,
-       _synchronizeTasks = synchronizeTasks;
+       _synchronizeTasks = synchronizeTasks,
+       _online = networkAvailable ?? (() => true),
+       _delay = delay ?? Future<void>.delayed;
 
   final ClassSyncDatabase _database;
   final SecureCredentialStore _credentials;
@@ -48,42 +54,136 @@ class AcademicSyncService implements AcademicHubActions {
   final MoodleClient _moodle;
   final ClassSyncNotificationService _notifications;
   final Future<void> Function()? _synchronizeTasks;
+  final void Function()? onConnectionChanged;
+  final bool Function() _online;
+  final Future<void> Function(Duration) _delay;
+  String? _sessionOwner;
+  DateTime? _sessionEpoch;
+  bool _portalRefused = false;
+  DateTime? _lastRecovery;
+  DateTime? focusedWeek;
+
+  // Only retry named read operations. Never replay a login, writes, parsing
+  // failures or authorization failures. Each logical read gets one retry.
+  Future<T> _read<T>(Future<T> Function() work, {bool portal = true}) async {
+    for (var attempt = 0; ; attempt++) {
+      if (!_online()) {
+        throw const IntegrationException(
+          integration: 'Network',
+          code: 'offline',
+          userMessage: 'No network connection. Your saved copy is available.',
+          retryable: false,
+        );
+      }
+      if (portal && _portalRefused) {
+        throw const IntegrationException(
+          integration: 'Portal',
+          code: 'access_denied',
+          userMessage: 'Portal access needs attention. Check the connection.',
+          retryable: false,
+        );
+      }
+      try {
+        return await work();
+      } on IntegrationException catch (error) {
+        final auth =
+            error.statusCode == 401 ||
+            error.statusCode == 403 ||
+            const {
+              'invalid_credentials',
+              'session_expired',
+              'access_denied',
+              'portal_guest_session',
+              'portal_login_incomplete',
+            }.contains(error.code);
+        if (portal && auth) _portalRefused = true;
+        final wait = error.retryAfter ?? const Duration(milliseconds: 450);
+        if (auth ||
+            !error.retryable ||
+            attempt != 0 ||
+            !_online() ||
+            wait > const Duration(seconds: 2)) {
+          rethrow;
+        }
+        await _delay(wait);
+      }
+    }
+  }
+
+  /// A foreground event is a hint, not a periodic network poll. Normal TTLs
+  /// still apply. Only a confirmed reconnection may skip a recent failed
+  /// attempt, never the successful-data TTL or credential backoff.
+  Future<void> recoverVisible({bool reconnected = false}) async {
+    if (!_online()) return;
+    final stages = academicStagesForSection(focusedSection);
+    if (stages.isEmpty) return;
+    final now = DateTime.now();
+    final reconnect =
+        reconnected &&
+        (_lastRecovery == null ||
+            now.difference(_lastRecovery!) >= const Duration(seconds: 45));
+    if (reconnect) _lastRecovery = now;
+    await synchronize(
+      force: false,
+      onlyStages: stages,
+      timetableFrom: focusedSection == 0 ? (focusedWeek ?? now) : null,
+      reconnect: reconnect,
+    );
+  }
 
   @override
   Future<String> readPortalUsername() async =>
       await _credentials.read(CredentialKey.portalUsername) ?? '';
 
   @override
-  Future<void> connectPortal({
-    required String username,
-    String? password,
-  }) async {
-    await _running;
-    final cleanUsername = username.trim();
-    final secret = password?.isNotEmpty == true
-        ? password!
-        : await _credentials.read(CredentialKey.portalPassword);
-    if (cleanUsername.isEmpty || secret == null || secret.isEmpty) {
-      throw const AcademicActionFailure(
-        'Enter a Portal username and password.',
-      );
-    }
-    try {
-      await _portal.authenticate(
-        PortalCredentials(username: cleanUsername, password: secret),
-      );
-    } on IntegrationException catch (error) {
-      throw AcademicActionFailure(error.userMessage);
-    }
-    await _credentials.write(CredentialKey.portalUsername, cleanUsername);
-    await _credentials.write(CredentialKey.portalPassword, secret);
-  }
+  Future<void> connectPortal({required String username, String? password}) =>
+      AcademicAccountGuard.exclusive(() async {
+        _sessionOwner = null;
+        final cleanUsername = username.trim();
+        final previous = await readPortalUsername();
+        if (previous != cleanUsername &&
+            (password == null || password.isEmpty)) {
+          throw const AcademicActionFailure(
+            'Enter the password for the new Portal account.',
+          );
+        }
+        final secret = password?.isNotEmpty == true
+            ? password!
+            : await _credentials.read(CredentialKey.portalPassword);
+        if (cleanUsername.isEmpty || secret == null || secret.isEmpty) {
+          throw const AcademicActionFailure(
+            'Enter a Portal username and password.',
+          );
+        }
+        try {
+          await _portal.authenticate(
+            PortalCredentials(username: cleanUsername, password: secret),
+          );
+        } on IntegrationException catch (error) {
+          throw AcademicActionFailure(error.userMessage);
+        }
+        if (previous != cleanUsername) {
+          await cancelImportedReminders(portal: true);
+          await _database.clearAcademicSourceCache(portal: true);
+        }
+        await _credentials.write(CredentialKey.portalUsername, cleanUsername);
+        await _credentials.write(CredentialKey.portalPassword, secret);
+        _sessionOwner = cleanUsername;
+        _sessionEpoch = await _database.readCursor('account_epoch_academic');
+        await _database.clearCursor('academic_authrefused_portal');
+        onConnectionChanged?.call();
+      });
 
   @override
   Future<void> connectMoodle({
     required String username,
     required String password,
-  }) async {
+  }) => AcademicAccountGuard.exclusive(() async {
+    if (password.isEmpty && username.trim() != await readPortalUsername()) {
+      throw const AcademicActionFailure(
+        'Enter the password for this Moodle account.',
+      );
+    }
     final secret = password.isEmpty
         ? await _credentials.read(CredentialKey.portalPassword) ?? ''
         : password;
@@ -94,8 +194,14 @@ class AcademicSyncService implements AcademicHubActions {
     } on IntegrationException catch (error) {
       throw AcademicActionFailure(error.userMessage);
     }
+    if (await _credentials.read(CredentialKey.moodleToken) != token) {
+      await cancelImportedReminders(portal: false);
+      await _database.clearAcademicSourceCache(portal: false);
+    }
     await _credentials.write(CredentialKey.moodleToken, token);
-  }
+    await _database.clearCursor('academic_authrefused_moodle');
+    onConnectionChanged?.call();
+  });
 
   @override
   Future<void> openSource(String url) async {
@@ -111,6 +217,7 @@ class AcademicSyncService implements AcademicHubActions {
   }
 
   Future<AcademicSyncResult>? _running;
+  String? _requestKey;
   int focusedSection = 0;
   final _updates = StreamController<AcademicRefreshState>.broadcast();
   AcademicRefreshState refreshState = const AcademicRefreshState();
@@ -134,21 +241,33 @@ class AcademicSyncService implements AcademicHubActions {
     bool force = true,
     Set<String>? onlyStages,
     DateTime? timetableFrom,
+    bool reconnect = false,
   }) async {
+    final key =
+        '${reconnect ? 1 : 0}:${force ? 1 : 0}:${(onlyStages?.toList()?..sort())?.join(',') ?? '*'}:${timetableFrom == null ? 'today' : academicWeekKey(timetableFrom)}';
     final active = _running;
     if (active != null) {
-      if (!force && onlyStages == null) return active;
+      if (_requestKey == key) return active;
+      // A focused request does not cover all sources: queue a different scope.
+      // Identical requests above already share the same running future.
       await active;
       return synchronize(
         force: force,
         onlyStages: onlyStages,
         timetableFrom: timetableFrom,
+        reconnect: reconnect,
       );
     }
-    final operation = _synchronize(
-      force: force,
-      onlyStages: onlyStages,
-      timetableFrom: timetableFrom,
+    _requestKey = key;
+    final operation = AcademicAccountGuard.exclusive(
+      () => _database.withAcademicAccountEpoch(
+        () => _synchronize(
+          force: force,
+          onlyStages: onlyStages,
+          timetableFrom: timetableFrom,
+          reconnect: reconnect,
+        ),
+      ),
     );
     _running = operation;
     try {
@@ -166,8 +285,24 @@ class AcademicSyncService implements AcademicHubActions {
     }
   }
 
-  Future<bool> _due(String key, Duration age, bool force) async {
+  Future<bool> _due(
+    String key,
+    Duration age,
+    bool force,
+    bool reconnect,
+  ) async {
     if (force) return true;
+    final last = await _database.readCursor('academic_success_$key');
+    final attempt = await _database.readCursor('academic_attempt_$key');
+    final now = DateTime.now().toUtc();
+    final problem = await _database.readCursor('academic_problem_$key');
+    final unresolved =
+        problem != null && (last == null || !problem.isBefore(last));
+    if (!(reconnect && unresolved) &&
+        attempt != null &&
+        now.difference(attempt) < const Duration(minutes: 5)) {
+      return false;
+    }
     if (key == 'timetable' &&
         await _database.readCursor('academic_timetable_window_v2') == null) {
       return true;
@@ -176,28 +311,33 @@ class AcademicSyncService implements AcademicHubActions {
         await _database.readCursor('academic_history_curriculum_v2') == null) {
       return true;
     }
-    final last = await _database.readCursor('academic_success_$key');
-    final attempt = await _database.readCursor('academic_attempt_$key');
-    final now = DateTime.now().toUtc();
-    if (attempt != null &&
-        now.difference(attempt) < const Duration(minutes: 5)) {
-      return false;
-    }
-    return last == null || now.difference(last) >= age;
+    return unresolved || last == null || now.difference(last) >= age;
   }
 
   Future<AcademicSyncResult> _synchronize({
     required bool force,
     required Set<String>? onlyStages,
     required DateTime? timetableFrom,
+    required bool reconnect,
   }) async {
     if (!(await _database.readSettings()).academicIntegrationsEnabled) {
-      await _cancelImportedReminders();
+      await cancelImportedReminders();
       _report(running: false, errors: const []);
       return const AcademicSyncResult(saved: 0, sources: {}, errors: []);
     }
+    if (!_online()) {
+      _report(
+        running: false,
+        errors: force
+            ? const ['Offline. Your saved copy is available.']
+            : const [],
+      );
+      return const AcademicSyncResult(saved: 0, sources: {}, errors: []);
+    }
     _report();
-    await repairPortalCache();
+    if (!_repairedDuringSession) {
+      await repairPortalCache();
+    }
     final errors = <String>[];
     final sources = <AcademicSource>{};
     var saved = 0;
@@ -212,7 +352,23 @@ class AcademicSyncService implements AcademicHubActions {
         (onlyStages == null || onlyStages.contains('moodle'))) {
       sources.add(AcademicSource.moodle);
       work.add(() async {
-        if (!await _due('moodle', const Duration(minutes: 30), force)) return;
+        final refusal = await _database.readCursor(
+          'academic_authrefused_moodle',
+        );
+        if (!force &&
+            refusal != null &&
+            DateTime.now().toUtc().difference(refusal) <
+                const Duration(minutes: 5)) {
+          return;
+        }
+        if (!await _due(
+          'moodle',
+          const Duration(minutes: 30),
+          force,
+          reconnect,
+        )) {
+          return;
+        }
         await _database.saveCursor(
           'academic_attempt_moodle',
           DateTime.now().toUtc(),
@@ -220,13 +376,31 @@ class AcademicSyncService implements AcademicHubActions {
         try {
           final count = await _syncMoodle(moodleToken, subjects);
           saved += count;
+          await _database.clearCursor('academic_authrefused_moodle');
+          await _database.clearCursor('academic_problem_moodle');
           await _database.saveCursor(
             'academic_success_moodle',
             DateTime.now().toUtc(),
           );
         } on IntegrationException catch (error) {
+          if (error.code == 'invalid_credentials' ||
+              error.statusCode == 401 ||
+              error.statusCode == 403) {
+            await _database.saveCursor(
+              'academic_authrefused_moodle',
+              DateTime.now().toUtc(),
+            );
+          }
+          await _database.saveCursor(
+            'academic_problem_moodle',
+            DateTime.now().toUtc(),
+          );
           errors.add('Moodle: ${error.userMessage}');
         } catch (_) {
+          await _database.saveCursor(
+            'academic_problem_moodle',
+            DateTime.now().toUtc(),
+          );
           errors.add(
             'Moodle could not refresh. Cached data is still available.',
           );
@@ -250,6 +424,7 @@ class AcademicSyncService implements AcademicHubActions {
             force: force,
             onlyStages: portalStages,
             timetableFrom: timetableFrom,
+            reconnect: reconnect,
             credentials: PortalCredentials(
               username: portalUser,
               password: portalPassword,
@@ -271,10 +446,14 @@ class AcademicSyncService implements AcademicHubActions {
     return AcademicSyncResult(saved: saved, sources: sources, errors: errors);
   }
 
-  Future<void> _cancelImportedReminders() async {
+  Future<void> cancelImportedReminders({bool? portal}) async {
     final records = await _database.readAcademicRecords();
     for (final record in records) {
       if (!isImportedAcademicSource(record.source)) continue;
+      if (portal != null &&
+          (record.source != AcademicSource.moodle) != portal) {
+        continue;
+      }
       final ids = switch (record.kind) {
         AcademicRecordKind.evaluation ||
         AcademicRecordKind.examRegistration => [record.key],
@@ -289,19 +468,27 @@ class AcademicSyncService implements AcademicHubActions {
         try {
           await _notifications.cancelAcademicReminder(id);
         } catch (_) {
+          if (portal != null) {
+            throw const AcademicActionFailure(
+              'Could not clear previous academic reminders. Retry the account change.',
+            );
+          }
           // A later background or foreground run retries cancellation.
         }
       }
     }
   }
 
+  bool _repairedDuringSession = false;
   Future<void> repairPortalCache() async {
+    var complete = true;
     final records = await _database.readAcademicRecords();
     for (final record in records) {
       if (isInvalidPortalRecord(record)) {
         try {
           await _notifications.cancelAcademicReminder(record.key);
         } catch (_) {
+          complete = false;
           // Keep the row for cancellation retry; UI/search exclude it meanwhile.
           continue;
         }
@@ -329,6 +516,7 @@ class AcademicSyncService implements AcademicHubActions {
         });
       }
     }
+    _repairedDuringSession = complete;
   }
 
   Future<int> _syncPortal(
@@ -338,12 +526,13 @@ class AcademicSyncService implements AcademicHubActions {
     required Set<String>? onlyStages,
     required DateTime? timetableFrom,
     required PortalCredentials credentials,
+    required bool reconnect,
   }) async {
     var saved = 0;
     final stages = <String, Future<void> Function()>{
       'enrollment': () async {
         try {
-          final enrollment = (await _portal.getEnrollment())
+          final enrollment = (await _read(_portal.getEnrollment))
               .map(
                 (item) => item.copyWith(
                   subjectId: _mapSubject(item.code, item.name, subjects),
@@ -366,9 +555,18 @@ class AcademicSyncService implements AcademicHubActions {
           final windowStart = _academicWeekStart(
             timetableFrom ?? DateTime.now(),
           );
-          final windowEnd = windowStart.add(const Duration(days: 35));
+          final weeks = onlyStages?.length == 1 && timetableFrom != null
+              ? 1
+              : 5;
+          final windowEnd = DateTime(
+            windowStart.year,
+            windowStart.month,
+            windowStart.day + 7 * weeks,
+          );
           final slots =
-              (await _portal.getTimetable(from: windowStart, weeks: 5))
+              (await _read(
+                    () => _portal.getTimetable(from: windowStart, weeks: weeks),
+                  ))
                   .map(
                     (item) => item.copyWith(
                       subjectId: _mapSubject(
@@ -395,6 +593,18 @@ class AcademicSyncService implements AcademicHubActions {
             kind: AcademicRecordKind.timetable,
             records: [...retained, ...records],
           );
+          for (var i = 0; i < weeks; i++) {
+            await _database.saveCursor(
+              academicWeekKey(
+                DateTime(
+                  windowStart.year,
+                  windowStart.month,
+                  windowStart.day + 7 * i,
+                ),
+              ),
+              DateTime.now().toUtc(),
+            );
+          }
           saved += records.length;
         } on IntegrationException catch (error) {
           errors.add(error.userMessage);
@@ -403,17 +613,25 @@ class AcademicSyncService implements AcademicHubActions {
       'exams': () async {
         final evaluations = <EvaluationEvent>[];
         final registrations = <ExamRegistration>[];
+        var evaluationsVerified = false;
+        var registrationsVerified = false;
         try {
-          evaluations.addAll(await _portal.getExams());
+          evaluations.addAll(await _read(_portal.getExams));
+          evaluationsVerified = true;
         } on IntegrationException catch (error) {
           errors.add(error.userMessage);
         }
         try {
-          registrations.addAll(await _portal.getExamRegistrations());
+          registrations.addAll(await _read(_portal.getExamRegistrations));
+          registrationsVerified = true;
         } on IntegrationException catch (error) {
-          if (evaluations.isEmpty) errors.add(error.userMessage);
+          await _database.saveCursor(
+            'academic_problem_examRegistrations',
+            DateTime.now().toUtc(),
+          );
+          errors.add('Exam registrations: ${error.userMessage}');
         }
-        if (evaluations.isNotEmpty) {
+        if (evaluationsVerified) {
           final mapped = evaluations.map((item) {
             final registration = _matchingRegistration(item, registrations);
             return item.copyWith(
@@ -431,7 +649,7 @@ class AcademicSyncService implements AcademicHubActions {
           await _replaceEvaluations(AcademicSource.portal, records);
           saved += records.length;
         }
-        if (registrations.isNotEmpty) {
+        if (registrationsVerified) {
           final previousRegistrations = await _database.readAcademicRecords(
             source: AcademicSource.portal,
             kind: AcademicRecordKind.examRegistration,
@@ -464,6 +682,11 @@ class AcademicSyncService implements AcademicHubActions {
             kind: AcademicRecordKind.examRegistration,
             records: records,
           );
+          await _database.clearCursor('academic_problem_examRegistrations');
+          await _database.saveCursor(
+            'academic_success_examRegistrations',
+            DateTime.now().toUtc(),
+          );
           final incomingKeys = records.map((record) => record.key).toSet();
           for (final removed in previousRegistrations.where(
             (record) => !incomingKeys.contains(record.key),
@@ -490,12 +713,14 @@ class AcademicSyncService implements AcademicHubActions {
       },
       'grades': () async {
         final grades = <GradeComponent>[];
+        var gradesVerified = false;
         try {
-          grades.addAll(await _portal.getGrades());
+          grades.addAll(await _read(_portal.getGrades));
+          gradesVerified = true;
         } on IntegrationException catch (error) {
           errors.add(error.userMessage);
         }
-        if (grades.isNotEmpty) {
+        if (gradesVerified) {
           final records = grades.map((item) {
             final subjectId = _mapSubject(
               item.subjectCode ?? '',
@@ -528,7 +753,7 @@ class AcademicSyncService implements AcademicHubActions {
       },
       'history': () async {
         try {
-          final history = await _portal.getAcademicHistory();
+          final history = await _read(_portal.getAcademicHistory);
           final records = history.map((item) {
             final subjectId = _mapSubject(
               item.subjectCode ?? '',
@@ -570,7 +795,7 @@ class AcademicSyncService implements AcademicHubActions {
             for (final record in previous)
               record.externalId: AssessmentFormula.fromJson(record.payload),
           };
-          final formulas = (await _portal.getFucFormulas()).map((formula) {
+          final formulas = (await _read(_portal.getFucFormulas)).map((formula) {
             final mapped = formula.copyWith(
               subjectId: _mapSubject(
                 formula.subjectCode ?? '',
@@ -592,14 +817,12 @@ class AcademicSyncService implements AcademicHubActions {
           );
           saved += records.length;
         } on IntegrationException catch (error) {
-          if (!_isUnavailableOptionalPortalFeature(error)) {
-            errors.add(error.userMessage);
-          }
+          errors.add(error.userMessage);
         }
       },
       'context': () async {
         try {
-          final profiles = await _portal.getFucProfiles();
+          final profiles = await _read(_portal.getFucProfiles);
           final records = profiles.map((profile) {
             final subjectId = _mapSubject(
               profile.subjectCode,
@@ -628,9 +851,7 @@ class AcademicSyncService implements AcademicHubActions {
           );
           saved += records.length;
         } on IntegrationException catch (error) {
-          if (!_isUnavailableOptionalPortalFeature(error)) {
-            errors.add(error.userMessage);
-          }
+          errors.add(error.userMessage);
         }
       },
       'notices': () async {
@@ -640,7 +861,7 @@ class AcademicSyncService implements AcademicHubActions {
             kind: AcademicRecordKind.portalNotification,
           );
           final previousKeys = previous.map((item) => item.key).toSet();
-          final notifications = await _portal.getNotifications();
+          final notifications = await _read(_portal.getNotifications);
           final records = notifications
               .map(
                 (item) => AcademicRecord(
@@ -680,9 +901,7 @@ class AcademicSyncService implements AcademicHubActions {
           }
           saved += records.length;
         } on IntegrationException catch (error) {
-          if (!_isUnavailableOptionalPortalFeature(error)) {
-            errors.add(error.userMessage);
-          }
+          errors.add(error.userMessage);
         }
       },
       'finance': () async {
@@ -692,7 +911,7 @@ class AcademicSyncService implements AcademicHubActions {
             kind: AcademicRecordKind.tuitionCharge,
           );
           final previousByKey = {for (final item in previous) item.key: item};
-          final charges = await _portal.getTuitionCharges();
+          final charges = await _read(_portal.getTuitionCharges);
           final records = charges.map((charge) {
             final title = [
               charge.title,
@@ -746,15 +965,20 @@ class AcademicSyncService implements AcademicHubActions {
       },
       'absences': () async {
         try {
-          final values = (await _portal.getAbsences()).map((item) {
-            return item.copyWith(
-              subjectId: _mapSubject(
-                item.subjectCode ?? '',
-                item.subjectName,
-                subjects,
-              ),
-            );
-          }).toList();
+          final values =
+              (await _read(
+                () => _portal.getAbsences(
+                  estimateTotals: force && onlyStages?.length == 1,
+                ),
+              )).map((item) {
+                return item.copyWith(
+                  subjectId: _mapSubject(
+                    item.subjectCode ?? '',
+                    item.subjectName,
+                    subjects,
+                  ),
+                );
+              }).toList();
           final records = values
               .map(
                 (item) => AcademicRecord(
@@ -785,7 +1009,7 @@ class AcademicSyncService implements AcademicHubActions {
       },
       'schoolCalendar': () async {
         try {
-          final entries = await _portal.getSchoolCalendar();
+          final entries = await _read(_portal.getSchoolCalendar);
           final records = entries
               .map(
                 (item) => AcademicRecord(
@@ -818,7 +1042,7 @@ class AcademicSyncService implements AcademicHubActions {
       'summaries': () async {
         try {
           final jobs = await _database.readJobs();
-          final summaries = await _portal.getLessonSummaries();
+          final summaries = await _read(_portal.getLessonSummaries);
           final records = summaries.map((item) {
             final subjectId = _mapSubject(
               item.subjectCode,
@@ -895,27 +1119,120 @@ class AcademicSyncService implements AcademicHubActions {
           );
           saved += records.length;
         } on IntegrationException catch (error) {
-          if (!_isUnavailableOptionalPortalFeature(error)) {
-            errors.add(error.userMessage);
-          }
+          errors.add(error.userMessage);
         }
       },
     };
+    final targetWeek = _academicWeekStart(timetableFrom ?? DateTime.now());
+    final focusedWeek =
+        onlyStages?.length == 1 &&
+        onlyStages!.contains('timetable') &&
+        timetableFrom != null;
+    final weeksInScope = List.generate(
+      focusedWeek ? 1 : 5,
+      (i) => academicWeekKey(
+        DateTime(targetWeek.year, targetWeek.month, targetWeek.day + i * 7),
+      ),
+    );
+    Iterable<String> statusKeys(String key) =>
+        key == 'timetable' ? [if (!focusedWeek) key, ...weeksInScope] : [key];
+    Future<void> failed(String key) async {
+      for (final scope in statusKeys(key)) {
+        await _database.saveCursor(
+          'academic_problem_$scope',
+          DateTime.now().toUtc(),
+        );
+      }
+    }
+
+    if (!force) {
+      final refusal = await _database.readCursor('academic_authrefused_portal');
+      if (refusal != null &&
+          DateTime.now().toUtc().difference(refusal) <
+              const Duration(minutes: 5)) {
+        return 0;
+      }
+    }
     final pending = <String>[];
     for (final key in stages.keys) {
       if (onlyStages != null && !onlyStages.contains(key)) continue;
-      if (await _due(key, academicRefreshAge(key), force)) pending.add(key);
+      final windowRequest =
+          key == 'timetable' &&
+          onlyStages?.length == 1 &&
+          timetableFrom != null;
+      final cursorKey = windowRequest ? academicWeekKey(timetableFrom) : key;
+      if (windowRequest && !force) {
+        final success = await _database.readCursor(cursorKey);
+        final attempt = await _database.readCursor(
+          'academic_attempt_$cursorKey',
+        );
+        final now = DateTime.now().toUtc();
+        final problem = await _database.readCursor(
+          'academic_problem_$cursorKey',
+        );
+        final unresolved =
+            problem != null && (success == null || !problem.isBefore(success));
+        if ((!unresolved &&
+                success != null &&
+                now.difference(success) < academicRefreshAge(key)) ||
+            (!(reconnect && unresolved) &&
+                attempt != null &&
+                now.difference(attempt) < const Duration(minutes: 5))) {
+          continue;
+        }
+      } else if (!await _due(key, academicRefreshAge(key), force, reconnect)) {
+        continue;
+      }
+      pending.add(key);
+      if (windowRequest) {
+        await _database.saveCursor(
+          'academic_attempt_$cursorKey',
+          DateTime.now().toUtc(),
+        );
+      }
     }
     if (pending.isEmpty) return 0;
     for (final key in pending) {
-      await _database.saveCursor(
-        'academic_attempt_$key',
-        DateTime.now().toUtc(),
-      );
+      for (final scope in statusKeys(key)) {
+        await _database.saveCursor(
+          'academic_attempt_$scope',
+          DateTime.now().toUtc(),
+        );
+      }
     }
     _report(stage: 'Connecting to Portal', errors: errors);
-    await _portal.authenticate(credentials);
+    _portalRefused = false;
+    final epoch = await _database.readCursor('account_epoch_academic');
+    try {
+      final reusable =
+          _sessionOwner == credentials.username && _sessionEpoch == epoch;
+      if (!reusable || !await _read(_portal.validateSession)) {
+        _sessionOwner = null;
+        await _portal.authenticate(credentials);
+        _sessionOwner = credentials.username;
+        _sessionEpoch = epoch;
+      }
+      await _database.clearCursor('academic_authrefused_portal');
+    } catch (error) {
+      _sessionOwner = null;
+      if (error is IntegrationException && !error.retryable) {
+        await _database.saveCursor(
+          'academic_authrefused_portal',
+          DateTime.now().toUtc(),
+        );
+      }
+      for (final key in pending) {
+        await failed(key);
+      }
+      rethrow;
+    }
     while (pending.isNotEmpty) {
+      if (_portalRefused || !_online()) {
+        for (final skipped in pending) {
+          await failed(skipped);
+        }
+        break;
+      }
       // Re-evaluate focus between requests. In-flight requests finish normally.
       final priorities = academicStagePriority(focusedSection);
       pending.sort(
@@ -932,11 +1249,16 @@ class AcademicSyncService implements AcademicHubActions {
         );
       }
       if (errors.length == before) {
-        await _database.saveCursor(
-          'academic_success_$key',
-          DateTime.now().toUtc(),
-        );
-        if (key == 'timetable') {
+        for (final scope in statusKeys(key)) {
+          await _database.clearCursor('academic_problem_$scope');
+        }
+        if (key != 'timetable' || !focusedWeek) {
+          await _database.saveCursor(
+            'academic_success_$key',
+            DateTime.now().toUtc(),
+          );
+        }
+        if (key == 'timetable' && !focusedWeek) {
           await _database.saveCursor(
             'academic_timetable_window_v2',
             DateTime.now().toUtc(),
@@ -949,6 +1271,14 @@ class AcademicSyncService implements AcademicHubActions {
           );
         }
       } else {
+        if (_portalRefused) {
+          _sessionOwner = null;
+          await _database.saveCursor(
+            'academic_authrefused_portal',
+            DateTime.now().toUtc(),
+          );
+        }
+        await failed(key);
         for (var i = before; i < errors.length; i++) {
           errors[i] = 'Portal $key: ${errors[i]}';
         }
@@ -1017,10 +1347,9 @@ class AcademicSyncService implements AcademicHubActions {
       );
     }
 
-    final bundle = await _moodle.synchronize(
-      token,
-      since: since,
-      onCourses: saveCourses,
+    final bundle = await _read(
+      () => _moodle.synchronize(token, since: since, onCourses: saveCourses),
+      portal: false,
     );
     await saveCourses(bundle.courses);
 
@@ -1532,24 +1861,29 @@ class AcademicSyncService implements AcademicHubActions {
     EvaluationEvent event,
     Iterable<ExamRegistration> registrations,
   ) {
-    for (final registration in registrations) {
-      if (registration.externalId == event.externalId) return registration;
-    }
-    final eventCode = SubjectMapper.normalize(event.subjectCode ?? '');
-    final eventName = SubjectMapper.normalize(event.subjectName ?? '');
-    final eventType = SubjectMapper.normalize(event.type);
-    for (final registration in registrations) {
-      final sameSubject =
-          (eventCode.isNotEmpty &&
-              SubjectMapper.normalize(registration.subjectCode) == eventCode) ||
-          (eventName.isNotEmpty &&
-              SubjectMapper.normalize(registration.subjectName) == eventName);
-      if (sameSubject &&
-          SubjectMapper.normalize(registration.examType) == eventType) {
-        return registration;
-      }
-    }
-    return null;
+    final exact = registrations
+        .where(
+          (r) =>
+              event.externalId.isNotEmpty && r.externalId == event.externalId,
+        )
+        .toList();
+    if (exact.isNotEmpty) return exact.length == 1 ? exact.single : null;
+    // A student can take the same course exam in several periods. A name or
+    // type alone is never proof of a particular registration.
+    final code = SubjectMapper.normalize(event.subjectCode ?? '');
+    final type = SubjectMapper.normalize(event.type);
+    if (code.isEmpty || type.isEmpty) return null;
+    final start = event.start.toLocal();
+    final matches = registrations.where((r) {
+      final exam = r.examAt?.toLocal();
+      return exam != null &&
+          exam.year == start.year &&
+          exam.month == start.month &&
+          exam.day == start.day &&
+          SubjectMapper.normalize(r.subjectCode) == code &&
+          SubjectMapper.normalize(r.examType) == type;
+    }).toList();
+    return matches.length == 1 ? matches.single : null;
   }
 
   AcademicRecord _enrollmentRecord(EnrollmentSubject item) => AcademicRecord(
@@ -1622,6 +1956,29 @@ class AcademicSyncService implements AcademicHubActions {
   );
 }
 
+class AcademicSectionHealth {
+  const AcademicSectionHealth({
+    required this.updated,
+    required this.failed,
+    required this.maxAge,
+  });
+  final DateTime? updated;
+  final DateTime? failed;
+  final Duration maxAge;
+
+  String at(DateTime now) {
+    if (failed != null && (updated == null || !failed!.isBefore(updated!))) {
+      return updated == null
+          ? 'Could not verify'
+          : 'Saved copy · update failed';
+    }
+    if (updated == null) return 'Not verified yet';
+    return now.toUtc().difference(updated!.toUtc()) >= maxAge
+        ? 'Saved copy · refresh due'
+        : 'Checked';
+  }
+}
+
 class AcademicRefreshState {
   const AcademicRefreshState({
     this.running = false,
@@ -1636,6 +1993,7 @@ class AcademicRefreshState {
 Duration academicRefreshAge(String stage) => switch (stage) {
   'timetable' ||
   'exams' ||
+  'examRegistrations' ||
   'notices' ||
   'absences' => const Duration(minutes: 30),
   'grades' || 'finance' => const Duration(hours: 6),
@@ -1674,15 +2032,16 @@ Set<String> academicStagesForSection(int section) => switch (section) {
   1 => <String>{},
   2 => {'exams', 'moodle'},
   3 => {'absences'},
-  4 => {'grades', 'history', 'enrollment', 'formulas'},
+  4 => {'grades', 'history', 'enrollment', 'formulas', 'exams'},
   5 => {'finance'},
   6 => {'schoolCalendar'},
   _ => <String>{},
 };
 
-bool _isUnavailableOptionalPortalFeature(IntegrationException error) =>
-    error.code == 'portal_route_missing' ||
-    error.code == 'portal_layout_changed';
+String academicWeekKey(DateTime value) {
+  final date = _academicWeekStart(value);
+  return 'academic_week_${date.year}_${date.month}_${date.day}';
+}
 
 DateTime _academicWeekStart(DateTime value) {
   final local = DateTime(value.year, value.month, value.day);

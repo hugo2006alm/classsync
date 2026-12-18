@@ -80,6 +80,44 @@ ProviderContainer _redesignContainer({bool offline = false}) {
 }
 
 void main() {
+  testWidgets('phone tools reach settings and class search opens a match', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    final container = _redesignContainer();
+    addTearDown(container.dispose);
+    final router = container.read(routerProvider)..go('/classes');
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp.router(
+          theme: ClassSyncTheme.light(),
+          routerConfig: router,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'no matching subject');
+    await tester.pumpAndSettle();
+    expect(find.text('No matching classes'), findsOneWidget);
+    await tester.tap(find.byTooltip('Clear class search'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'gRaPh');
+    await tester.pumpAndSettle();
+    expect(find.text('1 found'), findsOneWidget);
+    await tester.tap(find.text('Algorithms & Graph Theory'));
+    await tester.pumpAndSettle();
+    expect(router.routeInformationProvider.value.uri.path, '/classes/sub-alg');
+    await tester.tap(find.byKey(const ValueKey('navigation-more')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, 'Settings'));
+    await tester.pumpAndSettle();
+    expect(router.routeInformationProvider.value.uri.path, '/settings');
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
   testWidgets('overview shows offline banner and review queue action', (
     tester,
   ) async {

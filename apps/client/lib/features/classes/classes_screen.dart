@@ -16,6 +16,14 @@ class ClassesScreen extends ConsumerStatefulWidget {
 
 class _ClassesScreenState extends ConsumerState<ClassesScreen> {
   var _refreshing = false;
+  final _query = TextEditingController();
+  String _term = '';
+
+  @override
+  void dispose() {
+    _query.dispose();
+    super.dispose();
+  }
 
   Future<void> _refresh() async {
     if (_refreshing) return;
@@ -45,6 +53,7 @@ class _ClassesScreenState extends ConsumerState<ClassesScreen> {
     final subjects = ref.watch(subjectsProvider);
     final jobs = ref.watch(syncJobsProvider).valueOrNull ?? const [];
     return PageFrame(
+      folio: AtlasFolio.classes,
       title: 'Classes',
       subtitle: 'Current, future, and completed subjects from Notion',
       actions: [
@@ -67,6 +76,17 @@ class _ClassesScreenState extends ConsumerState<ClassesScreen> {
           message: error.toString(),
         ),
         data: (items) {
+          final needle = _term.trim().toLowerCase();
+          final matches = needle.isEmpty
+              ? items
+              : items
+                    .where(
+                      (subject) =>
+                          '${subject.name} ${subject.semesterLabel} ${subject.status}'
+                              .toLowerCase()
+                              .contains(needle),
+                    )
+                    .toList();
           final active = items.where((item) => item.isActive).toList();
           final previous = items.where(_isDone).toList();
           final future = items
@@ -75,35 +95,72 @@ class _ClassesScreenState extends ConsumerState<ClassesScreen> {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              SectionHeader(
-                'Active classes',
-                meta: active.isEmpty ? null : '${active.length} in progress',
-              ),
-              if (active.isEmpty)
-                const EmptyState(
-                  icon: Icons.school_outlined,
-                  title: 'No active classes found',
-                  message:
-                      'Mark current subjects In progress in Notion, then refresh.',
-                )
-              else
-                _SubjectLedger(items: active, jobs: jobs),
-              const SizedBox(height: 24),
-              _ClassDrawer(
-                icon: Icons.upcoming_outlined,
-                title: 'Future classes',
-                hint: 'Not Done',
-                items: future,
-                jobs: jobs,
-              ),
-              const SizedBox(height: 12),
-              _ClassDrawer(
-                icon: Icons.history_rounded,
-                title: 'Previous classes',
-                hint: 'Done',
-                items: previous,
-                jobs: jobs,
-              ),
+              if (items.isNotEmpty) ...[
+                TextField(
+                  controller: _query,
+                  onChanged: (value) => setState(() => _term = value),
+                  decoration: InputDecoration(
+                    prefixIcon: const Icon(Icons.search_rounded),
+                    labelText: 'Find a class',
+                    hintText: 'Name, semester or status',
+                    suffixIcon: _term.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'Clear class search',
+                            icon: const Icon(Icons.close),
+                            onPressed: () {
+                              _query.clear();
+                              setState(() => _term = '');
+                            },
+                          ),
+                  ),
+                ),
+                const SizedBox(height: 18),
+              ],
+              if (needle.isNotEmpty) ...[
+                SectionHeader(
+                  'Search results',
+                  meta: '${matches.length} found',
+                ),
+                if (matches.isEmpty)
+                  const EmptyState(
+                    icon: Icons.search_off_rounded,
+                    title: 'No matching classes',
+                    message: 'Try a shorter name, semester or status.',
+                  )
+                else
+                  _SubjectLedger(items: matches, jobs: jobs),
+              ] else ...[
+                SectionHeader(
+                  'Active classes',
+                  meta: active.isEmpty ? null : '${active.length} in progress',
+                ),
+                if (active.isEmpty)
+                  const EmptyState(
+                    icon: Icons.school_outlined,
+                    title: 'No active classes found',
+                    message:
+                        'Mark current subjects In progress in Notion, then refresh.',
+                  )
+                else
+                  _SubjectLedger(items: active, jobs: jobs),
+                const SizedBox(height: 24),
+                _ClassDrawer(
+                  icon: Icons.upcoming_outlined,
+                  title: 'Future classes',
+                  hint: 'Not Done',
+                  items: future,
+                  jobs: jobs,
+                ),
+                const SizedBox(height: 12),
+                _ClassDrawer(
+                  icon: Icons.history_rounded,
+                  title: 'Previous classes',
+                  hint: 'Done',
+                  items: previous,
+                  jobs: jobs,
+                ),
+              ],
             ],
           );
         },

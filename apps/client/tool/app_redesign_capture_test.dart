@@ -3,6 +3,8 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:classsync/app/router/app_router.dart';
+import 'package:classsync/app/theme/classsync_theme.dart';
+import 'package:classsync/features/setup/setup_wizard.dart';
 import 'package:classsync/core/database/classsync_database.dart';
 import 'package:classsync/core/integrations/notion/notion_client.dart';
 import 'package:classsync/core/providers.dart';
@@ -250,6 +252,8 @@ ProviderContainer _fullAppContainer({bool setupComplete = true}) {
             setupComplete: setupComplete,
             displayName: 'Alex',
             academicIntegrationsEnabled: true,
+            automaticSync:
+                false, // Render local sample data; never consult a live Portal.
           ),
         ),
       ),
@@ -278,6 +282,12 @@ ProviderContainer _fullAppContainer({bool setupComplete = true}) {
       notionPageContentProvider(
         'page-bfs',
       ).overrideWith((ref) async => _sampleBlocks),
+      academicConnectionStateProvider.overrideWith(
+        (ref) async => const AcademicConnectionState(
+          portalConfigured: true,
+          moodleConfigured: true,
+        ),
+      ),
       academicRecordsProvider.overrideWith(
         (ref) => Stream.value(_sampleAcademicRecords),
       ),
@@ -297,6 +307,7 @@ void main() {
   for (final (name, size, mode, platform) in [
     ('desktop', const Size(1440, 960), ThemeMode.light, TargetPlatform.windows),
     ('phone', const Size(412, 892), ThemeMode.dark, TargetPlatform.android),
+    ('iphone', const Size(390, 844), ThemeMode.light, TargetPlatform.iOS),
   ]) {
     testWidgets('$name full app captures', (tester) async {
       await tester.runAsync(() async {
@@ -310,6 +321,17 @@ void main() {
           }
           await loader.load();
         }
+        // flutter_test substitutes Ahem blocks for missing system families.
+        // Match a platform monospace face when inspecting reader code blocks.
+        final mono = File(
+          '/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf',
+        );
+        if (await mono.exists()) {
+          final bytes = await mono.readAsBytes();
+          await (FontLoader(
+            'monospace',
+          )..addFont(Future.value(ByteData.sublistView(bytes)))).load();
+        }
       });
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = size;
@@ -319,6 +341,7 @@ void main() {
         String label,
         String route, {
         bool setupComplete = true,
+        String? tapLabel,
       }) async {
         final frame = GlobalKey();
         final container = _fullAppContainer(setupComplete: setupComplete);
@@ -326,10 +349,43 @@ void main() {
         await tester.pumpWidget(
           RepaintBoundary(
             key: frame,
-            child: sampleLectureApp(container, mode: mode, captureFonts: true),
+            child: setupComplete
+                ? sampleLectureApp(container, mode: mode, captureFonts: true)
+                : UncontrolledProviderScope(
+                    container: container,
+                    child: MaterialApp(
+                      debugShowCheckedModeBanner: false,
+                      theme: ClassSyncTheme.light(),
+                      darkTheme: ClassSyncTheme.dark(),
+                      themeMode: mode,
+                      home: const SetupWizard(),
+                    ),
+                  ),
           ),
         );
         await tester.pumpAndSettle();
+        if (!setupComplete) {
+          expect(find.byType(SetupWizard), findsOneWidget);
+          expect(
+            find.text('From lecture to study notes, quietly.'),
+            findsOneWidget,
+          );
+        }
+        if (tapLabel != null) {
+          final target = find.text(tapLabel).first;
+          await tester.ensureVisible(target);
+          await tester.tap(target);
+          await tester.pumpAndSettle();
+          if (route.startsWith('/academic')) {
+            expect(find.text('ISEP connection'), findsOneWidget);
+            expect(
+              find.byType(TextField),
+              findsNothing,
+              reason:
+                  'Linked accounts should not display credential forms by default.',
+            );
+          }
+        }
         expect(tester.takeException(), isNull, reason: 'Route $route failed');
         final boundary =
             frame.currentContext!.findRenderObject()! as RenderRepaintBoundary;
@@ -345,6 +401,7 @@ void main() {
         container.dispose();
       }
 
+      await captureRoute('setup', '/overview', setupComplete: false);
       await captureRoute('overview', '/overview');
       await captureRoute('classes', '/classes');
       await captureRoute('class-detail', '/classes/sub-alg');
@@ -354,7 +411,41 @@ void main() {
         '/library/page-bfs?title=Breadth-first+search+and+shortest+paths',
       );
       await captureRoute('academic', '/academic');
+      await captureRoute('queue', '/sync');
+      await captureRoute('queue-detail', '/sync/ready');
+      for (final (index, label) in [
+        (1, 'tasks'),
+        (2, 'evaluations'),
+        (3, 'absences'),
+        (4, 'grades'),
+        (5, 'finance'),
+        (6, 'calendar'),
+      ]) {
+        await captureRoute('academic-$label', '/academic?section=$index');
+      }
+      await captureRoute(
+        'academic-connections',
+        '/academic',
+        tapLabel: 'Connections',
+      );
       await captureRoute('settings', '/settings');
+      for (final (id, label) in [
+        ('connections', 'Connections'),
+        ('account', 'Account & device sync'),
+        ('automation', 'Automation'),
+        (
+          'updates',
+          platform == TargetPlatform.android
+              ? 'App updates & widget'
+              : 'App updates',
+        ),
+        ('ai', 'AI & summaries'),
+        ('notion', 'Notion workspace'),
+        ('privacy', 'Storage & privacy'),
+        ('diagnostics', 'Diagnostics'),
+      ]) {
+        await captureRoute('settings-$id', '/settings', tapLabel: label);
+      }
     }, variant: TargetPlatformVariant({platform}));
   }
 }

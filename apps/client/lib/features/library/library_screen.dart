@@ -47,6 +47,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   Widget build(BuildContext context) {
     final value = ref.watch(notionLibraryProvider);
     return PageFrame(
+      folio: AtlasFolio.library,
       title: 'Library',
       subtitle: 'Notion lecture notebooks, organized by semester',
       actions: [
@@ -472,8 +473,26 @@ class LibraryDetailScreen extends ConsumerWidget {
                         child: ListView.builder(
                           padding: const EdgeInsets.fromLTRB(24, 24, 24, 56),
                           itemCount: blocks.length,
-                          itemBuilder: (context, index) =>
-                              _NotionBlock(blocks[index]),
+                          itemBuilder: (context, index) => index == 0
+                              ? Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    Text(
+                                      'Reading room',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .labelLarge
+                                          ?.copyWith(
+                                            color: scheme.primary,
+                                            letterSpacing: 1.2,
+                                          ),
+                                    ),
+                                    const Divider(height: 24),
+                                    _NotionBlock(blocks.first),
+                                  ],
+                                )
+                              : _NotionBlock(blocks[index]),
                         ),
                       ),
                     ),

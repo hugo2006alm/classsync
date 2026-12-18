@@ -5,6 +5,7 @@ import '../../domain/settings/app_settings.dart';
 import '../../domain/settings/fireflies_connection.dart';
 import '../../domain/sync/sync_models.dart';
 import '../database/classsync_database.dart';
+import '../academic/academic_account_guard.dart';
 import '../integrations/integration_exception.dart';
 import '../integrations/relay/account_sync_client.dart';
 import '../security/secure_credential_store.dart';
@@ -25,13 +26,16 @@ class DeviceSyncService {
     required ClassSyncDatabase database,
     required SecureCredentialStore credentials,
     required AccountSyncClient client,
+    Future<void> Function(bool portal)? beforeAcademicAccountChange,
   }) : _database = database,
        _credentials = credentials,
-       _client = client;
+       _client = client,
+       _beforeAcademicAccountChange = beforeAcademicAccountChange;
 
   final ClassSyncDatabase _database;
   final SecureCredentialStore _credentials;
   final AccountSyncClient _client;
+  final Future<void> Function(bool portal)? _beforeAcademicAccountChange;
 
   Future<DeviceSyncResult> synchronize({bool pushConfiguration = false}) async {
     final account = await _client.readAccount(_credentials);
@@ -506,7 +510,26 @@ class DeviceSyncService {
         valuesToWrite[entry.key] = entry.value!;
       }
     }
-    await _credentials.writeAll(valuesToWrite);
+    await AcademicAccountGuard.exclusive(() async {
+      final portal = valuesToWrite[CredentialKey.portalUsername];
+      final moodle = valuesToWrite[CredentialKey.moodleToken];
+      if (portal != null &&
+          portal.trim() !=
+              await _credentials.read(CredentialKey.portalUsername)) {
+        await _beforeAcademicAccountChange?.call(true);
+        await _database.clearAcademicSourceCache(portal: true);
+        if (!valuesToWrite.containsKey(CredentialKey.portalPassword) &&
+            (await _credentials.read(CredentialKey.portalPassword)) != null) {
+          await _credentials.delete(CredentialKey.portalPassword);
+        }
+      }
+      if (moodle != null &&
+          moodle.trim() != await _credentials.read(CredentialKey.moodleToken)) {
+        await _beforeAcademicAccountChange?.call(false);
+        await _database.clearAcademicSourceCache(portal: false);
+      }
+      await _credentials.writeAll(valuesToWrite);
+    });
   }
 
   Map<String, dynamic> _jobToJson(SyncJob job) => {

@@ -168,6 +168,7 @@ class AbsenceSummary {
     this.excusedAbsences,
     this.academicYear,
     this.measuredInHours = false,
+    this.totalSource = 'portal',
   });
 
   final String id;
@@ -181,6 +182,7 @@ class AbsenceSummary {
   final double? excusedAbsences;
   final String? academicYear;
   final bool measuredInHours;
+  final String totalSource;
   final String sourceUrl;
 
   double? get percentage =>
@@ -221,6 +223,7 @@ class AbsenceSummary {
     'excusedAbsences': excusedAbsences,
     'academicYear': academicYear,
     'measuredInHours': measuredInHours,
+    'totalSource': totalSource,
     'sourceUrl': sourceUrl,
   };
 
@@ -236,6 +239,11 @@ class AbsenceSummary {
     excusedAbsences: (json['excusedAbsences'] as num?)?.toDouble(),
     academicYear: json['academicYear'] as String?,
     measuredInHours: json['measuredInHours'] as bool? ?? false,
+    totalSource: json['totalSource'] == 'portal'
+        ? 'portal'
+        : json['totalSource'] == 'timetable'
+        ? 'timetable'
+        : 'legacy',
     sourceUrl: json['sourceUrl'] as String? ?? '',
   );
 
@@ -243,6 +251,7 @@ class AbsenceSummary {
     String? subjectId,
     double? totalPlannedClasses,
     double? tpPlPlannedClasses,
+    String? totalSource,
   }) => AbsenceSummary(
     id: id,
     subjectName: subjectName,
@@ -255,6 +264,7 @@ class AbsenceSummary {
     excusedAbsences: excusedAbsences,
     academicYear: academicYear,
     measuredInHours: measuredInHours,
+    totalSource: totalSource ?? this.totalSource,
     sourceUrl: sourceUrl,
   );
 }

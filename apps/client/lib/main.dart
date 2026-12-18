@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'dart:async';
+import 'core/academic/academic_account_guard.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -90,7 +92,8 @@ Future<void> main(List<String> arguments) async {
       }
     },
   );
-  await container.read(academicSyncServiceProvider).repairPortalCache();
+  // The academic stream already rejects invalid records. Local maintenance
+  // must not delay the first cached frame or block offline startup.
   await configureMobileBackgroundSync(settings);
   if (Platform.isAndroid) {
     await FirebasePushService(
@@ -109,6 +112,16 @@ Future<void> main(List<String> arguments) async {
       child: const ClassSyncApp(),
     ),
   );
+
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    unawaited(
+      AcademicAccountGuard.exclusive(
+        container.read(academicSyncServiceProvider).repairPortalCache,
+      ).catchError((Object _) {
+        /* The next refresh retries local maintenance. */
+      }),
+    );
+  });
 
   if (settings.setupComplete &&
       settings.automaticSync &&

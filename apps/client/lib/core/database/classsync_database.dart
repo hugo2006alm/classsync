@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:async';
 
 import 'package:drift/drift.dart';
 import 'package:drift_flutter/drift_flutter.dart';
@@ -391,11 +392,30 @@ class ClassSyncDatabase extends _$ClassSyncDatabase {
         _academicRecordFromRow,
       );
 
+  // Background isolates can keep a network request alive across a foreground
+  // account switch. Never let an old request reinsert rows or mark them fresh.
+  static final _academicEpochScope = Object();
+  static const _epochKey = 'account_epoch_academic';
+  Future<int> _academicEpoch() async =>
+      (await readCursor(_epochKey))?.millisecondsSinceEpoch ?? 0;
+  Future<T> withAcademicAccountEpoch<T>(Future<T> Function() work) async {
+    final epoch = await _academicEpoch();
+    return runZoned(work, zoneValues: {_academicEpochScope: epoch});
+  }
+
+  Future<void> _ensureAcademicEpoch() async {
+    final epoch = Zone.current[_academicEpochScope];
+    if (epoch != null && epoch != await _academicEpoch()) {
+      throw StateError('The academic account changed during refresh.');
+    }
+  }
+
   Future<void> replaceAcademicRecords({
     required AcademicSource source,
     required AcademicRecordKind kind,
     required List<AcademicRecord> records,
   }) => transaction(() async {
+    await _ensureAcademicEpoch();
     final existingRows =
         await (select(academicCacheRecords)..where(
               (row) =>
@@ -460,44 +480,82 @@ class ClassSyncDatabase extends _$ClassSyncDatabase {
     }
   });
 
-  Future<void> upsertAcademicRecord(AcademicRecord record) async {
-    final old = await readAcademicRecord(record.key);
-    final payload = record.payload;
-    final changedFields = old == null
-        ? const <String>[]
-        : _changedAcademicFields(old.payload, payload);
-    final changedAt = changedFields.isEmpty
-        ? old?.lastChangedAt
-        : DateTime.now().toUtc();
-    if (old != null && changedFields.isNotEmpty) {
-      await into(academicChangeRecords).insert(
-        AcademicChangeRecordsCompanion.insert(
-          recordKey: record.key,
-          kind: record.kind.name,
-          previousPayloadJson: jsonEncode(old.payload),
-          changedFieldsJson: jsonEncode(changedFields),
-          changedAt: changedAt!,
-        ),
-      );
-    }
-    await into(academicCacheRecords).insertOnConflictUpdate(
-      AcademicCacheRecordsCompanion.insert(
-        recordKey: record.key,
-        source: record.source.name,
-        kind: record.kind.name,
-        externalId: record.externalId,
-        subjectId: Value(record.subjectId),
-        title: record.title,
-        startsAt: Value(record.startsAt),
-        endsAt: Value(record.endsAt),
-        payloadJson: jsonEncode(payload),
-        fingerprint: jsonEncode(_canonicalJson(payload)),
-        changedFieldsJson: Value(jsonEncode(changedFields)),
-        lastChangedAt: Value(changedAt),
-        syncedAt: record.syncedAt,
-      ),
-    );
-  }
+  Future<void> upsertAcademicRecord(AcademicRecord record) =>
+      transaction(() async {
+        await _ensureAcademicEpoch();
+        final old = await readAcademicRecord(record.key);
+        final payload = record.payload;
+        final changedFields = old == null
+            ? const <String>[]
+            : _changedAcademicFields(old.payload, payload);
+        final changedAt = changedFields.isEmpty
+            ? old?.lastChangedAt
+            : DateTime.now().toUtc();
+        if (old != null && changedFields.isNotEmpty) {
+          await into(academicChangeRecords).insert(
+            AcademicChangeRecordsCompanion.insert(
+              recordKey: record.key,
+              kind: record.kind.name,
+              previousPayloadJson: jsonEncode(old.payload),
+              changedFieldsJson: jsonEncode(changedFields),
+              changedAt: changedAt!,
+            ),
+          );
+        }
+        await into(academicCacheRecords).insertOnConflictUpdate(
+          AcademicCacheRecordsCompanion.insert(
+            recordKey: record.key,
+            source: record.source.name,
+            kind: record.kind.name,
+            externalId: record.externalId,
+            subjectId: Value(record.subjectId),
+            title: record.title,
+            startsAt: Value(record.startsAt),
+            endsAt: Value(record.endsAt),
+            payloadJson: jsonEncode(payload),
+            fingerprint: jsonEncode(_canonicalJson(payload)),
+            changedFieldsJson: Value(jsonEncode(changedFields)),
+            lastChangedAt: Value(changedAt),
+            syncedAt: record.syncedAt,
+          ),
+        );
+      });
+
+  // Drop only private imported material for the changed source. Historical
+  // payloads for already-removed rows must not survive an identity change.
+  Future<void> clearAcademicSourceCache({required bool portal}) =>
+      transaction(() async {
+        final nextEpoch = DateTime.fromMillisecondsSinceEpoch(
+          await _academicEpoch() + 1000,
+          isUtc: true,
+        );
+        await saveCursor(_epochKey, nextEpoch);
+        final sources = portal ? ['portal', 'fuc'] : ['moodle'];
+        for (final source in sources) {
+          await (delete(
+            academicChangeRecords,
+          )..where((row) => row.recordKey.like('$source:%'))).go();
+        }
+        await (delete(
+          academicCacheRecords,
+        )..where((row) => row.source.isIn(sources))).go();
+        final cursors = await select(syncCursors).get();
+        for (final cursor in cursors) {
+          final name = cursor.source;
+          final moodle =
+              name == 'moodle_academic' ||
+              name.endsWith('_moodle') ||
+              name.endsWith('_courses');
+          if (portal ? name.startsWith('academic_') && !moodle : moodle) {
+            await clearCursor(name);
+          }
+        }
+      });
+
+  Future<void> clearCursor(String source) => transaction(() async {
+    await _ensureAcademicEpoch();
+    await (delete(syncCursors)..where((row) => row.source.equals(source))).go();
+  });
 
   Future<void> deleteAcademicRecord(String key) => (delete(
     academicCacheRecords,
@@ -1131,10 +1189,19 @@ class ClassSyncDatabase extends _$ClassSyncDatabase {
     syncCursors,
   )..where((row) => row.source.equals(source))).getSingleOrNull())?.cursorAt;
 
-  Future<void> saveCursor(String source, DateTime cursorAt) =>
-      into(syncCursors).insertOnConflictUpdate(
+  Future<void> saveCursor(String source, DateTime cursorAt) async {
+    Future<void> save() async {
+      await into(syncCursors).insertOnConflictUpdate(
         SyncCursorsCompanion.insert(source: source, cursorAt: cursorAt),
       );
+    }
+
+    if (Zone.current[_academicEpochScope] == null) return save();
+    await transaction(() async {
+      await _ensureAcademicEpoch();
+      await save();
+    });
+  }
 
   AcademicSubject _subjectFromRow(CachedSubjectRow row) => AcademicSubject(
     notionId: row.notionId,

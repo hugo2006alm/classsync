@@ -68,18 +68,35 @@ class AdaptiveAppShell extends StatelessWidget {
               border: Border(top: BorderSide(color: scheme.outlineVariant)),
             ),
             child: NavigationBar(
-              selectedIndex: _selectedIndex,
-              onDestinationSelected: (index) =>
-                  _navigate(context, _destinations[index].path),
-              destinations: _destinations
-                  .map(
-                    (destination) => NavigationDestination(
-                      icon: Icon(destination.icon),
-                      selectedIcon: Icon(destination.selectedIcon),
-                      label: destination.label,
-                    ),
-                  )
-                  .toList(),
+              selectedIndex: _selectedIndex < 4 ? _selectedIndex : 4,
+              onDestinationSelected: (index) {
+                if (index < 4) {
+                  _navigate(context, _destinations[index].path);
+                } else {
+                  _showTools(context);
+                }
+              },
+              destinations: [
+                for (final destination in _destinations.take(4))
+                  NavigationDestination(
+                    icon: Icon(destination.icon),
+                    selectedIcon: Icon(destination.selectedIcon),
+                    label: destination.label,
+                  ),
+                NavigationDestination(
+                  key: const ValueKey('navigation-more'),
+                  icon: const Icon(Icons.more_horiz),
+                  selectedIcon: Icon(
+                    _selectedIndex >= 4
+                        ? _destinations[_selectedIndex].selectedIcon
+                        : Icons.more_horiz,
+                  ),
+                  label: _selectedIndex >= 4
+                      ? _destinations[_selectedIndex].label
+                      : 'More',
+                  tooltip: 'More destinations',
+                ),
+              ],
             ),
           ),
         );
@@ -105,7 +122,7 @@ class AdaptiveAppShell extends StatelessWidget {
                     backgroundColor: Colors.transparent,
                     extended: extended,
                     minWidth: 72,
-                    minExtendedWidth: 236,
+                    minExtendedWidth: 204,
                     selectedIndex: _selectedIndex,
                     onDestinationSelected: (index) =>
                         _navigate(context, _destinations[index].path),
@@ -142,6 +159,47 @@ class AdaptiveAppShell extends StatelessWidget {
       );
     },
   );
+
+  Future<void> _showTools(BuildContext context) async {
+    final path = await showModalBottomSheet<String>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        top: false,
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: Semantics(
+                header: true,
+                child: Text(
+                  'Workspace tools',
+                  style: Theme.of(context).textTheme.headlineSmall,
+                ),
+              ),
+            ),
+            for (final item in _destinations.skip(4))
+              ListTile(
+                selected: item.path == _destinations[_selectedIndex].path,
+                leading: Icon(item.icon),
+                title: Text(item.label),
+                subtitle: Text(
+                  item.path == '/sync'
+                      ? 'Lecture queue and imports'
+                      : 'Connections, devices and preferences',
+                ),
+                trailing: const Icon(Icons.arrow_forward_rounded),
+                onTap: () => Navigator.pop(context, item.path),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (path != null && context.mounted) _navigate(context, path);
+  }
 
   void _navigate(BuildContext context, String path) {
     final callback = onNavigate;

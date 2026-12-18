@@ -563,15 +563,15 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
   Widget _academicConnections() => _StepBody(
     eyebrow: 'ACADEMIC SOURCES · OPTIONAL',
     icon: Icons.school_outlined,
-    title: 'Bring the official context with you.',
+    title: 'Connect your academic sources.',
     description:
-        'Use ClassSync with any university. Turn on ISEP sources only if you use ISEP Portal or Moodle. Your local tasks and evaluations remain available either way.',
+        'Optional: import your timetable and grades. Tasks and manual assessments work without ISEP.',
     child: Column(
       children: [
         SwitchListTile(
           title: const Text('Use ISEP Portal and Moodle'),
           subtitle: const Text(
-            'Import timetable, exams, grades, assignments, and other ISEP data.',
+            'See your timetable and grades from Portal, and assignments from Moodle. You can connect later.',
           ),
           value: _academicIntegrationsEnabled,
           onChanged: (value) =>
@@ -581,7 +581,7 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
           const _InfoStrip(
             icon: Icons.lock_outline_rounded,
             message:
-                'These credentials stay in OS secure storage and transfer only inside your encrypted account snapshot. ClassSync only reads academic data and never submits an exam registration.',
+                'Read-only. Credentials stay in secure storage and sync only in your encrypted account snapshot.',
           ),
           const SizedBox(height: 14),
           Card(
@@ -1542,7 +1542,30 @@ class _StepBody extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: Theme.of(context).textTheme.displaySmall),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Icon(icon, size: 18, color: scheme.primary),
+                    Text(
+                      eyebrow,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: scheme.primary,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 1.2,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Semantics(
+                  header: true,
+                  child: Text(
+                    title,
+                    style: Theme.of(context).textTheme.displaySmall,
+                  ),
+                ),
                 const SizedBox(height: 10),
                 Text(
                   description,

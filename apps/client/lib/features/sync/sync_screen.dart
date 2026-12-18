@@ -175,9 +175,12 @@ class _SyncScreenState extends ConsumerState<SyncScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Semantics(
-                        header: true,
-                        child: Text('Lecture queue', style: text.headlineLarge),
+                      const SizedBox(
+                        width: double.infinity,
+                        child: AtlasHeading(
+                          folio: AtlasFolio.queue,
+                          title: 'Lecture queue',
+                        ),
                       ),
                       const SizedBox(height: 12),
                       Wrap(

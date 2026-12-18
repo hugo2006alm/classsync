@@ -6,6 +6,15 @@ them with Gemini, and publishes structured study notes to Notion.
 
 ![ClassSync icon](apps/client/assets/classsync_icon.png)
 
+## Using the workspace
+
+On a phone, Overview, Classes, Library and Academic stay in the bottom bar.
+**More** opens the lecture queue and Settings; on desktop these destinations
+remain in the rail, with Ctrl+1 through Ctrl+6 in their displayed order.
+Search the Classes index by name, semester or status, including subjects from
+older semesters. In Academic, **Back to this week** appears after browsing away
+from the current timetable. Sync and retention rules are unchanged.
+
 ## What is included
 
 - Flutter client for Windows and Android; macOS receives compile coverage but
@@ -160,16 +169,18 @@ changes Academic section. See [ISEP Portal details](docs/isep-portal.md) and
 [Moodle details](docs/moodle.md).
 
 Upgrades automatically remove identifiable Portal form/menu records from the
-academic cache on startup, including offline. Valid records and manual tasks
-are preserved. Academic **Reload** fetches every configured academic source;
-the small wheel beside each page title refreshes only that page. Local Tasks
-simply rereads the offline cache. Timetable refresh loads the selected week and
-the following four weeks from Portal; opening an uncached week triggers the
-same focused refresh. Academic history uses the latest dated completed
-curriculum block, preventing the Portal's duplicated unscoped rows from
-inflating earned ECTS. Absence percentages use the complete planned timetable
-for the active teaching period rather than classes elapsed so far. Unavailable
-data is shown as uncached.
+academic cache after the first frame, including offline. Valid records and manual
+tasks are preserved. **Refresh section** checks only the displayed page. Open
+**Sources and freshness → Refresh all sources** to request all configured
+sources. Local Tasks rereads the offline cache. Opening a week checks only that
+week if it is missing or due; even a verified empty week is saved. Automatic
+sync shows the saved copy first and attempts recovery on return to the app or
+when connectivity returns. A transient read can retry once; rejected credentials
+do not. The last confirmed time stays available even if a later request fails.
+Full sync prefetches five weeks. History uses a dated completed curriculum
+block to avoid duplicate ECTS. When no official attendance denominator exists,
+only a manual attendance refresh can request a full-term estimate; an unknown
+total is never displayed as zero.
 
 ## Deploy the relay
 

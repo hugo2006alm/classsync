@@ -8,6 +8,7 @@ import '../core/updates/update_prompt.dart';
 import '../domain/settings/app_settings.dart';
 import '../domain/sync/sync_models.dart';
 import '../features/setup/setup_wizard.dart';
+import '../features/sync/lecture_connectivity.dart';
 import 'router/app_router.dart';
 import 'theme/appearance.dart';
 import 'theme/classsync_theme.dart';
@@ -24,6 +25,33 @@ class _ClassSyncAppState extends ConsumerState<ClassSyncApp>
   DateTime? _lastResumeSync;
   DateTime? _lastUpdateCheck;
   bool _modelPromptOpen = false;
+  bool? _wasOnline;
+  bool _networkReturned = false;
+
+  void _recoverAcademic({bool resumed = false}) {
+    final s = ref.read(settingsProvider).valueOrNull;
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (s == null ||
+        !s.setupComplete ||
+        !s.automaticSync ||
+        !s.academicIntegrationsEnabled ||
+        _wasOnline == false ||
+        (!resumed &&
+            lifecycle != null &&
+            lifecycle != AppLifecycleState.resumed)) {
+      return;
+    }
+    final reconnected = _networkReturned;
+    _networkReturned = false;
+    unawaited(
+      ref
+          .read(academicSyncServiceProvider)
+          .recoverVisible(reconnected: reconnected)
+          .catchError((Object _) {
+            /* A later foreground event can retry. */
+          }),
+    );
+  }
 
   @override
   void initState() {
@@ -41,6 +69,7 @@ class _ClassSyncAppState extends ConsumerState<ClassSyncApp>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) return;
     _scheduleUpdateCheck();
+    _recoverAcademic(resumed: true);
     final now = DateTime.now();
     if (_lastResumeSync != null &&
         now.difference(_lastResumeSync!) < const Duration(seconds: 30)) {
@@ -60,6 +89,16 @@ class _ClassSyncAppState extends ConsumerState<ClassSyncApp>
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<AsyncValue<bool>>(lectureOfflineProvider, (_, next) {
+      final offline = next.valueOrNull;
+      if (offline == null) return;
+      final previous = _wasOnline;
+      _wasOnline = !offline;
+      if (previous == false && !offline) {
+        _networkReturned = true;
+        _recoverAcademic();
+      }
+    });
     ref.listen<ModelRetryPrompt?>(modelRetryPromptProvider, (previous, next) {
       if (next == null || _modelPromptOpen) return;
       WidgetsBinding.instance.addPostFrameCallback((_) {
