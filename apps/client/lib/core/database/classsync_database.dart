@@ -47,6 +47,7 @@ class SyncJobs extends Table {
   TextColumn get summaryTitle => text().nullable()();
   TextColumn get summaryJson => text().nullable()();
   TextColumn get summaryPartialsJson => text().nullable()();
+  TextColumn get summaryReplacementJson => text().nullable()();
   TextColumn get notionPageId => text().nullable()();
   TextColumn get notionUrl => text().nullable()();
   TextColumn get reprocessMode => text().nullable()();
@@ -181,7 +182,7 @@ class ClassSyncDatabase extends _$ClassSyncDatabase {
     : super(executor ?? driftDatabase(name: 'classsync'));
 
   @override
-  int get schemaVersion => 9;
+  int get schemaVersion => 10;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -241,6 +242,14 @@ class ClassSyncDatabase extends _$ClassSyncDatabase {
           settingsRecords,
           settingsRecords.startMinimized,
         );
+      }
+      if (from < 10) {
+        final table = await customSelect(
+          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_jobs' LIMIT 1",
+        ).getSingleOrNull();
+        if (table != null) {
+          await migrator.addColumn(syncJobs, syncJobs.summaryReplacementJson);
+        }
       }
     },
   );
@@ -690,13 +699,18 @@ class ClassSyncDatabase extends _$ClassSyncDatabase {
       );
       local = await readJobByFirefliesId(remote.firefliesId);
     }
-    if (local == null) return;
+    if (local == null || local.summaryReplacementJson != null) return;
     if (local.leaseOwner != null &&
         local.leaseExpiresAt?.isAfter(DateTime.now().toUtc()) == true) {
       return;
     }
     if (!isNew && !remote.updatedAt.isAfter(local.updatedAt)) return;
     final previousStatus = local.status;
+    final changedPage =
+        remote.notionPageId != null &&
+        local.notionPageId != null &&
+        notionPageIdentity(remote.notionPageId!) !=
+            notionPageIdentity(local.notionPageId!);
     final clearRemoteError = const {
       SyncJobStatus.success,
       SyncJobStatus.duplicate,
@@ -713,6 +727,7 @@ class ClassSyncDatabase extends _$ClassSyncDatabase {
         subjectName: Value(remote.subjectName),
         classificationConfidence: Value(remote.classificationConfidence),
         summaryTitle: Value(remote.summaryTitle),
+        summaryJson: changedPage ? const Value(null) : const Value.absent(),
         notionPageId: Value(remote.notionPageId ?? local.notionPageId),
         notionUrl: Value(
           remote.notionPageId == null ||
@@ -1079,6 +1094,136 @@ class ClassSyncDatabase extends _$ClassSyncDatabase {
     });
   }
 
+  /// Moves the old output into a local checkpoint and hides its active link
+  /// before any request can reach Notion. Caller owns the prepare transaction.
+  Future<void> beginSummaryReplacement(
+    SyncJob job,
+    String dataSourceId, {
+    AcademicSubject? subject,
+    bool reclassify = false,
+  }) async {
+    final priorId = job.notionPageId;
+    if (priorId == null || job.summaryReplacement != null) {
+      throw StateError('A settled linked summary is required.');
+    }
+    final journal = SummaryReplacement(
+      oldPageId: priorId,
+      dataSourceId: dataSourceId,
+      oldPageUrl: job.notionUrl,
+      oldSubjectId: job.subjectId,
+      oldSubjectName: job.subjectName,
+      oldSummaryTitle: job.summaryTitle,
+      oldSummaryJson: job.summaryJson,
+    );
+    final override = job.summaryLanguageOverride;
+    await (update(syncJobs)..where((row) => row.id.equals(job.id))).write(
+      SyncJobsCompanion(
+        summaryReplacementJson: Value(jsonEncode(journal.toJson())),
+        notionPageId: const Value(null),
+        notionUrl: const Value(null),
+        subjectId: reclassify
+            ? const Value(null)
+            : Value(subject?.notionId ?? job.subjectId),
+        subjectName: reclassify
+            ? const Value(null)
+            : Value(subject?.name ?? job.subjectName),
+        classificationConfidence: const Value(null),
+        classificationCandidatesJson: const Value(null),
+        summaryTitle: const Value(null),
+        summaryJson: const Value(null),
+        summaryPartialsJson: Value(
+          override == null
+              ? null
+              : jsonEncode(summaryPartialsWithLanguage(const [], override)),
+        ),
+        reprocessMode: const Value('replacement'),
+        status: Value(SyncJobStatus.queued.wireName),
+        nextRetryAt: const Value(null),
+        lastErrorType: const Value(null),
+        lastErrorMessage: const Value(null),
+        completedAt: const Value(null),
+        leaseOwner: const Value(null),
+        leaseExpiresAt: const Value(null),
+        updatedAt: Value(DateTime.now().toUtc()),
+      ),
+    );
+    await addJobEvent(
+      job.id,
+      SyncJobStatus.queued,
+      'Replacing the Notion summary; previous page retained privately',
+    );
+  }
+
+  Future<void> checkpointSummaryReplacement(
+    String id,
+    SummaryReplacement replacement, {
+    bool createAttempted = true,
+    String? newPageId,
+    String? newPageUrl,
+    bool published = false,
+  }) async {
+    final checkpoint = <String, dynamic>{
+      ...replacement.toJson(),
+      'createAttempted': createAttempted,
+      'newPageId': newPageId ?? replacement.newPageId,
+      'newPageUrl': newPageUrl ?? replacement.newPageUrl,
+      'published': published,
+    };
+    await (update(syncJobs)..where((row) => row.id.equals(id))).write(
+      SyncJobsCompanion(summaryReplacementJson: Value(jsonEncode(checkpoint))),
+    );
+  }
+
+  Future<void> restorePreviousSummary(
+    String id,
+    SummaryReplacement replacement,
+  ) async {
+    await (update(syncJobs)..where((row) => row.id.equals(id))).write(
+      SyncJobsCompanion(
+        notionPageId: Value(replacement.oldPageId),
+        notionUrl: Value(replacement.oldPageUrl),
+        subjectId: Value(replacement.oldSubjectId),
+        subjectName: Value(replacement.oldSubjectName),
+        summaryJson: Value(replacement.oldSummaryJson),
+        summaryTitle: Value(replacement.oldSummaryTitle),
+        summaryPartialsJson: const Value(null),
+        reprocessMode: const Value(null),
+        summaryReplacementJson: const Value(null),
+      ),
+    );
+    await setJobStatus(
+      id,
+      SyncJobStatus.success,
+      'Previous summary restored by request',
+      terminal: true,
+    );
+  }
+
+  static const _retiredNotionPrefix = 'library-retired:';
+
+  Stream<Set<String>> watchRetiredNotionPages() =>
+      (select(
+        syncCursors,
+      )..where((r) => r.source.like('$_retiredNotionPrefix%'))).watch().map(
+        (rows) => {
+          for (final row in rows)
+            row.source.substring(_retiredNotionPrefix.length),
+        },
+      );
+
+  Future<void> clearSummaryReplacement(
+    String id, {
+    required String archivedPageId,
+  }) async {
+    await saveCursor(
+      '$_retiredNotionPrefix${notionPageIdentity(archivedPageId)}',
+      DateTime.now().toUtc(),
+    );
+    await (update(syncJobs)..where((row) => row.id.equals(id))).write(
+      const SyncJobsCompanion(summaryReplacementJson: Value(null)),
+    );
+  }
+
   Future<void> finishReprocess(String id) =>
       (update(syncJobs)..where((row) => row.id.equals(id))).write(
         const SyncJobsCompanion(reprocessMode: Value(null)),
@@ -1137,13 +1282,29 @@ class ClassSyncDatabase extends _$ClassSyncDatabase {
             ),
           );
 
-  Future<int> purgeStoredContent() => update(syncJobs).write(
-    const SyncJobsCompanion(
-      transcriptJson: Value(null),
-      summaryJson: Value(null),
-      summaryPartialsJson: Value(null),
-    ),
-  );
+  Future<int> purgeStoredContent() => transaction(() async {
+    final rows = await (select(
+      syncJobs,
+    )..where((row) => row.summaryReplacementJson.isNotNull())).get();
+    for (final row in rows) {
+      final replacement = SummaryReplacement.decode(row.summaryReplacementJson);
+      if (replacement == null || replacement.oldSummaryJson == null) continue;
+      await (update(syncJobs)..where((job) => job.id.equals(row.id))).write(
+        SyncJobsCompanion(
+          summaryReplacementJson: Value(
+            jsonEncode({...replacement.toJson(), 'oldSummaryJson': null}),
+          ),
+        ),
+      );
+    }
+    return update(syncJobs).write(
+      const SyncJobsCompanion(
+        transcriptJson: Value(null),
+        summaryJson: Value(null),
+        summaryPartialsJson: Value(null),
+      ),
+    );
+  });
 
   Future<void> addJobEvent(
     String jobId,
@@ -1245,6 +1406,7 @@ class ClassSyncDatabase extends _$ClassSyncDatabase {
     leaseOwner: row.leaseOwner,
     leaseExpiresAt: row.leaseExpiresAt,
     summaryPartialsJson: row.summaryPartialsJson,
+    summaryReplacementJson: row.summaryReplacementJson,
   );
 
   AcademicRecord _academicRecordFromRow(AcademicCacheRow row) => AcademicRecord(

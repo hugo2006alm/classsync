@@ -424,6 +424,183 @@ class NotionClient {
     }
   }
 
+  /// Matches the exact scoped page and recording metadata before an archive
+  /// or a change to the canonical recording key. IDs from other sources,
+  /// guessed links, and pages in Trash are never eligible.
+  Future<Map<String, dynamic>> _checkedSummaryPage({
+    required String token,
+    required String pageId,
+    required String dataSourceId,
+    required Set<String> recordingKeys,
+  }) async {
+    try {
+      final result = await _dio.get<Map<String, dynamic>>(
+        '/pages/${Uri.encodeComponent(pageId)}',
+        options: _options(token)..headers!['notion-version'] = '2026-12-01',
+      );
+      final page = result.data;
+      final parent = page?['parent'];
+      final props = page?['properties'];
+      final property = props is Map ? props['Fireflies ID'] : null;
+      final values = property is Map ? property['rich_text'] : null;
+      final key = values is List
+          ? values
+                .whereType<Map>()
+                .map(
+                  (item) =>
+                      item['plain_text'] ??
+                      (item['text'] is Map
+                          ? (item['text'] as Map)['content']
+                          : ''),
+                )
+                .join()
+          : '';
+      if (page == null ||
+          page['object'] != 'page' ||
+          _pageIdentity(page['id']) != _pageIdentity(pageId) ||
+          page['in_trash'] != false ||
+          parent is! Map ||
+          parent['type'] != 'data_source_id' ||
+          _pageIdentity(parent['data_source_id']) !=
+              _pageIdentity(dataSourceId) ||
+          !recordingKeys.contains(key)) {
+        throw _summaryOwnershipUnknown;
+      }
+      return page;
+    } on DioException catch (error) {
+      throw IntegrationException.fromDio('Notion', error);
+    }
+  }
+
+  static String? _pageIdentity(Object? value) =>
+      value is String ? value.replaceAll('-', '').toLowerCase() : null;
+
+  static const _summaryOwnershipUnknown = IntegrationException(
+    integration: 'Notion',
+    code: 'summary_ownership_unconfirmed',
+    userMessage:
+        'The exact linked Notion page or recording could not be verified. No page was archived.',
+    retryable: false,
+  );
+
+  Future<void> validateReplacementSource({
+    required String token,
+    required String pageId,
+    required String dataSourceId,
+    required String firefliesId,
+  }) async {
+    await _checkedSummaryPage(
+      token: token,
+      pageId: pageId,
+      dataSourceId: dataSourceId,
+      recordingKeys: {firefliesId},
+    );
+  }
+
+  Future<void> validateReplacementCandidate({
+    required String token,
+    required String pageId,
+    required String dataSourceId,
+    required String marker,
+    required String firefliesId,
+    required String subjectId,
+  }) async {
+    final checked = await _checkedSummaryPage(
+      token: token,
+      pageId: pageId,
+      dataSourceId: dataSourceId,
+      recordingKeys: {marker, firefliesId},
+    );
+    final props = checked['properties'] as Map;
+    final relation = props['Cadeira'];
+    if (checked['is_archived'] != false ||
+        relation is! Map ||
+        relation['relation'] is! List ||
+        !(relation['relation'] as List).whereType<Map>().any(
+          (entry) => _pageIdentity(entry['id']) == _pageIdentity(subjectId),
+        )) {
+      throw _summaryOwnershipUnknown;
+    }
+  }
+
+  Future<void> promoteReplacementPage({
+    required String token,
+    required String pageId,
+    required String dataSourceId,
+    required String marker,
+    required String firefliesId,
+  }) async {
+    final checked = await _checkedSummaryPage(
+      token: token,
+      pageId: pageId,
+      dataSourceId: dataSourceId,
+      recordingKeys: {marker, firefliesId},
+    );
+    if (checked['is_archived'] == true) throw _summaryOwnershipUnknown;
+    try {
+      await _dio.patch<void>(
+        '/pages/${Uri.encodeComponent(pageId)}',
+        data: {
+          'properties': {
+            'Fireflies ID': {
+              'rich_text': [
+                {
+                  'text': {'content': firefliesId},
+                },
+              ],
+            },
+          },
+        },
+        options: _options(token),
+      );
+    } on DioException catch (error) {
+      throw IntegrationException.fromDio('Notion', error);
+    }
+  }
+
+  Future<void> archiveSupersededSummary({
+    required String token,
+    required String oldPageId,
+    required String publishedPageId,
+    required String dataSourceId,
+    required String firefliesId,
+  }) async {
+    if (_pageIdentity(oldPageId) == _pageIdentity(publishedPageId)) {
+      throw _summaryOwnershipUnknown;
+    }
+    final fresh = await _checkedSummaryPage(
+      token: token,
+      pageId: publishedPageId,
+      dataSourceId: dataSourceId,
+      recordingKeys: {firefliesId},
+    );
+    if (fresh['is_archived'] != false) throw _summaryOwnershipUnknown;
+    final old = await _checkedSummaryPage(
+      token: token,
+      pageId: oldPageId,
+      dataSourceId: dataSourceId,
+      recordingKeys: {firefliesId},
+    );
+    if (old['is_archived'] == true) return;
+    if (old['is_archived'] != false) throw _summaryOwnershipUnknown;
+    try {
+      final response = await _dio.patch<Map<String, dynamic>>(
+        '/pages/${Uri.encodeComponent(oldPageId)}',
+        // is_archived is deliberately different from in_trash. This keeps the
+        // old page recoverable and never starts the Trash deletion window.
+        data: {'is_archived': true},
+        options: _options(token)..headers!['notion-version'] = '2026-12-01',
+      );
+      if (_pageIdentity(response.data?['id']) != _pageIdentity(oldPageId) ||
+          response.data?['is_archived'] != true ||
+          response.data?['in_trash'] != false) {
+        throw _summaryOwnershipUnknown;
+      }
+    } on DioException catch (error) {
+      throw IntegrationException.fromDio('Notion', error);
+    }
+  }
+
   Future<void> replaceSummaryPage({
     required String token,
     required String pageId,

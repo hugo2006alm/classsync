@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:dio/dio.dart';
+import 'package:crypto/crypto.dart';
 
 import '../../../../domain/academic/academic_models.dart';
 import '../../../../domain/academic/academic_hub_models.dart';
@@ -11,28 +12,51 @@ import '../../../../domain/sync/transcript_chunker.dart';
 import '../integration_exception.dart';
 
 class GeminiClient {
-  GeminiClient({Dio? dio})
-    : _dio =
-          dio ??
-          createDio(baseUrl: 'https://generativelanguage.googleapis.com');
+  GeminiClient({
+    Dio? dio,
+    Future<void> Function(Duration)? delay,
+    int Function(int)? jitter,
+  }) : _delay = delay ?? Future<void>.delayed,
+       _jitter = jitter ?? Random().nextInt,
+       _dio =
+           dio ??
+           createDio(baseUrl: 'https://generativelanguage.googleapis.com');
 
   final Dio _dio;
   static const maxTranscriptCharacters = 1200000;
   static const maxClassificationCharacters = 24000;
-  static const fallbackModels = <String>[
-    'gemini-3.8-flash',
-    'gemini-3.7-flash',
-    'gemini-3.6-flash',
-    'gemini-3.5-flash',
-    'gemini-2.5-flash',
-    'gemini-3.5-flash-lite',
-    'gemini-3.1-flash-lite',
-    'gemini-2.5-flash-lite',
-  ];
+  final Future<void> Function(Duration) _delay;
+  final int Function(int) _jitter;
+  static const _inlineRetryLimit = Duration(seconds: 4);
+  static const _capacityCooldown = Duration(minutes: 2);
+  static const _fallbacks = <String, String>{
+    'gemini-3.8-flash': 'gemini-3.5-flash-lite',
+    'gemini-3.6-flash': 'gemini-3.5-flash-lite',
+    'gemini-3.5-flash-lite': 'gemini-3.1-flash-lite',
+  };
 
-  final Map<String, String> _resolvedModels = {};
+  String? _keyFingerprint;
   Set<String>? _availableModels;
   DateTime? _availableModelsExpiresAt;
+  final _capacityUntil = <String, DateTime>{};
+  final _missingModels = <String>{};
+
+  void _scopeKey(String apiKey) {
+    final id = sha256.convert(utf8.encode(apiKey)).toString();
+    if (_keyFingerprint == id) return;
+    _keyFingerprint = id;
+    _availableModels = null;
+    _availableModelsExpiresAt = null;
+    _capacityUntil.clear();
+    _missingModels.clear();
+  }
+
+  static String _canonicalModel(String requested) => switch (requested.trim()) {
+    'gemini-3.7-flash' => 'gemini-3.8-flash',
+    'gemini-3.5-flash' => 'gemini-3.6-flash',
+    'gemini-2.5-flash' => 'gemini-3.5-flash-lite',
+    _ => requested.trim(),
+  };
 
   /// Validates the key without spending a generate-content request.
   ///
@@ -56,7 +80,6 @@ class GeminiClient {
         retryable: false,
       );
     }
-    _resolvedModels[model] = selected;
     return selected;
   }
 
@@ -330,67 +353,83 @@ ${jsonEncode(courseContext)}
     required Map<String, dynamic> schema,
     required int maxOutputTokens,
   }) async {
-    final attempted = <String>{};
-    var candidates = _modelCandidates(model).toList();
-    DioException? lastError;
-    var transientFallbackUsed = false;
-
-    while (candidates.isNotEmpty && attempted.length < 3) {
-      final candidate = candidates.first;
-      candidates = candidates.skip(1).toList();
-      if (!attempted.add(candidate)) continue;
+    _scopeKey(apiKey);
+    final requested = _canonicalModel(model);
+    final fallback = _fallbacks[requested];
+    final now = DateTime.now().toUtc();
+    final onCooldown = _capacityUntil[requested]?.isAfter(now) ?? false;
+    var candidate =
+        fallback != null && (onCooldown || _missingModels.contains(requested))
+        ? fallback
+        : requested;
+    var capacityRetryUsed = false;
+    var structuredRetryUsed = false;
+    for (var attempt = 0; attempt < 3; attempt++) {
       try {
-        for (var outputAttempt = 0; outputAttempt < 2; outputAttempt += 1) {
-          try {
-            final result = await _generateOnce(
-              apiKey: apiKey,
-              model: candidate,
-              prompt: prompt,
-              schema: schema,
-              maxOutputTokens: maxOutputTokens,
-            );
-            _resolvedModels[model] = candidate;
-            return result;
-          } on _StructuredOutputFailure catch (error) {
-            if (!error.retryable || outputAttempt == 1) rethrow;
-          }
-        }
+        return await _generateOnce(
+          apiKey: apiKey,
+          model: candidate,
+          prompt: prompt,
+          schema: schema,
+          maxOutputTokens: maxOutputTokens,
+        );
       } on DioException catch (error) {
-        lastError = error;
-        final fallbackKind = _fallbackKind(error);
-        if (fallbackKind == _FallbackKind.none) {
-          throw _geminiException(error);
-        }
-        if (fallbackKind == _FallbackKind.transient) {
-          if (transientFallbackUsed) throw _geminiException(error);
-          transientFallbackUsed = true;
-        } else {
-          final discovered = await _discoverAvailableModel(
+        final failure = _geminiException(error);
+        if (attempt == 2) throw failure;
+        final kind = _fallbackKind(error);
+        if (kind == _FallbackKind.permanent &&
+            candidate == requested &&
+            fallback != null) {
+          final supported = await _discoverAvailableModel(
             apiKey: apiKey,
             requestedModel: model,
-            excludedModels: attempted,
+            excludedModels: {requested},
             forceRefresh: true,
           );
-          if (discovered != null && !attempted.contains(discovered)) {
-            candidates = [
-              discovered,
-              ...candidates.where((item) => item != discovered),
-            ];
+          if (supported != fallback) throw failure;
+          _missingModels.add(requested);
+          candidate = fallback;
+          continue;
+        }
+        if (kind != _FallbackKind.transient) throw failure;
+        if (failure.retryAfter != null &&
+            failure.retryAfter! > _inlineRetryLimit) {
+          // Respect the server deadline via the durable job runner.
+          throw failure;
+        }
+        if (!capacityRetryUsed && candidate == requested) {
+          capacityRetryUsed = true;
+          final jitter = Duration(milliseconds: 450 + _jitter(251));
+          await _delay(
+            failure.retryAfter != null && failure.retryAfter! > jitter
+                ? failure.retryAfter!
+                : jitter,
+          );
+          continue;
+        }
+        if (candidate == requested && fallback != null) {
+          final supported = await _discoverAvailableModel(
+            apiKey: apiKey,
+            requestedModel: model,
+            excludedModels: {requested},
+          );
+          if (supported == fallback) {
+            _capacityUntil[requested] = DateTime.now().toUtc().add(
+              _capacityCooldown,
+            );
+            candidate = fallback;
+            continue;
           }
         }
+        throw failure;
       } on _StructuredOutputFailure catch (error) {
-        throw error.toIntegrationException();
+        if (!error.retryable || structuredRetryUsed || attempt == 2) {
+          throw error.toIntegrationException();
+        }
+        structuredRetryUsed = true;
       }
     }
-
-    throw lastError == null
-        ? const IntegrationException(
-            integration: 'Gemini',
-            code: 'model_unavailable',
-            userMessage: 'No working Gemini summary model is available.',
-            retryable: false,
-          )
-        : _geminiException(lastError);
+    throw StateError('Gemini retry loop ended without a result.');
   }
 
   Future<Map<String, dynamic>> _generateOnce({
@@ -466,15 +505,9 @@ ${jsonEncode(courseContext)}
   }
 
   Iterable<String> _modelCandidates(String requestedModel) sync* {
-    final requested = requestedModel.trim();
-    final resolved = _resolvedModels[requested];
-    if (resolved != null) yield resolved;
+    final requested = _canonicalModel(requestedModel);
     yield requested;
-    final requestedIndex = fallbackModels.indexOf(requested);
-    final fallbacks = requestedIndex < 0
-        ? fallbackModels
-        : fallbackModels.skip(requestedIndex + 1);
-    yield* fallbacks;
+    if (_fallbacks[requested] case final fallback?) yield fallback;
   }
 
   Future<String?> _discoverAvailableModel({
@@ -484,6 +517,7 @@ ${jsonEncode(courseContext)}
     bool forceRefresh = false,
     bool strict = false,
   }) async {
+    _scopeKey(apiKey);
     final now = DateTime.now().toUtc();
     if (forceRefresh ||
         _availableModels == null ||
@@ -503,7 +537,7 @@ ${jsonEncode(courseContext)}
             })
             .map((entry) => entry['name'] as String?)
             .whereType<String>()
-            .map((name) => name.replaceFirst('models/', ''))
+            .map((name) => _canonicalModel(name.replaceFirst('models/', '')))
             .toSet();
         _availableModelsExpiresAt = now.add(const Duration(hours: 6));
       } on DioException catch (error) {
@@ -557,6 +591,10 @@ _FallbackKind _fallbackKind(DioException error) {
   final statusCode = error.response?.statusCode;
   final apiStatus = _apiErrorField(error, 'status')?.toUpperCase();
   final message = _apiErrorField(error, 'message')?.toLowerCase() ?? '';
+  if (statusCode == 401 || statusCode == 403) return _FallbackKind.none;
+  if (statusCode == 429 || apiStatus == 'RESOURCE_EXHAUSTED') {
+    return _FallbackKind.none;
+  }
   if (statusCode == 404 || apiStatus == 'NOT_FOUND') {
     return _FallbackKind.permanent;
   }
@@ -567,7 +605,9 @@ _FallbackKind _fallbackKind(DioException error) {
           message.contains('unavailable'))) {
     return _FallbackKind.permanent;
   }
-  if (statusCode == 503 || apiStatus == 'UNAVAILABLE') {
+  if (statusCode == 503 ||
+      (apiStatus == 'UNAVAILABLE' &&
+          (statusCode == null || statusCode >= 500))) {
     return _FallbackKind.transient;
   }
   return _FallbackKind.none;
@@ -575,8 +615,32 @@ _FallbackKind _fallbackKind(DioException error) {
 
 IntegrationException _geminiException(DioException error) {
   final mapped = IntegrationException.fromDio('Gemini', error);
-  if (mapped.code != 'rate_limited') return mapped;
   final retryAfter = mapped.retryAfter ?? _retryDelayFromBody(error);
+  if (_fallbackKind(error) == _FallbackKind.transient) {
+    return IntegrationException(
+      integration: 'Gemini',
+      code: 'capacity_unavailable',
+      userMessage:
+          'Gemini is temporarily at capacity. ClassSync kept the recording and will try again later.',
+      retryable: true,
+      retryAfter: retryAfter,
+      statusCode: mapped.statusCode,
+    );
+  }
+  if (_fallbackKind(error) == _FallbackKind.permanent) {
+    return IntegrationException(
+      integration: 'Gemini',
+      code: 'model_unavailable',
+      userMessage:
+          'This Gemini model is not enabled for this key or no longer supports this request. Choose a supported model in Settings.',
+      retryable: false,
+      statusCode: mapped.statusCode,
+    );
+  }
+  if (mapped.code != 'rate_limited' &&
+      _apiErrorField(error, 'status') != 'RESOURCE_EXHAUSTED') {
+    return mapped;
+  }
   final safeDelay =
       retryAfter == null || retryAfter < const Duration(minutes: 1)
       ? const Duration(minutes: 1)
@@ -612,7 +676,7 @@ Duration? _retryDelayFromBody(DioException error) {
         : RegExp(r'^(\d+(?:\.\d+)?)s$').firstMatch(value);
     if (match != null) {
       final seconds = double.parse(match.group(1)!);
-      return Duration(milliseconds: (seconds * 1000).ceil());
+      return Duration(milliseconds: (seconds.clamp(0, 86400) * 1000).ceil());
     }
   }
   return null;

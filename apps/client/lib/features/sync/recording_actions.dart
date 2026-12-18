@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/integrations/integration_exception.dart';
 import '../../core/providers.dart';
 import '../../domain/sync/sync_models.dart';
+import '../../domain/academic/academic_models.dart';
 import '../library/library_location.dart';
 
 String? recordingLibraryLocation(SyncJob job) {
@@ -81,4 +82,118 @@ Future<bool> confirmDiscardRecording(
     ).showSnackBar(SnackBar(content: Text(message)));
   }
   return discarded;
+}
+
+Future<void> chooseRecordingClass(
+  BuildContext context,
+  WidgetRef ref,
+  SyncJob job,
+  List<AcademicSubject> subjects,
+) async {
+  if (subjects.isEmpty) return;
+  var selectedId = subjects.any((subject) => subject.notionId == job.subjectId)
+      ? job.subjectId!
+      : subjects.first.notionId;
+  final selected = await showDialog<AcademicSubject>(
+    context: context,
+    builder: (context) => StatefulBuilder(
+      builder: (context, setDialogState) => AlertDialog(
+        scrollable: true,
+        title: Text(job.subjectId == null ? 'Choose class' : 'Change class'),
+        content: SizedBox(
+          width: 480,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              DropdownButtonFormField<String>(
+                initialValue: selectedId,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Active class'),
+                items: subjects
+                    .map(
+                      (subject) => DropdownMenuItem(
+                        value: subject.notionId,
+                        child: Text(
+                          subject.name,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (value) {
+                  if (value != null) {
+                    setDialogState(() => selectedId = value);
+                  }
+                },
+              ),
+              if (job.notionPageId != null) ...[
+                const SizedBox(height: 14),
+                const Text(
+                  'ClassSync will regenerate the summary in the new class. The old summary is hidden here and archived in Notion only after the new page is published.',
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed:
+                selectedId == job.subjectId &&
+                    (job.status == SyncJobStatus.success ||
+                        job.status == SyncJobStatus.duplicate)
+                ? null
+                : () => Navigator.pop(
+                    context,
+                    subjects.firstWhere(
+                      (subject) => subject.notionId == selectedId,
+                    ),
+                  ),
+            child: const Text('Use class'),
+          ),
+        ],
+      ),
+    ),
+  );
+  if (selected != null && context.mounted) {
+    await applyRecordingClass(context, ref, job, selected);
+  }
+}
+
+Future<void> applyRecordingClass(
+  BuildContext context,
+  WidgetRef ref,
+  SyncJob job,
+  AcademicSubject subject,
+) async {
+  try {
+    await ref.read(syncCoordinatorProvider).confirmSubject(job.id, subject);
+    if (!context.mounted) return;
+    refreshNotionLists(ref);
+    final current = await ref.read(databaseProvider).readJob(job.id);
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          current?.replacementPending == true
+              ? 'Class selected. Open this recording to see replacement progress.'
+              : 'Class changed to ${subject.name}.',
+        ),
+      ),
+    );
+  } on IntegrationException catch (error) {
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(error.userMessage)));
+  } catch (_) {
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Could not update the class.')),
+    );
+  }
 }

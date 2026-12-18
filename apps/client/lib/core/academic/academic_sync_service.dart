@@ -619,7 +619,11 @@ class AcademicSyncService implements AcademicHubActions {
           evaluations.addAll(await _read(_portal.getExams));
           evaluationsVerified = true;
         } on IntegrationException catch (error) {
-          errors.add(error.userMessage);
+          await _database.saveCursor(
+            'academic_problem_examSchedule',
+            DateTime.now().toUtc(),
+          );
+          errors.add('Exam schedule: ${error.userMessage}');
         }
         try {
           registrations.addAll(await _read(_portal.getExamRegistrations));
@@ -646,7 +650,45 @@ class AcademicSyncService implements AcademicHubActions {
           final records = mapped
               .map((item) => _evaluationRecord(item, AcademicSource.portal))
               .toList();
-          await _replaceEvaluations(AcademicSource.portal, records);
+          final onlyTimetable =
+              mapped.isNotEmpty &&
+              mapped.every(
+                (event) => event.provenance.any(
+                  (source) =>
+                      Uri.tryParse(
+                        source.url ?? '',
+                      )?.path.contains('ver_horario') ==
+                      true,
+                ),
+              );
+          if (onlyTimetable) {
+            final existing = await _database.readAcademicRecords(
+              source: AcademicSource.portal,
+              kind: AcademicRecordKind.evaluation,
+            );
+            final merged = {for (final row in existing) row.key: row};
+            for (final record in records) {
+              merged.putIfAbsent(record.key, () => record);
+            }
+            await _replaceEvaluations(
+              AcademicSource.portal,
+              merged.values.toList(),
+            );
+            await _database.saveCursor(
+              'academic_problem_examSchedule',
+              DateTime.now().toUtc(),
+            );
+            errors.add(
+              'Only timetable events were available. The saved exam calendar was kept.',
+            );
+          } else {
+            await _replaceEvaluations(AcademicSource.portal, records);
+            await _database.clearCursor('academic_problem_examSchedule');
+            await _database.saveCursor(
+              'academic_success_examSchedule',
+              DateTime.now().toUtc(),
+            );
+          }
           saved += records.length;
         }
         if (registrationsVerified) {
@@ -965,11 +1007,20 @@ class AcademicSyncService implements AcademicHubActions {
       },
       'absences': () async {
         try {
+          final explicitTotals = force && onlyStages?.length == 1;
+          final prior = explicitTotals
+              ? <String, AcademicRecord>{}
+              : {
+                  for (final record in await _database.readAcademicRecords(
+                    source: AcademicSource.portal,
+                    kind: AcademicRecordKind.absence,
+                  ))
+                    record.externalId: record,
+                };
+          final now = DateTime.now().toUtc();
           final values =
               (await _read(
-                () => _portal.getAbsences(
-                  estimateTotals: force && onlyStages?.length == 1,
-                ),
+                () => _portal.getAbsences(estimateTotals: explicitTotals),
               )).map((item) {
                 return item.copyWith(
                   subjectId: _mapSubject(
@@ -979,24 +1030,61 @@ class AcademicSyncService implements AcademicHubActions {
                   ),
                 );
               }).toList();
-          final records = values
-              .map(
-                (item) => AcademicRecord(
-                  key: AcademicRecord.keyFor(
-                    AcademicSource.portal,
-                    AcademicRecordKind.absence,
-                    item.id,
-                  ),
-                  source: AcademicSource.portal,
-                  kind: AcademicRecordKind.absence,
-                  externalId: item.id,
-                  title: item.subjectName,
-                  subjectId: item.subjectId,
-                  payload: item.toJson(),
-                  syncedAt: DateTime.now().toUtc(),
-                ),
-              )
-              .toList();
+          final records = values.map((item) {
+            final old = prior[item.id];
+            final saved = old == null
+                ? null
+                : AbsenceSummary.fromJson(old.payload);
+            final checked = old == null
+                ? null
+                : DateTime.tryParse(
+                        old.payload['totalCheckedAt'] as String? ?? '',
+                      ) ??
+                      old.syncedAt;
+            final preserve =
+                item.totalPlannedClasses == null &&
+                item.tpPlPlannedClasses == null &&
+                saved != null &&
+                (saved.totalSource == 'timetable' ||
+                    saved.totalSource == 'portal') &&
+                (saved.totalPlannedClasses != null ||
+                    saved.tpPlPlannedClasses != null) &&
+                item.academicYear?.isNotEmpty == true &&
+                item.academicYear == saved.academicYear &&
+                item.subjectCode?.isNotEmpty == true &&
+                item.subjectCode == saved.subjectCode &&
+                item.measuredInHours == saved.measuredInHours &&
+                item.sourceUrl == saved.sourceUrl &&
+                checked != null &&
+                now.difference(checked) < const Duration(days: 7);
+            final summary = preserve
+                ? item.copyWith(
+                    totalPlannedClasses: saved.totalPlannedClasses,
+                    tpPlPlannedClasses: saved.tpPlPlannedClasses,
+                    totalSource: saved.totalSource,
+                  )
+                : item;
+            return AcademicRecord(
+              key: AcademicRecord.keyFor(
+                AcademicSource.portal,
+                AcademicRecordKind.absence,
+                item.id,
+              ),
+              source: AcademicSource.portal,
+              kind: AcademicRecordKind.absence,
+              externalId: item.id,
+              title: item.subjectName,
+              subjectId: item.subjectId,
+              payload: {
+                ...summary.toJson(),
+                if (summary.totalPlannedClasses != null ||
+                    summary.tpPlPlannedClasses != null)
+                  'totalCheckedAt': (preserve ? checked : now)
+                      .toIso8601String(),
+              },
+              syncedAt: now,
+            );
+          }).toList();
           await _database.replaceAcademicRecords(
             source: AcademicSource.portal,
             kind: AcademicRecordKind.absence,
@@ -1418,7 +1506,7 @@ class AcademicSyncService implements AcademicHubActions {
         syncedAt: DateTime.now().toUtc(),
       );
     }).toList();
-    if (since == null) {
+    if (since == null && bundle.announcementsVerified) {
       await _database.replaceAcademicRecords(
         source: AcademicSource.moodle,
         kind: AcademicRecordKind.announcement,
@@ -1451,6 +1539,18 @@ class AcademicSyncService implements AcademicHubActions {
           body: record.payload['preview'] as String? ?? '',
         );
       }
+    }
+    if (bundle.announcementsVerified) {
+      await _database.clearCursor('academic_problem_moodleAnnouncements');
+      await _database.saveCursor(
+        'academic_success_moodleAnnouncements',
+        DateTime.now().toUtc(),
+      );
+    } else {
+      await _database.saveCursor(
+        'academic_problem_moodleAnnouncements',
+        DateTime.now().toUtc(),
+      );
     }
     await _database.saveCursor('moodle_academic', syncStarted);
     return courseRecords.length +
@@ -1498,6 +1598,7 @@ class AcademicSyncService implements AcademicHubActions {
     DateTime? dueAt,
     bool clearDueAt = false,
     LectureTaskStatus? status,
+    bool confirm = false,
   }) async {
     final now = DateTime.now().toUtc();
     final task = LectureTask.fromJson(record.payload).copyWith(
@@ -1523,6 +1624,7 @@ class AcademicSyncService implements AcademicHubActions {
             'statusUpdatedAt': record.payload['statusUpdatedAt'],
           'userEdited':
               record.payload['userEdited'] == true ||
+              confirm ||
               title != null ||
               description != null ||
               dueAt != null ||
@@ -1806,7 +1908,10 @@ class AcademicSyncService implements AcademicHubActions {
       final minutes = defaultMinutes[SubjectMapper.normalize(event.type)];
       if (minutes == null) return record;
       return record.copyWith(
-        payload: event.copyWith(reminderMinutes: minutes).toJson(),
+        payload: {
+          ...record.payload,
+          ...event.copyWith(reminderMinutes: minutes).toJson(),
+        },
       );
     }).toList();
     final old = await _database.readAcademicRecords(
@@ -1994,6 +2099,7 @@ Duration academicRefreshAge(String stage) => switch (stage) {
   'timetable' ||
   'exams' ||
   'examRegistrations' ||
+  'examSchedule' ||
   'notices' ||
   'absences' => const Duration(minutes: 30),
   'grades' || 'finance' => const Duration(hours: 6),
@@ -2029,7 +2135,7 @@ List<String> academicStagePriority(int section) {
 
 Set<String> academicStagesForSection(int section) => switch (section) {
   0 => {'timetable'},
-  1 => <String>{},
+  1 => {'moodle'},
   2 => {'exams', 'moodle'},
   3 => {'absences'},
   4 => {'grades', 'history', 'enrollment', 'formulas', 'exams'},

@@ -273,13 +273,103 @@ class SyncCoordinator {
   }
 
   Future<void> confirmSubject(String jobId, AcademicSubject subject) async {
+    if (!subject.isActive) {
+      throw const IntegrationException(
+        integration: 'ClassSync',
+        code: 'subject_inactive',
+        userMessage: 'Choose an active class.',
+        retryable: false,
+      );
+    }
     if (!await _prepareIfIdle(jobId, () async {
+      final current = await _database.readJob(jobId);
+      if (current == null) return;
+      final pending = current.summaryReplacement;
+      if (pending != null &&
+          (current.status != SyncJobStatus.needsReview ||
+              pending.published ||
+              pending.createAttempted)) {
+        throw _replacementInProgress;
+      }
       await _database.learnClassificationCorrection(jobId, subject);
-      await _database.prepareManualSubject(jobId, subject);
+      if (current.notionPageId != null) {
+        await _startReplacement(current, subject: subject);
+      } else {
+        await _database.prepareManualSubject(jobId, subject);
+      }
     })) {
-      return;
+      throw _replacementInProgress;
     }
     await _claimAndProcess(jobId, forcePublish: true);
+  }
+
+  static const _replacementInProgress = IntegrationException(
+    integration: 'ClassSync',
+    code: 'replacement_in_progress',
+    userMessage:
+        'Finish or recover this recording’s current replacement before starting another.',
+    retryable: false,
+  );
+
+  Future<void> _startReplacement(
+    SyncJob job, {
+    AcademicSubject? subject,
+    bool reclassify = false,
+  }) async {
+    final settings = await _database.readSettings();
+    final source = settings.notionSummariesDataSourceId;
+    if (!settings.notionMetadataEnabled || source == null || source.isEmpty) {
+      throw const IntegrationException(
+        integration: 'Notion',
+        code: 'replacement_metadata_required',
+        userMessage:
+            'Enable Notion recording metadata and select your summaries database to safely replace a linked page.',
+        retryable: false,
+      );
+    }
+    if (job.sourceType == 'manual' && job.transcriptJson == null) {
+      throw const IntegrationException(
+        integration: 'ClassSync',
+        code: 'manual_transcript_removed',
+        userMessage:
+            'This manual transcript is no longer stored. The previous summary was not changed.',
+        retryable: false,
+      );
+    }
+    await _database.beginSummaryReplacement(
+      job,
+      source,
+      subject: subject,
+      reclassify: reclassify,
+    );
+  }
+
+  Future<void> restorePreviousSummary(String jobId) async {
+    final restored = await _prepareIfIdle(jobId, () async {
+      final job = await _database.readJob(jobId);
+      final replacement = job?.summaryReplacement;
+      if (job == null ||
+          replacement == null ||
+          replacement.published ||
+          replacement.createAttempted ||
+          replacement.newPageId != null ||
+          (job.status != SyncJobStatus.failedRetryable &&
+              job.status != SyncJobStatus.failedTerminal)) {
+        throw _replacementInProgress;
+      }
+      await _database.restorePreviousSummary(jobId, replacement);
+    });
+    if (!restored) throw _replacementInProgress;
+  }
+
+  Future<void> retryPreviousSummaryArchive(String jobId) async {
+    final job = await _database.readJob(jobId);
+    final replacement = job?.summaryReplacement;
+    if (job == null || replacement == null || !replacement.published) {
+      throw _replacementInProgress;
+    }
+    final token = await _requiredCredential(CredentialKey.notionToken);
+    await _archivePreviousSummary(job, replacement, token);
   }
 
   Future<void> retryJob(String jobId) async {
@@ -311,6 +401,7 @@ class SyncCoordinator {
         ? null
         : normalized;
     if (job.summaryLanguageOverride == override) return;
+    if (job.summaryReplacement != null) throw _replacementInProgress;
 
     final shouldRegenerate =
         job.summaryJson != null ||
@@ -331,7 +422,15 @@ class SyncCoordinator {
 
     final prepared = await _prepareIfIdle(jobId, () async {
       if (shouldRegenerate) {
-        await _database.prepareReprocess(jobId, 'regenerate');
+        final current = await _database.readJob(jobId);
+        if (current == null || current.summaryReplacement != null) {
+          throw _replacementInProgress;
+        }
+        if (current.notionPageId != null) {
+          await _startReplacement(current);
+        } else {
+          await _database.prepareReprocess(jobId, 'regenerate');
+        }
       }
       await _database.saveSummaryPartials(
         jobId,
@@ -403,7 +502,15 @@ class SyncCoordinator {
       await _database.readSummaryPartials(jobId),
     );
     if (!await _prepareIfIdle(jobId, () async {
-      await _database.prepareReprocess(jobId, mode);
+      final current = await _database.readJob(jobId);
+      if (current == null || current.summaryReplacement != null) {
+        throw _replacementInProgress;
+      }
+      if (current.notionPageId != null && mode != 'republish') {
+        await _startReplacement(current, reclassify: mode == 'reclassify');
+      } else {
+        await _database.prepareReprocess(jobId, mode);
+      }
       if (languageOverride != null) {
         await _database.saveSummaryPartials(
           jobId,
@@ -415,6 +522,10 @@ class SyncCoordinator {
     }
     await _claimAndProcess(jobId, forcePublish: mode != 'reclassify');
   }
+
+  String? _reprocessClaimPage(SyncJob job) =>
+      job.summaryReplacement?.oldPageId ??
+      (job.reprocessMode == 'replace' ? job.notionPageId : null);
 
   Future<bool> _prepareIfIdle(String jobId, Future<void> Function() prepare) =>
       _database.transaction(() async {
@@ -451,9 +562,26 @@ class SyncCoordinator {
       if (job.leaseOwner != _owner) return false;
       final geminiKey = await _requiredCredential(CredentialKey.geminiApiKey);
       final notionToken = await _requiredCredential(CredentialKey.notionToken);
+      final replacement = job.summaryReplacement;
+      if (replacement != null && replacement.published) {
+        throw _replacementInProgress;
+      }
       final relaySession = job.sourceType == 'manual'
           ? null
           : await _relaySession(settings);
+
+      if (replacement != null &&
+          job.sourceType != 'manual' &&
+          settings.relayBaseUrl?.isNotEmpty == true &&
+          relaySession == null) {
+        throw const IntegrationException(
+          integration: 'ClassSync Relay',
+          code: 'replacement_waiting_for_relay',
+          userMessage:
+              'Waiting for the configured relay before replacing the Notion page, to avoid a second device publishing it.',
+          retryable: true,
+        );
+      }
 
       LectureTranscript transcript;
       if (job.transcriptJson case final stored?) {
@@ -477,11 +605,11 @@ class SyncCoordinator {
           baseUrl: settings.relayBaseUrl!,
           token: relaySession,
           firefliesId: job.firefliesId,
-          reprocessPageId: job.reprocessMode == 'replace'
-              ? job.notionPageId
-              : null,
+          reprocessPageId: _reprocessClaimPage(job),
         );
-        if (claim.completed && claim.notionPageId != null) {
+        if (claim.completed &&
+            claim.notionPageId != null &&
+            replacement == null) {
           await _database.saveNotionPage(jobId, claim.notionPageId!, null);
           await _database.setJobStatus(
             jobId,
@@ -491,7 +619,11 @@ class SyncCoordinator {
           );
           return true;
         }
-        if (!claim.acquired) {
+        if (!claim.acquired &&
+            !(claim.completed &&
+                replacement?.newPageId != null &&
+                notionPageIdentity(claim.notionPageId ?? '') ==
+                    notionPageIdentity(replacement!.newPageId!))) {
           throw const IntegrationException(
             integration: 'ClassSync Relay',
             code: 'claim_busy',
@@ -647,7 +779,7 @@ class SyncCoordinator {
           );
         }
       }
-      await _saveLectureTasks(job, subject, summary);
+      if (replacement == null) await _saveLectureTasks(job, subject, summary);
 
       final confidence =
           classification?.confidence ?? job.classificationConfidence ?? 1.0;
@@ -658,7 +790,11 @@ class SyncCoordinator {
               reviewThreshold: settings.reviewThreshold,
             ).evaluate(classification);
       final autoPublish =
-          forcePublish || policyAction == ClassificationAction.autoPublish;
+          forcePublish ||
+          (replacement != null &&
+              job.subjectId != null &&
+              classification == null) ||
+          policyAction == ClassificationAction.autoPublish;
       if (!autoPublish) {
         await _database.setJobStatus(
           jobId,
@@ -689,6 +825,19 @@ class SyncCoordinator {
       job = await _database.readJob(jobId);
       if (job == null) return false;
       await _renewLease(jobId);
+      if (replacement != null) {
+        await _publishReplacement(
+          job,
+          replacement,
+          settings,
+          relaySession,
+          notionToken,
+          transcript,
+          subject,
+          summary,
+        );
+        return true;
+      }
       await _renewRemoteClaim(job, settings, relaySession);
       if (job.notionPageId == null && settings.notionMetadataEnabled) {
         final existing = await _notion.findSummaryByFirefliesId(
@@ -789,6 +938,210 @@ class SyncCoordinator {
     }
   }
 
+  Future<void> _assertReplacementScope(
+    SummaryReplacement replacement,
+    String token,
+  ) async {
+    final current = await _database.readSettings();
+    final liveToken = await _credentials.read(CredentialKey.notionToken);
+    if (!current.notionMetadataEnabled ||
+        current.notionSummariesDataSourceId == null ||
+        notionPageIdentity(current.notionSummariesDataSourceId!) !=
+            notionPageIdentity(replacement.dataSourceId) ||
+        liveToken != token) {
+      throw const IntegrationException(
+        integration: 'Notion',
+        code: 'replacement_scope_changed',
+        userMessage:
+            'The Notion connection or summaries database changed. Reconnect the original database before retrying.',
+        retryable: false,
+      );
+    }
+  }
+
+  Future<void> _publishReplacement(
+    SyncJob job,
+    SummaryReplacement replacement,
+    AppSettings settings,
+    String? relaySession,
+    String token,
+    LectureTranscript transcript,
+    AcademicSubject subject,
+    LectureSummary summary,
+  ) async {
+    await _assertReplacementScope(replacement, token);
+    await _renewLease(job.id);
+    await _renewRemoteClaim(job, settings, relaySession);
+    await _notion.validateReplacementSource(
+      token: token,
+      pageId: replacement.oldPageId,
+      dataSourceId: replacement.dataSourceId,
+      firefliesId: job.firefliesId,
+    );
+
+    var newId = replacement.newPageId;
+    var newUrl = replacement.newPageUrl;
+    if (newId == null) {
+      var candidate = await _notion.findSummaryByFirefliesId(
+        token: token,
+        dataSourceId: replacement.dataSourceId,
+        firefliesId: replacement.marker,
+      );
+      if (candidate == null) {
+        if (replacement.createAttempted) {
+          // A timed-out POST can have created a page. Retry lookup only; a
+          // second POST is not safe even if Notion's index is briefly behind.
+          throw const IntegrationException(
+            integration: 'Notion',
+            code: 'replacement_create_unconfirmed',
+            userMessage:
+                'Notion has not confirmed the replacement page. ClassSync will check again without creating another page. The old page was not archived.',
+            retryable: true,
+          );
+        }
+        await _database.checkpointSummaryReplacement(job.id, replacement);
+        await _assertReplacementScope(replacement, token);
+        candidate = await _notion.createSummaryPage(
+          token: token,
+          dataSourceId: replacement.dataSourceId,
+          firefliesId: replacement.marker,
+          lectureDate: transcript.date,
+          subjectId: subject.notionId,
+          summary: summary,
+          includeMetadata: true,
+        );
+      }
+      newId = candidate.id;
+      newUrl = candidate.url;
+      if (notionPageIdentity(newId) ==
+          notionPageIdentity(replacement.oldPageId)) {
+        throw _replacementInProgress;
+      }
+      await _database.checkpointSummaryReplacement(
+        job.id,
+        replacement,
+        newPageId: newId,
+        newPageUrl: newUrl,
+      );
+    }
+    if (notionPageIdentity(newId) ==
+        notionPageIdentity(replacement.oldPageId)) {
+      throw _replacementInProgress;
+    }
+    await _assertReplacementScope(replacement, token);
+    await _notion.validateReplacementCandidate(
+      token: token,
+      pageId: newId,
+      dataSourceId: replacement.dataSourceId,
+      marker: replacement.marker,
+      firefliesId: job.firefliesId,
+      subjectId: subject.notionId,
+    );
+    await _notion.ensureSummaryContent(
+      token: token,
+      pageId: newId,
+      summary: summary,
+      lectureDate: transcript.date,
+      firefliesUrl: transcript.firefliesUrl,
+    );
+    await _assertReplacementScope(replacement, token);
+    await _notion.promoteReplacementPage(
+      token: token,
+      pageId: newId,
+      dataSourceId: replacement.dataSourceId,
+      marker: replacement.marker,
+      firefliesId: job.firefliesId,
+    );
+    await _completeRemoteClaim(job, settings, relaySession, newId);
+    final publishedId = newId;
+    await _database.transaction(() async {
+      final current = await _database.readJob(job.id);
+      if (current?.leaseOwner != _owner ||
+          current?.summaryReplacement?.oldPageId != replacement.oldPageId) {
+        throw _replacementInProgress;
+      }
+      await _database.checkpointSummaryReplacement(
+        job.id,
+        replacement,
+        newPageId: publishedId,
+        newPageUrl: newUrl,
+        published: true,
+      );
+      await _database.saveNotionPage(job.id, publishedId, newUrl);
+      await _database.finishReprocess(job.id);
+      await _saveLectureTasks(job, subject, summary);
+      await _database.setJobStatus(
+        job.id,
+        SyncJobStatus.success,
+        'Replacement published to Notion',
+        terminal: true,
+      );
+      if (settings.cleanCompletedPayloads && !settings.keepTranscripts) {
+        await _database.clearTranscriptPayload(job.id);
+      }
+    });
+    final publishedJob = await _database.readJob(job.id);
+    final journal = publishedJob?.summaryReplacement;
+    if (publishedJob != null && journal != null) {
+      try {
+        await _archivePreviousSummary(publishedJob, journal, token);
+      } on IntegrationException {
+        // This is a separate, explicit recovery action. The newly verified
+        // summary stays active and no further page is created.
+        await _database.addJobEvent(
+          job.id,
+          SyncJobStatus.success,
+          'New summary published. Previous Notion page still needs archiving.',
+        );
+      }
+    }
+    if (settings.notificationsEnabled) {
+      await _notifier.success(job.id, subject.name);
+    }
+  }
+
+  Future<void> _archivePreviousSummary(
+    SyncJob job,
+    SummaryReplacement replacement,
+    String token,
+  ) async {
+    final current = await _database.readJob(job.id);
+    final target = replacement.newPageId;
+    if (current == null ||
+        target == null ||
+        !replacement.published ||
+        current.summaryReplacement?.oldPageId != replacement.oldPageId ||
+        current.notionPageId == null ||
+        notionPageIdentity(current.notionPageId!) !=
+            notionPageIdentity(target)) {
+      throw _replacementInProgress;
+    }
+    await _assertReplacementScope(replacement, token);
+    await _notion.archiveSupersededSummary(
+      token: token,
+      oldPageId: replacement.oldPageId,
+      publishedPageId: target,
+      dataSourceId: replacement.dataSourceId,
+      firefliesId: job.firefliesId,
+    );
+    await _database.transaction(() async {
+      final latest = await _database.readJob(job.id);
+      if (latest?.summaryReplacement?.oldPageId != replacement.oldPageId ||
+          latest?.summaryReplacement?.newPageId != target) {
+        return;
+      }
+      await _database.clearSummaryReplacement(
+        job.id,
+        archivedPageId: replacement.oldPageId,
+      );
+      await _database.addJobEvent(
+        job.id,
+        SyncJobStatus.success,
+        'Previous Notion page archived (not moved to Trash)',
+      );
+    });
+  }
+
   Future<void> _saveLectureTasks(
     SyncJob job,
     AcademicSubject subject,
@@ -801,6 +1154,21 @@ class SyncCoordinator {
     final retained = current
         .where((record) => record.payload['sourceLectureId'] != job.id)
         .toList();
+    final protected = <String, AcademicRecord>{
+      for (final record in current)
+        if (record.payload['sourceLectureId'] == job.id &&
+            (record.payload['userEdited'] == true ||
+                record.payload['status'] == LectureTaskStatus.completed.name ||
+                record.payload['status'] == LectureTaskStatus.dismissed.name))
+          record.key: record.copyWith(
+            subjectId: subject.notionId,
+            payload: {
+              ...record.payload,
+              'subjectId': subject.notionId,
+              'subjectName': subject.name,
+            },
+          ),
+    };
     final generated = <AcademicRecord>[];
     final seen = <String>{};
     for (final candidate in summary.actionItems) {
@@ -846,7 +1214,13 @@ class SyncCoordinator {
     await _database.replaceAcademicRecords(
       source: AcademicSource.manual,
       kind: AcademicRecordKind.lectureTask,
-      records: [...retained, ...generated],
+      records: [
+        ...retained,
+        ...{
+          for (final record in generated) record.key: record,
+          ...protected,
+        }.values,
+      ],
     );
   });
 
@@ -925,6 +1299,62 @@ class SyncCoordinator {
     }
   }
 
+  /// Foreground playback only. Never writes a transcript back to storage or
+  /// sends its contents to Gemini, Notion or the relay.
+  Future<LectureTranscript> readTranscriptForDisplay(String jobId) async {
+    final job = await _database.readJob(jobId);
+    if (job?.transcriptJson case final cached?) {
+      return LectureTranscript.fromStoredJson(cached);
+    }
+    if (job == null || job.sourceType == 'manual') {
+      throw const IntegrationException(
+        integration: 'ClassSync',
+        code: 'transcript_unavailable',
+        userMessage: 'No transcript is stored for this recording.',
+        retryable: false,
+      );
+    }
+    final connections = await _credentials.readFirefliesConnections();
+    final source = job.sourceType;
+    final account = source.startsWith('fireflies:')
+        ? connections
+              .where((item) => 'fireflies:${item.id}' == source)
+              .firstOrNull
+        : source == 'fireflies' && connections.length == 1
+        ? connections.single
+        : null;
+    if (account == null) {
+      throw const IntegrationException(
+        integration: 'Fireflies',
+        code: 'transcript_reconnect_source',
+        userMessage:
+            'Reconnect the Fireflies account that owns this recording to read its transcript.',
+        retryable: false,
+      );
+    }
+    final transcript = await _fireflies.fetchTranscript(
+      apiKey: account.apiKey,
+      transcriptId: job.firefliesId,
+    );
+    final latest = await _database.readJob(jobId);
+    final stillConnected = (await _credentials.readFirefliesConnections()).any(
+      (item) => item.id == account.id && item.apiKey == account.apiKey,
+    );
+    if (!stillConnected ||
+        latest == null ||
+        latest.firefliesId != job.firefliesId ||
+        latest.sourceType != source) {
+      throw const IntegrationException(
+        integration: 'Fireflies',
+        code: 'transcript_source_changed',
+        userMessage:
+            'The recording connection changed. Open the transcript again.',
+        retryable: false,
+      );
+    }
+    return transcript;
+  }
+
   Future<LectureTranscript> _fetchFirefliesTranscript(SyncJob job) async {
     final connections = await _credentials.readFirefliesConnections();
     if (connections.isEmpty) {
@@ -1000,9 +1430,15 @@ class SyncCoordinator {
       baseUrl: settings.relayBaseUrl!,
       token: session,
       firefliesId: job.firefliesId,
-      reprocessPageId: job.reprocessMode == 'replace' ? job.notionPageId : null,
+      reprocessPageId: _reprocessClaimPage(job),
     );
-    if (!claim.acquired) {
+    final candidate = job.summaryReplacement?.newPageId;
+    final alreadyPublishedByThisOperation =
+        claim.completed &&
+        candidate != null &&
+        notionPageIdentity(claim.notionPageId ?? '') ==
+            notionPageIdentity(candidate);
+    if (!claim.acquired && !alreadyPublishedByThisOperation) {
       throw const IntegrationException(
         integration: 'ClassSync Relay',
         code: 'claim_lost',

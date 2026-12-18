@@ -203,6 +203,75 @@ class ClassificationResult {
   }
 }
 
+/// Durable checkpoints of a deliberate Notion replacement. The previous
+/// page and local summary are kept out of the active view and never uploaded
+/// to the relay. The original transcript remains governed by retention.
+class SummaryReplacement {
+  const SummaryReplacement({
+    required this.oldPageId,
+    required this.dataSourceId,
+    this.oldPageUrl,
+    this.oldSubjectId,
+    this.oldSubjectName,
+    this.oldSummaryTitle,
+    this.oldSummaryJson,
+    this.createAttempted = false,
+    this.newPageId,
+    this.newPageUrl,
+    this.published = false,
+  });
+
+  final String oldPageId;
+  final String dataSourceId;
+  final String? oldPageUrl;
+  final String? oldSubjectId;
+  final String? oldSubjectName;
+  final String? oldSummaryTitle;
+  final String? oldSummaryJson;
+  final bool createAttempted;
+  final String? newPageId;
+  final String? newPageUrl;
+  final bool published;
+
+  // Scoped by data source query, deterministic across devices for this
+  // generation. A different old page starts a different operation.
+  String get marker => 'classsync-replacement:${notionPageIdentity(oldPageId)}';
+
+  Map<String, dynamic> toJson() => {
+    'oldPageId': oldPageId,
+    'dataSourceId': dataSourceId,
+    'oldPageUrl': oldPageUrl,
+    'oldSubjectId': oldSubjectId,
+    'oldSubjectName': oldSubjectName,
+    'oldSummaryTitle': oldSummaryTitle,
+    'oldSummaryJson': oldSummaryJson,
+    'createAttempted': createAttempted,
+    'newPageId': newPageId,
+    'newPageUrl': newPageUrl,
+    'published': published,
+  };
+
+  static SummaryReplacement? decode(String? encoded) {
+    if (encoded == null) return null;
+    final value = jsonDecode(encoded) as Map<String, dynamic>;
+    return SummaryReplacement(
+      oldPageId: value['oldPageId'] as String,
+      dataSourceId: value['dataSourceId'] as String,
+      oldPageUrl: value['oldPageUrl'] as String?,
+      oldSubjectId: value['oldSubjectId'] as String?,
+      oldSubjectName: value['oldSubjectName'] as String?,
+      oldSummaryTitle: value['oldSummaryTitle'] as String?,
+      oldSummaryJson: value['oldSummaryJson'] as String?,
+      createAttempted: value['createAttempted'] == true,
+      newPageId: value['newPageId'] as String?,
+      newPageUrl: value['newPageUrl'] as String?,
+      published: value['published'] == true,
+    );
+  }
+}
+
+String notionPageIdentity(String id) => id.replaceAll('-', '').toLowerCase();
+
 class SyncJob {
   const SyncJob({
     required this.id,
@@ -233,6 +302,7 @@ class SyncJob {
     this.leaseOwner,
     this.leaseExpiresAt,
     this.summaryPartialsJson,
+    this.summaryReplacementJson,
   });
 
   final String id;
@@ -263,8 +333,14 @@ class SyncJob {
   final String? leaseOwner;
   final DateTime? leaseExpiresAt;
   final String? summaryPartialsJson;
+  final String? summaryReplacementJson;
+
+  SummaryReplacement? get summaryReplacement =>
+      SummaryReplacement.decode(summaryReplacementJson);
+  bool get replacementPending => summaryReplacement?.published == false;
 
   bool get hasPublishedSummary =>
+      summaryReplacementJson != null ||
       notionPageId != null ||
       notionUrl != null ||
       status == SyncJobStatus.success ||

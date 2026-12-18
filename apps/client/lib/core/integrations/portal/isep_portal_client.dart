@@ -245,9 +245,21 @@ class IsepPortalClient implements PortalAdapter {
 
   @override
   Future<List<EvaluationEvent>> getExams() async {
-    if (_hasStudentPage) {
+    try {
+      final page = await _featurePage(const [
+        'calendário de exames',
+        'horário de exames',
+        'exames',
+      ], exactOnly: true);
+      return _parser.parseExams(page.html, sourceUrl: page.url);
+    } on IntegrationException catch (error) {
+      // A broken real calendar is not an empty calendar and must keep the
+      // previous copy. Fallback only for accounts with no discoverable route.
+      if (error.code != 'portal_route_missing' || !_hasStudentPage) rethrow;
+    }
+    {
       final slots = await getTimetable();
-      return slots
+      final exams = slots
           .where((slot) => slot.exceptional)
           .map(
             (slot) => EvaluationEvent(
@@ -270,16 +282,28 @@ class IsepPortalClient implements PortalAdapter {
             ),
           )
           .toList();
+      if (exams.isEmpty) {
+        throw const IntegrationException(
+          integration: 'ISEP Portal',
+          code: 'exam_calendar_not_exposed',
+          userMessage:
+              'Portal did not expose a full exam calendar. No exam was found in the fallback timetable; the saved schedule was kept.',
+          retryable: false,
+        );
+      }
+      return exams;
     }
-    final page = await _featurePage(const ['calendário de exames', 'exames']);
-    return _parser.parseExams(page.html, sourceUrl: page.url);
   }
 
   @override
   Future<List<ExamRegistration>> getExamRegistrations() async {
     final page = await _featurePage(const [
+      'minhas inscrições em exames',
+      'consulta de inscrições em exames',
       'inscrição em exames',
       'inscrições em exames',
+      'inscrição para exames',
+      'inscrições para exames',
     ]);
     return _parser.parseExamRegistrations(page.html, sourceUrl: page.url);
   }
@@ -462,7 +486,18 @@ class IsepPortalClient implements PortalAdapter {
     final activePeriods =
         calendar.where((item) {
           final days = item.end.difference(item.start).inDays;
-          return days >= 14 &&
+          final label = SubjectMapper.normalize(
+            '${item.title} ${item.category ?? ""}',
+          );
+          final teaching = RegExp(
+            r'(aulas|letivo|letivas|lectivo|lectivas|teaching|classes)',
+          ).hasMatch(label);
+          final excluded = RegExp(
+            r'(exames|exam|exams|ferias|holiday|festivo|interrupcao)',
+          ).hasMatch(label);
+          return teaching &&
+              !excluded &&
+              days >= 14 &&
               days <= 180 &&
               !now.isBefore(item.start) &&
               !now.isAfter(item.end.add(const Duration(days: 1)));
@@ -507,13 +542,26 @@ class IsepPortalClient implements PortalAdapter {
                 .map(SubjectMapper.normalize)
                 .where((value) => value.isNotEmpty);
         // Never join different UCs merely because their names partly overlap.
-        final code = item.subjectCode?.trim();
-        if (code != null &&
-            code.isNotEmpty &&
-            slot.portalSubjectId?.isNotEmpty == true) {
-          return code == slot.portalSubjectId;
+        if (slot.exceptional) return false;
+        final code = SubjectMapper.normalize(item.subjectCode ?? '');
+        final displayCode = SubjectMapper.normalize(slot.subjectCode);
+        final portalId = SubjectMapper.normalize(slot.portalSubjectId ?? '');
+        if (code.isNotEmpty && (code == displayCode || code == portalId)) {
+          return true;
         }
-        return slotNames.any(names.contains);
+        // ISEP may use a numeric internal course ID in one source and an
+        // abbreviation in the other. Only an exact full title may bridge
+        // these formats, never a partial name or a conflicting comparable code.
+        if (code.isNotEmpty &&
+            displayCode.isNotEmpty &&
+            RegExp(r'^\d+$').hasMatch(code) ==
+                RegExp(r'^\d+$').hasMatch(displayCode)) {
+          return false;
+        }
+        final title = SubjectMapper.normalize(item.subjectName);
+        return title.isNotEmpty &&
+            title == SubjectMapper.normalize(slot.subjectName) &&
+            slotNames.any(names.contains);
       }).toList();
       final total = item.measuredInHours
           ? matching.fold<double>(
@@ -789,6 +837,7 @@ class IsepPortalClient implements PortalAdapter {
     List<String> labels, {
     String? preferredPath,
     String? preferredHrefContains,
+    bool exactOnly = false,
   }) async {
     final dashboard = _dashboard;
     if (dashboard == null) {
@@ -817,6 +866,7 @@ class IsepPortalClient implements PortalAdapter {
         final names = [
           element.text,
           element.attributes['title'] ?? '',
+          element.attributes['aria-label'] ?? '',
           element.querySelector('img')?.attributes['alt'] ?? '',
         ].map(_normalize);
         if (names.contains(label)) {
@@ -830,14 +880,17 @@ class IsepPortalClient implements PortalAdapter {
     // selected declarations and unrelated payment menus before the real page.
     final link =
         chosen ??
-        links.firstWhere(
-          (element) => normalizedLabels.any(
-            (label) =>
-                label.length > 5 && _normalize(element.text).contains(label),
-          ),
-          orElse: () => Element.tag('a'),
-        );
-    final href = preferredPath ?? link.attributes['href'];
+        (exactOnly
+            ? null
+            : links.firstWhere(
+                (element) => normalizedLabels.any(
+                  (label) =>
+                      label.length > 5 &&
+                      _normalize(element.text).contains(label),
+                ),
+                orElse: () => Element.tag('a'),
+              ));
+    final href = preferredPath ?? link?.attributes['href'];
     if (href == null || href.isEmpty) {
       throw IntegrationException(
         integration: 'ISEP Portal',

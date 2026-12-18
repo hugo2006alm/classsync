@@ -203,6 +203,63 @@ void main() {
     },
   );
 
+  test('restricted forum listing never blocks valid assignments', () async {
+    final calls = <String>[];
+    final near =
+        DateTime.now().add(const Duration(days: 3)).millisecondsSinceEpoch ~/
+        1000;
+    final dio = Dio(BaseOptions(baseUrl: 'https://moodle.isep.ipp.pt'));
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (request, handler) {
+          final function = request.queryParameters['wsfunction'] as String;
+          calls.add(function);
+          final data = switch (function) {
+            'core_webservice_get_site_info' => {'userid': 1},
+            'core_enrol_get_users_courses' => [
+              {'id': 42, 'fullname': 'Structures', 'shortname': 'EDAD'},
+            ],
+            'mod_assign_get_assignments' => {
+              'courses': [
+                {
+                  'id': 42,
+                  'assignments': [
+                    for (var i = 0; i < 16; i++)
+                      {'id': i + 1, 'name': 'Exercise $i', 'duedate': near + i},
+                  ],
+                },
+              ],
+            },
+            'mod_assign_get_submission_status' => {
+              'lastattempt': {
+                'submission': {'status': 'submitted'},
+              },
+            },
+            'mod_forum_get_forums_by_courses' => {
+              'exception': 'required_capability_exception',
+              'errorcode': 'nopermissions',
+            },
+            _ => throw StateError('Unexpected Moodle call: $function'),
+          };
+          handler.resolve(
+            Response<dynamic>(
+              requestOptions: request,
+              statusCode: 200,
+              data: data,
+            ),
+          );
+        },
+      ),
+    );
+    final bundle = await MoodleClient(dio: dio).synchronize('fixture');
+    expect(bundle.assignments, hasLength(16));
+    expect(bundle.announcementsVerified, isFalse);
+    expect(
+      calls.where((call) => call == 'mod_assign_get_submission_status'),
+      hasLength(12),
+    );
+  });
+
   test('bounds Moodle response bodies', () async {
     final dio = Dio(BaseOptions(baseUrl: 'https://moodle.isep.ipp.pt'));
     dio.interceptors.add(
