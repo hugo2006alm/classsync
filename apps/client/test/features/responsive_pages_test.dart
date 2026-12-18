@@ -7,6 +7,7 @@ import 'package:classsync/core/integrations/notion/notion_client.dart';
 import 'package:classsync/core/security/secure_credential_store.dart';
 import 'package:classsync/domain/academic/academic_hub_models.dart';
 import 'package:classsync/domain/academic/academic_models.dart';
+import 'package:classsync/domain/academic/academic_hub_actions.dart';
 import 'package:classsync/domain/settings/app_settings.dart';
 import 'package:classsync/domain/settings/fireflies_connection.dart';
 import 'package:classsync/domain/sync/sync_models.dart';
@@ -265,6 +266,40 @@ void main() {
     expect(find.text('Different Moodle account'), findsOneWidget);
     await _disposeApp(tester);
   });
+
+  testWidgets(
+    'pending ISEP sign-in cannot pop normally and forced disposal is safe',
+    (tester) async {
+      _usePhoneViewport(tester);
+      final actions = _PendingAcademicActions();
+      await tester.pumpWidget(
+        _app(
+          database,
+          const AcademicScreen(),
+          academicActions: actions,
+          credentialStore: _PortalCredentialStore(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Connections'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Manage sources'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Connect Portal'));
+      await tester.pump();
+      expect(actions.portalCalls, 1);
+      expect(find.text('Connecting…'), findsOneWidget);
+      await tester.tapAt(const Offset(2, 2));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('ISEP connection'), findsOneWidget);
+      // App teardown/navigation can remove the overlay irrespective of PopScope.
+      await _disposeApp(tester);
+      actions.portal.complete();
+      await tester.pump();
+      expect(actions.moodleCalls, 0);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('phone timetable defaults to table and can switch to agenda', (
     tester,
@@ -1029,6 +1064,7 @@ Widget _app(
   Widget screen, {
   List<AcademicSubject> subjects = const [],
   SecureCredentialStore? credentialStore,
+  AcademicHubActions? academicActions,
   TargetPlatform? platform,
   NotionLibraryData? library,
   List<NotionContentBlock>? notionBlocks,
@@ -1036,6 +1072,8 @@ Widget _app(
   AppSettings settings = AppSettings.defaults,
 }) => ProviderScope(
   overrides: [
+    if (academicActions != null)
+      academicHubActionsProvider.overrideWithValue(academicActions),
     databaseProvider.overrideWithValue(database),
     credentialStoreProvider.overrideWithValue(
       credentialStore ?? _ImmediateCredentialStore(),
@@ -1108,6 +1146,26 @@ class _ImmediateCredentialStore extends SecureCredentialStore {
 
   @override
   Future<bool> isConfigured(CredentialKey key) async => false;
+}
+
+class _PendingAcademicActions extends Fake implements AcademicHubActions {
+  final portal = Completer<void>();
+  int portalCalls = 0, moodleCalls = 0;
+  @override
+  Future<String> readPortalUsername() async => 'fixture';
+  @override
+  Future<void> connectPortal({required String username, String? password}) {
+    portalCalls++;
+    return portal.future;
+  }
+
+  @override
+  Future<void> connectMoodle({
+    required String username,
+    required String password,
+  }) async {
+    moodleCalls++;
+  }
 }
 
 class _PortalCredentialStore extends _ImmediateCredentialStore {

@@ -36,6 +36,7 @@ class AcademicSyncService implements AcademicHubActions {
     required MoodleClient moodle,
     required ClassSyncNotificationService notifications,
     Future<void> Function()? synchronizeTasks,
+    this.onConnectionChanged,
     bool Function()? networkAvailable,
     Future<void> Function(Duration)? delay,
   }) : _database = database,
@@ -53,6 +54,7 @@ class AcademicSyncService implements AcademicHubActions {
   final MoodleClient _moodle;
   final ClassSyncNotificationService _notifications;
   final Future<void> Function()? _synchronizeTasks;
+  final void Function()? onConnectionChanged;
   final bool Function() _online;
   final Future<void> Function(Duration) _delay;
   String? _sessionOwner;
@@ -169,6 +171,7 @@ class AcademicSyncService implements AcademicHubActions {
         _sessionOwner = cleanUsername;
         _sessionEpoch = await _database.readCursor('account_epoch_academic');
         await _database.clearCursor('academic_authrefused_portal');
+        onConnectionChanged?.call();
       });
 
   @override
@@ -197,6 +200,7 @@ class AcademicSyncService implements AcademicHubActions {
     }
     await _credentials.write(CredentialKey.moodleToken, token);
     await _database.clearCursor('academic_authrefused_moodle');
+    onConnectionChanged?.call();
   });
 
   @override

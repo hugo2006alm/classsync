@@ -120,6 +120,9 @@ final Provider<AcademicSyncService> academicSyncServiceProvider =
         credentials: ref.watch(credentialStoreProvider),
         portal: ref.watch(portalClientProvider),
         moodle: ref.watch(moodleClientProvider),
+        onConnectionChanged: () {
+          if (ref.mounted) ref.invalidate(academicConnectionStateProvider);
+        },
         networkAvailable: () =>
             ref.read(lectureOfflineProvider).valueOrNull != true,
         notifications: ref.watch(notificationServiceProvider),

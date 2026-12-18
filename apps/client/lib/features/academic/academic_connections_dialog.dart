@@ -65,7 +65,10 @@ class _AcademicConnectionsDialogState
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) =>
+      PopScope(canPop: !_busy, child: _dialog());
+
+  Widget _dialog() => AlertDialog(
     title: const Text('ISEP connection'),
     content: SizedBox(
       width: 520,
@@ -200,13 +203,18 @@ class _AcademicConnectionsDialogState
       _moodleError = null;
     });
     final actions = ref.read(academicHubActionsProvider);
+    final login = _username.text;
+    final password = _password.text;
+    final otherLogin = _otherUsername.text;
+    final otherPassword = _otherPassword.text;
+    final withMoodle = separate || _includeMoodle;
     var connected = false;
     try {
       if (!separate) {
         try {
           await actions.connectPortal(
-            username: _username.text,
-            password: _password.text.isEmpty ? null : _password.text,
+            username: login,
+            password: password.isEmpty ? null : password,
           );
           connected = true;
           if (mounted) setState(() => _portalConfigured = true);
@@ -214,16 +222,17 @@ class _AcademicConnectionsDialogState
           if (mounted) setState(() => _portalError = error.message);
         }
       }
-      if (separate || _includeMoodle) {
+      if (!mounted) return;
+      if (withMoodle) {
         try {
-          if (separate && _otherPassword.text.isEmpty) {
+          if (separate && otherPassword.isEmpty) {
             throw const AcademicActionFailure(
               'Enter the separate Moodle password.',
             );
           }
           await actions.connectMoodle(
-            username: separate ? _otherUsername.text : _username.text,
-            password: separate ? _otherPassword.text : _password.text,
+            username: separate ? otherLogin : login,
+            password: separate ? otherPassword : password,
           );
           connected = true;
           if (mounted) setState(() => _moodleConfigured = true);
@@ -231,17 +240,18 @@ class _AcademicConnectionsDialogState
           if (mounted) setState(() => _moodleError = error.message);
         }
       }
-      ref.invalidate(academicConnectionStateProvider);
-      // Newly connected sources load through the shared academic service.
+      if (!mounted) return;
+      // Successful source changes invalidate status in the service, even when
+      // this presentation has been removed during the connection attempt.
       if (connected) {
         // Do not block or refetch the whole Portal after checking credentials.
         final service = ref.read(academicSyncServiceProvider);
         unawaited(service.recoverVisible().catchError((Object _) {}));
       }
     } finally {
-      _password.clear();
-      _otherPassword.clear();
       if (mounted) {
+        _password.clear();
+        _otherPassword.clear();
         setState(() {
           _busy = false;
           if ((_portalConfigured || _moodleConfigured) &&
