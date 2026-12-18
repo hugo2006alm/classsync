@@ -999,17 +999,36 @@ class SyncCoordinator {
             retryable: true,
           );
         }
-        await _database.checkpointSummaryReplacement(job.id, replacement);
         await _assertReplacementScope(replacement, token);
-        candidate = await _notion.createSummaryPage(
-          token: token,
-          dataSourceId: replacement.dataSourceId,
-          firefliesId: replacement.marker,
-          lectureDate: transcript.date,
-          subjectId: subject.notionId,
-          summary: summary,
-          includeMetadata: true,
+        await _renewLease(job.id);
+        await _database.checkpointSummaryReplacement(
+          job.id,
+          replacement,
+          expectedLeaseOwner: _owner,
         );
+        try {
+          candidate = await _notion.createSummaryPage(
+            token: token,
+            dataSourceId: replacement.dataSourceId,
+            firefliesId: replacement.marker,
+            lectureDate: transcript.date,
+            subjectId: subject.notionId,
+            summary: summary,
+            includeMetadata: true,
+          );
+        } on IntegrationException catch (error) {
+          // Explicit rejection proves the server did not create the page.
+          // Transport timeouts/5xx/409 stay lookup-only.
+          if (const {400, 401, 403, 404, 429}.contains(error.statusCode)) {
+            await _database.checkpointSummaryReplacement(
+              job.id,
+              replacement,
+              createAttempted: false,
+              expectedLeaseOwner: _owner,
+            );
+          }
+          rethrow;
+        }
       }
       newId = candidate.id;
       newUrl = candidate.url;
@@ -1022,6 +1041,7 @@ class SyncCoordinator {
         replacement,
         newPageId: newId,
         newPageUrl: newUrl,
+        expectedLeaseOwner: _owner,
       );
     }
     if (notionPageIdentity(newId) ==
@@ -1045,11 +1065,19 @@ class SyncCoordinator {
       firefliesUrl: transcript.firefliesUrl,
     );
     await _assertReplacementScope(replacement, token);
+    await _renewLease(job.id);
+    await _renewRemoteClaim(job, settings, relaySession);
     await _notion.promoteReplacementPage(
       token: token,
       pageId: newId,
       dataSourceId: replacement.dataSourceId,
       marker: replacement.marker,
+      firefliesId: job.firefliesId,
+    );
+    await _notion.validateReplacementSource(
+      token: token,
+      pageId: newId,
+      dataSourceId: replacement.dataSourceId,
       firefliesId: job.firefliesId,
     );
     await _completeRemoteClaim(job, settings, relaySession, newId);
@@ -1066,6 +1094,7 @@ class SyncCoordinator {
         newPageId: publishedId,
         newPageUrl: newUrl,
         published: true,
+        expectedLeaseOwner: _owner,
       );
       await _database.saveNotionPage(job.id, publishedId, newUrl);
       await _database.finishReprocess(job.id);

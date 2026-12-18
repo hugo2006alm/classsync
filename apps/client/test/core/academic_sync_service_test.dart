@@ -460,7 +460,10 @@ void main() {
     expect(portal.timetableFrom, DateTime(2026, 10, 5));
     expect(portal.timetableWeeks, 1);
     expect(moodle.synchronizationCount, 0);
-    expect(academicStagesForSection(1), isEmpty);
+    expect(academicStagesForSection(1), {'moodle'});
+    await service.synchronize(onlyStages: academicStagesForSection(1));
+    expect(moodle.synchronizationCount, 1);
+    expect(portal.requests, ['timetable']);
     expect(academicStagesForSection(4), {
       'grades',
       'history',

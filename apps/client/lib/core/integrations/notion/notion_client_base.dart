@@ -370,6 +370,9 @@ class NotionClient {
         '/data_sources/${Uri.encodeComponent(dataSourceId)}/query',
         data: {
           'page_size': 1,
+          'sorts': [
+            {'timestamp': 'created_time', 'direction': 'descending'},
+          ],
           'filter': {
             'property': 'Fireflies ID',
             'rich_text': {'equals': firefliesId},
@@ -583,6 +586,13 @@ class NotionClient {
     );
     if (old['is_archived'] == true) return;
     if (old['is_archived'] != false) throw _summaryOwnershipUnknown;
+    if (!await hasManagedSummaryContent(token: token, pageId: oldPageId) ||
+        !await hasManagedSummaryContent(
+          token: token,
+          pageId: publishedPageId,
+        )) {
+      throw _summaryOwnershipUnknown;
+    }
     try {
       final response = await _dio.patch<Map<String, dynamic>>(
         '/pages/${Uri.encodeComponent(oldPageId)}',
@@ -596,6 +606,22 @@ class NotionClient {
           response.data?['in_trash'] != false) {
         throw _summaryOwnershipUnknown;
       }
+    } on DioException catch (error) {
+      throw IntegrationException.fromDio('Notion', error);
+    }
+  }
+
+  /// Require a ClassSync-owned content checkpoint before archiving even if the
+  /// page has matching metadata. Never archive a manually prepared page.
+  Future<bool> hasManagedSummaryContent({
+    required String token,
+    required String pageId,
+  }) async {
+    try {
+      return (await _children(
+        token: token,
+        pageId: pageId,
+      )).any((block) => _ownedMarker(block) != null);
     } on DioException catch (error) {
       throw IntegrationException.fromDio('Notion', error);
     }

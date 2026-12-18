@@ -552,6 +552,14 @@ class _TasksSection extends ConsumerWidget {
         (a.startsAt ?? DateTime(9999)).compareTo(b.startsAt ?? DateTime(9999));
     kept.sort(byDate);
     suggestions.sort(byDate);
+    archived.sort((a, b) {
+      final statusOrder =
+          (a.payload['status'] == LectureTaskStatus.completed.name ? 0 : 1)
+              .compareTo(
+                b.payload['status'] == LectureTaskStatus.completed.name ? 0 : 1,
+              );
+      return statusOrder == 0 ? byDate(a, b) : statusOrder;
+    });
     final config = ref.watch(academicConnectionStateProvider).valueOrNull;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -898,6 +906,14 @@ class _AbsencesSection extends ConsumerWidget {
                 ? byPercentage
                 : a.subjectName.compareTo(b.subjectName);
           });
+    if (values.isEmpty) {
+      return const EmptyState(
+        icon: Icons.fact_check_outlined,
+        title: 'No absence records cached',
+        message:
+            'Refresh to check Portal. An empty cache does not mean you have zero absences.',
+      );
+    }
     final withTotals = values
         .where(
           (item) => item.percentage != null && item.totalSource == 'portal',
@@ -923,15 +939,11 @@ class _AbsencesSection extends ConsumerWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        values.isEmpty
-                            ? 'No absences in the saved copy'
-                            : '${values.length} ${values.length == 1 ? 'subject' : 'subjects'} checked',
+                        '${values.length} ${values.length == 1 ? 'subject' : 'subjects'} checked',
                         style: Theme.of(context).textTheme.titleLarge,
                       ),
                       Text(
-                        values.isEmpty
-                            ? 'No attendance rows are stored for this source.'
-                            : withTotals == values.length
+                        withTotals == values.length
                             ? 'Each percentage uses all planned classes through the end of term.'
                             : estimates > 0
                             ? '$withTotals Portal totals • $estimates timetable estimates.'
@@ -955,24 +967,16 @@ class _AbsencesSection extends ConsumerWidget {
           ),
         ),
         const SizedBox(height: 12),
-        if (values.isEmpty)
-          const EmptyState(
-            icon: Icons.check_circle_outline_rounded,
-            title: 'No absence records cached',
-            message:
-                'Reload to read the student record. ClassSync only shows values reported by Portal.',
-          )
-        else
-          Card(
-            child: Column(
-              children: [
-                for (var index = 0; index < values.length; index++) ...[
-                  _AbsenceTile(value: values[index]),
-                  if (index < values.length - 1) const Divider(height: 1),
-                ],
+        Card(
+          child: Column(
+            children: [
+              for (var index = 0; index < values.length; index++) ...[
+                _AbsenceTile(value: values[index]),
+                if (index < values.length - 1) const Divider(height: 1),
               ],
-            ),
+            ],
           ),
+        ),
       ],
     );
   }

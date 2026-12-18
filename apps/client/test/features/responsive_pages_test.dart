@@ -361,7 +361,8 @@ void main() {
       ),
       findsWidgets,
     );
-    expect(find.byTooltip('Reload Timetable only'), findsOneWidget);
+    expect(find.byTooltip('Reload Timetable only'), findsNothing);
+    expect(find.byTooltip('Sources and freshness'), findsOneWidget);
     expect(
       find.widgetWithText(FilledButton, 'Refresh section'),
       findsOneWidget,
@@ -374,6 +375,128 @@ void main() {
     expect(tester.takeException(), isNull);
     await _disposeApp(tester);
   });
+
+  testWidgets('official tasks lead and AI suggestions stay behind disclosure', (
+    tester,
+  ) async {
+    _usePhoneViewport(tester);
+    final now = DateTime.now();
+    final deadline = now.add(const Duration(days: 2));
+    final assignment = EvaluationEvent(
+      externalId: 'official-deadline',
+      title: 'Official exercise',
+      type: 'Assignment',
+      start: deadline,
+      registrationState: ExamRegistrationState.unknown,
+      provenance: const [
+        AcademicProvenance(
+          source: AcademicSource.moodle,
+          externalId: 'official-deadline',
+        ),
+      ],
+    );
+    await database.upsertAcademicRecord(
+      AcademicRecord(
+        key: 'moodle:evaluation:official-deadline',
+        source: AcademicSource.moodle,
+        kind: AcademicRecordKind.evaluation,
+        externalId: 'official-deadline',
+        title: 'Official exercise',
+        startsAt: deadline,
+        payload: assignment.toJson(),
+        syncedAt: now,
+      ),
+    );
+    final suggestion = LectureTask(
+      id: 'ai-generated',
+      title: 'Maybe revise diagrams',
+      description: 'Unconfirmed',
+      sourceLectureId: 'mock-recording',
+      sourceLectureTitle: 'Lecture',
+      dueAt: deadline,
+      confidence: LectureActionConfidence.ambiguous,
+      supportingSegment: 'We could discuss diagrams next time.',
+      status: LectureTaskStatus.pending,
+    );
+    await database.upsertAcademicRecord(
+      AcademicRecord(
+        key: 'manual:lectureTask:ai-generated',
+        source: AcademicSource.manual,
+        kind: AcademicRecordKind.lectureTask,
+        externalId: suggestion.id,
+        title: suggestion.title,
+        startsAt: deadline,
+        payload: suggestion.toJson(),
+        syncedAt: now,
+      ),
+    );
+    await tester.pumpWidget(
+      _app(
+        database,
+        const AcademicScreen(initialSection: 1),
+        settings: AppSettings.defaults.copyWith(automaticSync: false),
+        credentialStore: _PortalCredentialStore(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Official exercise'), findsOneWidget);
+    expect(find.text('Maybe revise diagrams'), findsNothing);
+    final drafts = find.text('Lecture suggestions (1)');
+    await tester.ensureVisible(drafts);
+    await tester.tap(drafts);
+    await tester.pumpAndSettle();
+    expect(find.text('Maybe revise diagrams'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await _disposeApp(tester);
+  });
+
+  testWidgets(
+    'failed replacement offers explicit restore without showing the prior summary as current',
+    (tester) async {
+      _useDesktopViewport(tester);
+      await database.discoverJob(
+        id: 'replacement',
+        firefliesId: 'synthetic',
+        title: 'Lecture',
+        meetingDate: DateTime.utc(2026),
+      );
+      await database.saveNotionPage(
+        'replacement',
+        'old-page',
+        'https://notion.so/old-page',
+      );
+      await database.saveSummary(
+        'replacement',
+        const LectureSummary(
+          title: 'Previous summary',
+          context: 'Old lesson',
+          sections: [],
+        ),
+      );
+      await database.beginSummaryReplacement(
+        (await database.readJob('replacement'))!,
+        'summaries',
+      );
+      await database.markFailure(
+        id: 'replacement',
+        errorType: 'Gemini.capacity_unavailable',
+        message: 'Fixture busy',
+        retryable: false,
+      );
+      await tester.pumpWidget(
+        _app(
+          database,
+          const JobDetailScreen(jobId: 'replacement', showBack: false),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Restore previous summary'), findsOneWidget);
+      expect(find.text('Open in Notion'), findsNothing);
+      expect(find.text('Old lesson'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await _disposeApp(tester);
+    },
+  );
 
   testWidgets('grades and progress show current and previous Portal results', (
     tester,
@@ -573,7 +696,10 @@ void main() {
           title: task.title,
           subjectId: task.subjectId,
           startsAt: task.dueAt,
-          payload: task.toJson(),
+          payload: {
+            ...task.toJson(),
+            'userEdited': task.status == LectureTaskStatus.pending,
+          },
           syncedAt: DateTime.utc(2026, 9, 21),
         ),
       );
@@ -589,6 +715,11 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    expect(find.text('Pending task'), findsOneWidget);
+    expect(find.text('Completed task'), findsNothing);
+    expect(find.text('Dismissed task'), findsNothing);
+    await tester.tap(find.text('Completed and dismissed (2)'));
+    await tester.pumpAndSettle();
     final pendingY = tester.getTopLeft(find.text('Pending task')).dy;
     final completedY = tester.getTopLeft(find.text('Completed task')).dy;
     final dismissedY = tester.getTopLeft(find.text('Dismissed task')).dy;

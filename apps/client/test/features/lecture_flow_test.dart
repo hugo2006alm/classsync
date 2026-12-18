@@ -90,7 +90,15 @@ void main() {
     router.go('/sync/remote');
     await tester.pumpAndSettle();
     expect(find.text('Status synced from another device'), findsOneWidget);
-    expect(find.text('Transcript unavailable on this device'), findsOneWidget);
+    expect(find.text('Transcript not stored on this device'), findsOneWidget);
+    expect(
+      tester
+          .widget<OutlinedButton>(
+            find.widgetWithText(OutlinedButton, 'Read from Fireflies'),
+          )
+          .onPressed,
+      isNull,
+    );
     expect(find.text('Read transcript'), findsNothing);
     final library = find.text('Read in Library');
     await tester.ensureVisible(library);

@@ -11,10 +11,37 @@ void main() {
       final writes = <RequestOptions>[];
       var archived = false;
       var wrongParent = true;
+      var hasManagedMarker = false;
       final dio = Dio(BaseOptions(baseUrl: 'https://api.notion.com/v1'));
       dio.interceptors.add(
         InterceptorsWrapper(
           onRequest: (request, handler) {
+            if (request.path.startsWith('/blocks/')) {
+              handler.resolve(
+                Response<Map<String, dynamic>>(
+                  requestOptions: request,
+                  statusCode: 200,
+                  data: {
+                    'has_more': false,
+                    'results': [
+                      if (hasManagedMarker)
+                        {
+                          'type': 'paragraph',
+                          'paragraph': {
+                            'rich_text': [
+                              {
+                                'href':
+                                    'https://classsync.invalid/generated/a123000000000000/1/1',
+                              },
+                            ],
+                          },
+                        },
+                    ],
+                  },
+                ),
+              );
+              return;
+            }
             final id = request.path.split('/').last;
             if (request.method == 'PATCH') {
               writes.add(request);
@@ -70,6 +97,12 @@ void main() {
       );
       expect(writes, isEmpty);
       wrongParent = false;
+      await expectLater(
+        run('old', 'new'),
+        throwsA(isA<IntegrationException>()),
+      );
+      expect(writes, isEmpty);
+      hasManagedMarker = true;
       await run('old', 'new');
       await run('old', 'new');
       expect(writes, hasLength(1));

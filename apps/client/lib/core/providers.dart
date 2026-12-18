@@ -237,10 +237,16 @@ final retiredNotionPageProvider = StreamProvider<Set<String>>(
 /// Old and not-yet-published pages are hidden from Library and class summaries
 /// even if a cached remote response still lists them.
 final hiddenNotionPagesProvider = FutureProvider<Set<String>>((ref) async {
-  final jobsFuture = ref.watch(syncJobsProvider.future);
-  final retiredFuture = ref.watch(retiredNotionPageProvider.future);
-  final jobs = await jobsFuture;
-  final retired = await retiredFuture;
+  final jobState = ref.watch(syncJobsProvider);
+  final retiredState = ref.watch(retiredNotionPageProvider);
+  final jobsFuture = jobState.hasValue
+      ? null
+      : ref.watch(syncJobsProvider.future);
+  final retiredFuture = retiredState.hasValue
+      ? null
+      : ref.watch(retiredNotionPageProvider.future);
+  final jobs = jobState.valueOrNull ?? await jobsFuture!;
+  final retired = retiredState.valueOrNull ?? await retiredFuture!;
   return {
     ...retired,
     for (final job in jobs)

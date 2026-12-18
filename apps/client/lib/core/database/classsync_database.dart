@@ -1161,18 +1161,30 @@ class ClassSyncDatabase extends _$ClassSyncDatabase {
     String? newPageId,
     String? newPageUrl,
     bool published = false,
-  }) async {
+    String? expectedLeaseOwner,
+  }) => transaction(() async {
+    final job = await readJob(id);
+    final persisted = job?.summaryReplacement;
+    if (persisted == null ||
+        persisted.oldPageId != replacement.oldPageId ||
+        (expectedLeaseOwner != null && job?.leaseOwner != expectedLeaseOwner)) {
+      throw StateError(
+        'This summary replacement no longer owns its checkpoint.',
+      );
+    }
+    // Retention settings may have cleared the private prior summary while a
+    // remote request was in flight. Never copy caller-held content back in.
     final checkpoint = <String, dynamic>{
-      ...replacement.toJson(),
+      ...persisted.toJson(),
       'createAttempted': createAttempted,
-      'newPageId': newPageId ?? replacement.newPageId,
-      'newPageUrl': newPageUrl ?? replacement.newPageUrl,
+      'newPageId': newPageId ?? persisted.newPageId,
+      'newPageUrl': newPageUrl ?? persisted.newPageUrl,
       'published': published,
     };
     await (update(syncJobs)..where((row) => row.id.equals(id))).write(
       SyncJobsCompanion(summaryReplacementJson: Value(jsonEncode(checkpoint))),
     );
-  }
+  });
 
   Future<void> restorePreviousSummary(
     String id,

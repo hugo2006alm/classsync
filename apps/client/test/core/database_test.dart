@@ -380,7 +380,9 @@ void main() {
       expect(job.notionUrl, isNull);
       expect(job.summaryReplacement?.oldPageId, 'page-id');
       expect(job.summaryReplacement?.oldSummaryJson, original.summaryJson);
+      final outdatedCheckpoint = job.summaryReplacement!;
       await database.purgeStoredContent();
+      await database.checkpointSummaryReplacement(job.id, outdatedCheckpoint);
       final purged = (await database.readJob(job.id))!;
       expect(purged.summaryReplacement?.oldPageId, 'page-id');
       expect(purged.summaryReplacement?.oldSummaryJson, isNull);

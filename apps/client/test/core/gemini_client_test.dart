@@ -406,7 +406,7 @@ void main() {
     final required = (schema['required'] as List<dynamic>).cast<String>();
 
     expect(config['maxOutputTokens'], 16384);
-    expect(config, isNot(contains('thinkingConfig')));
+    expect(config['thinkingConfig'], {'thinkingLevel': 'minimal'});
     expect(prompt, contains("teacher's original topic order"));
     expect(prompt, contains('every substantive teaching point'));
     expect(prompt, contains('questionsAndAnswers'));

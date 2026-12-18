@@ -10,7 +10,8 @@ data source, and a deterministic generation marker derived from the exact previo
 page. A request that may have created a page is reconciled by its marker, not retried
 blindly. The class relation and recording metadata must match before writing content.
 The replacement’s active link and successful job state are persisted before attempting
-access-checked, idempotent archiving of the original. This uses Notion’s
+access-checked, idempotent archiving of the original. Even matching page metadata
+is insufficient without a ClassSync-owned content checkpoint. This uses Notion’s
 [`is_archived` flag](https://developers.notion.com/reference/patch-page), not Trash.
 A failed archive does not invalidate the new page. Neither the previous summary nor
 the recovery journal goes into relay snapshots. Clearing local content includes its

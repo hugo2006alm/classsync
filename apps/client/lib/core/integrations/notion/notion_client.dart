@@ -207,6 +207,21 @@ class NotionClient extends base.NotionClient {
   }
 
   @override
+  Future<bool> hasManagedSummaryContent({
+    required String token,
+    required String pageId,
+  }) async {
+    try {
+      return (await _children(
+        token: token,
+        blockId: pageId,
+      )).any((block) => _ownedMarker(block) != null);
+    } on DioException catch (error) {
+      throw IntegrationException.fromDio('Notion', error);
+    }
+  }
+
+  @override
   Future<void> replaceSummaryPage({
     required String token,
     required String pageId,

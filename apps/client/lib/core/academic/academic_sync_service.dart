@@ -384,6 +384,7 @@ class AcademicSyncService implements AcademicHubActions {
           );
         } on IntegrationException catch (error) {
           if (error.code == 'invalid_credentials' ||
+              error.code == 'invalidtoken' ||
               error.statusCode == 401 ||
               error.statusCode == 403) {
             await _database.saveCursor(
