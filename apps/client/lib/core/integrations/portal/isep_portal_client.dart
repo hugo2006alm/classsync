@@ -123,7 +123,18 @@ class IsepPortalClient implements PortalAdapter {
     try {
       // `/` resolves to host root and loses WebForms fields when redirected.
       // `./` targets the real form action at `/intranet/`.
-      final login = await _request('./');
+      // This operation only reads the blank form and contains no credentials.
+      // Permit one short transient retry of the GET, never of the login POST.
+      late final _PortalResponse login;
+      try {
+        login = await _request('./');
+      } on DioException catch (error) {
+        final failure = IntegrationException.fromDio('ISEP Portal', error);
+        final wait = failure.retryAfter ?? const Duration(milliseconds: 450);
+        if (!failure.retryable || wait > const Duration(seconds: 2)) rethrow;
+        await Future<void>.delayed(wait);
+        login = await _request('./');
+      }
       final state = _hiddenFields(login.document);
       final action = login.document.querySelector('form')?.attributes['action'];
       final response = await _request(
@@ -172,12 +183,18 @@ class IsepPortalClient implements PortalAdapter {
     if (_cookies.isEmpty || _dashboardUrl == null) return false;
     try {
       final response = await _request(_dashboardUrl.toString());
-      if (_isLoginPage(response.document)) return false;
+      if (_isLoginPage(response.document) ||
+          response.url.path.toLowerCase().endsWith('/guest.aspx')) {
+        return false;
+      }
+      // Reuse authentication, not the previous refresh's data pages.
+      _pageCache.clear();
       _dashboard = response.document;
       _dashboardUrl = response.url;
       return true;
-    } on DioException {
-      return false;
+    } on DioException catch (error) {
+      final failure = IntegrationException.fromDio('ISEP Portal', error);
+      throw failure;
     }
   }
 
@@ -862,16 +879,9 @@ class IsepPortalClient implements PortalAdapter {
     String method = 'GET',
     Map<String, String>? data,
   }) async {
-    final attempts = method == 'GET' ? 3 : 1;
-    for (var attempt = 1; attempt <= attempts; attempt++) {
-      try {
-        return await _requestOnce(path, method: method, data: data);
-      } on DioException {
-        if (attempt == attempts) rethrow;
-        await Future<void>.delayed(Duration(milliseconds: 250 * attempt));
-      }
-    }
-    throw StateError('Portal retry loop completed unexpectedly.');
+    // Retries are owned by the explicit read operation above transport.
+    // In particular, never replay a login, unsafe response or a write.
+    return _requestOnce(path, method: method, data: data);
   }
 
   Future<_PortalResponse> _requestOnce(

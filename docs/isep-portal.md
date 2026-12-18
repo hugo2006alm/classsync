@@ -146,12 +146,16 @@ publication.
 Portal stages refresh independently. Timetable, exams, notices, and absences
 expire after 30 minutes; grades and finance after 6 hours; enrolment, history,
 FUC context, summaries, and the school calendar after 24 hours. Opening
-Academic reads the cache and does not
-force network work. App startup/resume and periodic sync refresh only expired
-stages. Academic's labeled header Reload forces every configured stage; the
-small wheel beside each page title forces only that page's owning stages. A
-manual page reload waits for any in-flight refresh and then runs, so its request
-cannot be discarded. The active Academic section is re-evaluated between
+Academic paints the confirmed local snapshot first. With automatic sync enabled,
+foreground visits, resume and network recovery refresh affected sections when
+they are missing, due, or last failed. Known-offline automatic requests do not
+make calls. A transient source read can retry once (450 ms, or a short server
+Retry-After); authentication, server-declared longer waits, invalid layouts and
+writes are not replayed. A verified live session is reused only for the same
+source identity and database account epoch; response data pages are invalidated.
+**Refresh section** requests only the current section. To force a full check,
+open **Sources and freshness → Refresh all sources**. Distinct scopes are queued
+behind active requests so a manual request is not silently discarded. The active Academic section is re-evaluated between
 requests so its next pending stage moves first without cancelling in-flight
 work. A timetable refresh calls Portal's read-only calendar methods for the
 selected week and the following four weeks during full sync. Navigating to a

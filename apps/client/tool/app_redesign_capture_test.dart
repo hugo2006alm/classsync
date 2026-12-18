@@ -3,6 +3,8 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:classsync/app/router/app_router.dart';
+import 'package:classsync/app/theme/classsync_theme.dart';
+import 'package:classsync/features/setup/setup_wizard.dart';
 import 'package:classsync/core/database/classsync_database.dart';
 import 'package:classsync/core/integrations/notion/notion_client.dart';
 import 'package:classsync/core/providers.dart';
@@ -250,6 +252,8 @@ ProviderContainer _fullAppContainer({bool setupComplete = true}) {
             setupComplete: setupComplete,
             displayName: 'Alex',
             academicIntegrationsEnabled: true,
+            automaticSync:
+                false, // Render local sample data; never consult a live Portal.
           ),
         ),
       ),
@@ -278,6 +282,12 @@ ProviderContainer _fullAppContainer({bool setupComplete = true}) {
       notionPageContentProvider(
         'page-bfs',
       ).overrideWith((ref) async => _sampleBlocks),
+      academicConnectionStateProvider.overrideWith(
+        (ref) async => const AcademicConnectionState(
+          portalConfigured: true,
+          moodleConfigured: true,
+        ),
+      ),
       academicRecordsProvider.overrideWith(
         (ref) => Stream.value(_sampleAcademicRecords),
       ),
@@ -320,6 +330,7 @@ void main() {
         String label,
         String route, {
         bool setupComplete = true,
+        String? tapLabel,
       }) async {
         final frame = GlobalKey();
         final container = _fullAppContainer(setupComplete: setupComplete);
@@ -327,10 +338,43 @@ void main() {
         await tester.pumpWidget(
           RepaintBoundary(
             key: frame,
-            child: sampleLectureApp(container, mode: mode, captureFonts: true),
+            child: setupComplete
+                ? sampleLectureApp(container, mode: mode, captureFonts: true)
+                : UncontrolledProviderScope(
+                    container: container,
+                    child: MaterialApp(
+                      debugShowCheckedModeBanner: false,
+                      theme: ClassSyncTheme.light(),
+                      darkTheme: ClassSyncTheme.dark(),
+                      themeMode: mode,
+                      home: const SetupWizard(),
+                    ),
+                  ),
           ),
         );
         await tester.pumpAndSettle();
+        if (!setupComplete) {
+          expect(find.byType(SetupWizard), findsOneWidget);
+          expect(
+            find.text('From lecture to study notes, quietly.'),
+            findsOneWidget,
+          );
+        }
+        if (tapLabel != null) {
+          final target = find.text(tapLabel).first;
+          await tester.ensureVisible(target);
+          await tester.tap(target);
+          await tester.pumpAndSettle();
+          if (route.startsWith('/academic')) {
+            expect(find.text('ISEP connection'), findsOneWidget);
+            expect(
+              find.byType(TextField),
+              findsNothing,
+              reason:
+                  'Linked accounts should not display credential forms by default.',
+            );
+          }
+        }
         expect(tester.takeException(), isNull, reason: 'Route $route failed');
         final boundary =
             frame.currentContext!.findRenderObject()! as RenderRepaintBoundary;
@@ -358,8 +402,39 @@ void main() {
       await captureRoute('academic', '/academic');
       await captureRoute('queue', '/sync');
       await captureRoute('queue-detail', '/sync/ready');
-      await captureRoute('academic-grades', '/academic?section=4');
+      for (final (index, label) in [
+        (1, 'tasks'),
+        (2, 'evaluations'),
+        (3, 'absences'),
+        (4, 'grades'),
+        (5, 'finance'),
+        (6, 'calendar'),
+      ]) {
+        await captureRoute('academic-$label', '/academic?section=$index');
+      }
+      await captureRoute(
+        'academic-connections',
+        '/academic',
+        tapLabel: 'Connections',
+      );
       await captureRoute('settings', '/settings');
+      for (final (id, label) in [
+        ('connections', 'Connections'),
+        ('account', 'Account & device sync'),
+        ('automation', 'Automation'),
+        (
+          'updates',
+          platform == TargetPlatform.android
+              ? 'App updates & widget'
+              : 'App updates',
+        ),
+        ('ai', 'AI & summaries'),
+        ('notion', 'Notion workspace'),
+        ('privacy', 'Storage & privacy'),
+        ('diagnostics', 'Diagnostics'),
+      ]) {
+        await captureRoute('settings-$id', '/settings', tapLabel: label);
+      }
     }, variant: TargetPlatformVariant({platform}));
   }
 }

@@ -69,6 +69,7 @@ class _SettingsBodyState extends ConsumerState<_SettingsBody> {
   @override
   Widget build(BuildContext context) {
     final settings = widget.settings;
+    final platform = Theme.of(context).platform;
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     final destinations =
@@ -98,14 +99,18 @@ class _SettingsBodyState extends ConsumerState<_SettingsBody> {
             title: 'Automation',
             subtitle: _automationSubtitle(Theme.of(context).platform),
           ),
-          if (Platform.isWindows || Platform.isAndroid || Platform.isIOS)
+          if (const {
+            TargetPlatform.windows,
+            TargetPlatform.android,
+            TargetPlatform.iOS,
+          }.contains(platform))
             (
               category: _SettingsCategory.updates,
               icon: Icons.system_update_rounded,
-              title: Platform.isAndroid
+              title: platform == TargetPlatform.android
                   ? 'App updates & widget'
                   : 'App updates',
-              subtitle: Platform.isAndroid
+              subtitle: platform == TargetPlatform.android
                   ? 'Check releases and add the timetable widget'
                   : 'Check for new versions on GitHub',
             ),

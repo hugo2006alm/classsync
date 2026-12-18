@@ -30,7 +30,7 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
       : 0;
   late DateTime _weekStart = _startOfWeek(DateTime.now());
   _TimetableView? _timetableView;
-  final _requestedSections = <String>{};
+  String? _lastVisit;
 
   static const _sectionLabels = {
     0: 'Timetable',
@@ -87,7 +87,9 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
     final week = _section == 0 ? _weekStart : null;
     final visit =
         '${stages.join(',')}:${week == null ? '' : academicWeekKey(week)}';
-    if (!_requestedSections.add(visit)) return;
+    ref.read(academicSyncServiceProvider).focusedWeek = week;
+    if (_lastVisit == visit) return;
+    _lastVisit = visit;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         unawaited(
@@ -136,7 +138,10 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
         ? null
         : ref.watch(academicSectionHealthProvider(statusKey)).valueOrNull;
     final connections = ref.watch(academicConnectionStateProvider).valueOrNull;
-    if (integrationsEnabled) _requestVisibleSection(connections);
+    if (integrationsEnabled &&
+        settingsValue.valueOrNull?.automaticSync == true) {
+      _requestVisibleSection(connections);
+    }
     return PageFrame(
       folio: AtlasFolio.academic,
       title: 'Academic',
@@ -200,7 +205,11 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
                   child: Text(
                     _section == 1
                         ? 'Stored locally · Available offline'
-                        : '${_section == 2 ? 'Portal exams' : 'ISEP Portal'} · ${health == null ? 'Reading saved copy' : _healthLabel(health)}',
+                        : '${_section == 2 ? 'Portal exams' : 'ISEP Portal'} · ${health == null
+                              ? 'Reading saved copy'
+                              : refresh.running && freshnessStage != null && (refresh.stage == null || refresh.stage == 'Connecting to Portal' || academicStagesForSection(_section).contains(refresh.stage))
+                              ? (health.updated == null ? 'Checking source' : 'Updating saved copy')
+                              : _healthLabel(health)}',
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
@@ -215,7 +224,7 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
                 running: refresh,
                 onReloadAll: _reloadAll,
               ),
-            if (refresh.errors.isNotEmpty)
+            if (!refresh.running && refresh.errors.isNotEmpty)
               ExpansionTile(
                 tilePadding: EdgeInsets.zero,
                 leading: const Icon(Icons.info_outline),
@@ -358,7 +367,8 @@ class _SourceDetails extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     const labels = {
       'timetable': 'Portal timetable',
-      'exams': 'Portal exams and registrations',
+      'exams': 'Portal exam schedule and registration check',
+      'examRegistrations': 'Portal registration list',
       'moodle': 'Moodle assignments',
       'absences': 'Portal attendance',
       'grades': 'Portal assessment grades',
@@ -368,7 +378,8 @@ class _SourceDetails extends ConsumerWidget {
       'finance': 'Portal tuition and fees',
       'schoolCalendar': 'Portal school calendar',
     };
-    final keys = academicStagesForSection(section);
+    final stages = academicStagesForSection(section);
+    final keys = [...stages, if (stages.contains('exams')) 'examRegistrations'];
     return ExpansionTile(
       tilePadding: EdgeInsets.zero,
       title: const Text('Sources and freshness'),
@@ -789,11 +800,11 @@ class _ProgressSection extends StatelessWidget {
                       Text(
                         history.isEmpty
                             ? 'No progress data cached'
-                            : '${earned.toStringAsFixed(1)} ECTS confirmed',
+                            : '${earned.toStringAsFixed(1)} ECTS in saved history',
                         style: Theme.of(context).textTheme.titleLarge,
                       ),
                       Text(
-                        '${enrolled.length} currently enrolled · ${history.length} history records · read-only Portal data',
+                        '${enrolled.length} saved enrolments · ${history.length} history records · read-only Portal data',
                       ),
                     ],
                   ),
@@ -821,6 +832,7 @@ class _ProgressSection extends StatelessWidget {
                         if (record.endsAt != null)
                           'closes ${DateFormat.yMMMd().format(record.endsAt!)}',
                         if (record.payload['fee'] case final String fee) fee,
+                        'Portal copy: ${DateFormat.MMMd().add_Hm().format(record.syncedAt.toLocal())}',
                       ].join(' · '),
                     ),
                   ),

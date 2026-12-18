@@ -247,6 +247,8 @@ void main() {
         database,
         const AcademicScreen(),
         subjects: [_subject],
+        // This is a layout fixture; do not contact an actual Portal.
+        settings: AppSettings.defaults.copyWith(automaticSync: false),
         credentialStore: _PortalCredentialStore(),
       ),
     );
@@ -275,6 +277,8 @@ void main() {
         database,
         const AcademicScreen(),
         subjects: [_subject],
+        // This is a layout fixture; do not contact an actual Portal.
+        settings: AppSettings.defaults.copyWith(automaticSync: false),
         credentialStore: _PortalCredentialStore(),
       ),
     );
@@ -293,7 +297,10 @@ void main() {
       findsWidgets,
     );
     expect(find.byTooltip('Reload Timetable only'), findsOneWidget);
-    expect(find.widgetWithText(FilledButton, 'Reload'), findsOneWidget);
+    expect(
+      find.widgetWithText(FilledButton, 'Refresh section'),
+      findsOneWidget,
+    );
     await tester.tap(find.byTooltip('Next week'));
     await tester.pumpAndSettle();
     expect(find.text('Operating Systems'), findsNWidgets(2));
@@ -349,7 +356,7 @@ void main() {
     expect(find.text('Current project'), findsOneWidget);
     expect(find.text('Official history'), findsOneWidget);
     expect(find.text('2025/2026 · Final result'), findsOneWidget);
-    expect(find.textContaining('6.0 ECTS confirmed'), findsOneWidget);
+    expect(find.textContaining('6.0 ECTS in saved history'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await _disposeApp(tester);
   });

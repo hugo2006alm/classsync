@@ -36,12 +36,16 @@ class AcademicSyncService implements AcademicHubActions {
     required MoodleClient moodle,
     required ClassSyncNotificationService notifications,
     Future<void> Function()? synchronizeTasks,
+    bool Function()? networkAvailable,
+    Future<void> Function(Duration)? delay,
   }) : _database = database,
        _credentials = credentials,
        _portal = portal,
        _moodle = moodle,
        _notifications = notifications,
-       _synchronizeTasks = synchronizeTasks;
+       _synchronizeTasks = synchronizeTasks,
+       _online = networkAvailable ?? (() => true),
+       _delay = delay ?? Future<void>.delayed;
 
   final ClassSyncDatabase _database;
   final SecureCredentialStore _credentials;
@@ -49,6 +53,81 @@ class AcademicSyncService implements AcademicHubActions {
   final MoodleClient _moodle;
   final ClassSyncNotificationService _notifications;
   final Future<void> Function()? _synchronizeTasks;
+  final bool Function() _online;
+  final Future<void> Function(Duration) _delay;
+  String? _sessionOwner;
+  DateTime? _sessionEpoch;
+  bool _portalRefused = false;
+  DateTime? _lastRecovery;
+  DateTime? focusedWeek;
+
+  // Only retry named read operations. Never replay a login, writes, parsing
+  // failures or authorization failures. Each logical read gets one retry.
+  Future<T> _read<T>(Future<T> Function() work, {bool portal = true}) async {
+    for (var attempt = 0; ; attempt++) {
+      if (!_online()) {
+        throw const IntegrationException(
+          integration: 'Network',
+          code: 'offline',
+          userMessage: 'No network connection. Your saved copy is available.',
+          retryable: false,
+        );
+      }
+      if (portal && _portalRefused) {
+        throw const IntegrationException(
+          integration: 'Portal',
+          code: 'access_denied',
+          userMessage: 'Portal access needs attention. Check the connection.',
+          retryable: false,
+        );
+      }
+      try {
+        return await work();
+      } on IntegrationException catch (error) {
+        final auth =
+            error.statusCode == 401 ||
+            error.statusCode == 403 ||
+            const {
+              'invalid_credentials',
+              'session_expired',
+              'access_denied',
+              'portal_guest_session',
+              'portal_login_incomplete',
+            }.contains(error.code);
+        if (portal && auth) _portalRefused = true;
+        final wait = error.retryAfter ?? const Duration(milliseconds: 450);
+        if (auth ||
+            !error.retryable ||
+            attempt != 0 ||
+            !_online() ||
+            wait > const Duration(seconds: 2)) {
+          rethrow;
+        }
+        await _delay(wait);
+      }
+    }
+  }
+
+  /// A foreground event is a hint, not a periodic network poll. Normal TTLs
+  /// still apply. Only a confirmed reconnection may skip a recent failed
+  /// attempt, never the successful-data TTL or credential backoff.
+  Future<void> recoverVisible({bool reconnected = false}) async {
+    if (!_online()) return;
+    final stages = academicStagesForSection(focusedSection);
+    if (stages.isEmpty) return;
+    final now = DateTime.now();
+    final reconnect =
+        reconnected &&
+        (_lastRecovery == null ||
+            now.difference(_lastRecovery!) >= const Duration(seconds: 45));
+    if (reconnect) _lastRecovery = now;
+    await synchronize(
+      force: false,
+      onlyStages: stages,
+      timetableFrom: focusedSection == 0 ? (focusedWeek ?? now) : null,
+      reconnect: reconnect,
+    );
+  }
 
   @override
   Future<String> readPortalUsername() async =>
@@ -57,6 +136,7 @@ class AcademicSyncService implements AcademicHubActions {
   @override
   Future<void> connectPortal({required String username, String? password}) =>
       AcademicAccountGuard.exclusive(() async {
+        _sessionOwner = null;
         final cleanUsername = username.trim();
         final previous = await readPortalUsername();
         if (previous != cleanUsername &&
@@ -86,6 +166,9 @@ class AcademicSyncService implements AcademicHubActions {
         }
         await _credentials.write(CredentialKey.portalUsername, cleanUsername);
         await _credentials.write(CredentialKey.portalPassword, secret);
+        _sessionOwner = cleanUsername;
+        _sessionEpoch = await _database.readCursor('account_epoch_academic');
+        await _database.clearCursor('academic_authrefused_portal');
       });
 
   @override
@@ -113,6 +196,7 @@ class AcademicSyncService implements AcademicHubActions {
       await _database.clearAcademicSourceCache(portal: false);
     }
     await _credentials.write(CredentialKey.moodleToken, token);
+    await _database.clearCursor('academic_authrefused_moodle');
   });
 
   @override
@@ -153,9 +237,10 @@ class AcademicSyncService implements AcademicHubActions {
     bool force = true,
     Set<String>? onlyStages,
     DateTime? timetableFrom,
+    bool reconnect = false,
   }) async {
     final key =
-        '${force ? 1 : 0}:${(onlyStages?.toList()?..sort())?.join(',') ?? '*'}:${timetableFrom == null ? 'today' : academicWeekKey(timetableFrom)}';
+        '${reconnect ? 1 : 0}:${force ? 1 : 0}:${(onlyStages?.toList()?..sort())?.join(',') ?? '*'}:${timetableFrom == null ? 'today' : academicWeekKey(timetableFrom)}';
     final active = _running;
     if (active != null) {
       if (_requestKey == key) return active;
@@ -166,6 +251,7 @@ class AcademicSyncService implements AcademicHubActions {
         force: force,
         onlyStages: onlyStages,
         timetableFrom: timetableFrom,
+        reconnect: reconnect,
       );
     }
     _requestKey = key;
@@ -175,6 +261,7 @@ class AcademicSyncService implements AcademicHubActions {
           force: force,
           onlyStages: onlyStages,
           timetableFrom: timetableFrom,
+          reconnect: reconnect,
         ),
       ),
     );
@@ -194,12 +281,21 @@ class AcademicSyncService implements AcademicHubActions {
     }
   }
 
-  Future<bool> _due(String key, Duration age, bool force) async {
+  Future<bool> _due(
+    String key,
+    Duration age,
+    bool force,
+    bool reconnect,
+  ) async {
     if (force) return true;
     final last = await _database.readCursor('academic_success_$key');
     final attempt = await _database.readCursor('academic_attempt_$key');
     final now = DateTime.now().toUtc();
-    if (attempt != null &&
+    final problem = await _database.readCursor('academic_problem_$key');
+    final unresolved =
+        problem != null && (last == null || !problem.isBefore(last));
+    if (!(reconnect && unresolved) &&
+        attempt != null &&
         now.difference(attempt) < const Duration(minutes: 5)) {
       return false;
     }
@@ -211,17 +307,27 @@ class AcademicSyncService implements AcademicHubActions {
         await _database.readCursor('academic_history_curriculum_v2') == null) {
       return true;
     }
-    return last == null || now.difference(last) >= age;
+    return unresolved || last == null || now.difference(last) >= age;
   }
 
   Future<AcademicSyncResult> _synchronize({
     required bool force,
     required Set<String>? onlyStages,
     required DateTime? timetableFrom,
+    required bool reconnect,
   }) async {
     if (!(await _database.readSettings()).academicIntegrationsEnabled) {
       await cancelImportedReminders();
       _report(running: false, errors: const []);
+      return const AcademicSyncResult(saved: 0, sources: {}, errors: []);
+    }
+    if (!_online()) {
+      _report(
+        running: false,
+        errors: force
+            ? const ['Offline. Your saved copy is available.']
+            : const [],
+      );
       return const AcademicSyncResult(saved: 0, sources: {}, errors: []);
     }
     _report();
@@ -242,7 +348,23 @@ class AcademicSyncService implements AcademicHubActions {
         (onlyStages == null || onlyStages.contains('moodle'))) {
       sources.add(AcademicSource.moodle);
       work.add(() async {
-        if (!await _due('moodle', const Duration(minutes: 30), force)) return;
+        final refusal = await _database.readCursor(
+          'academic_authrefused_moodle',
+        );
+        if (!force &&
+            refusal != null &&
+            DateTime.now().toUtc().difference(refusal) <
+                const Duration(minutes: 5)) {
+          return;
+        }
+        if (!await _due(
+          'moodle',
+          const Duration(minutes: 30),
+          force,
+          reconnect,
+        )) {
+          return;
+        }
         await _database.saveCursor(
           'academic_attempt_moodle',
           DateTime.now().toUtc(),
@@ -250,12 +372,21 @@ class AcademicSyncService implements AcademicHubActions {
         try {
           final count = await _syncMoodle(moodleToken, subjects);
           saved += count;
+          await _database.clearCursor('academic_authrefused_moodle');
           await _database.clearCursor('academic_problem_moodle');
           await _database.saveCursor(
             'academic_success_moodle',
             DateTime.now().toUtc(),
           );
         } on IntegrationException catch (error) {
+          if (error.code == 'invalid_credentials' ||
+              error.statusCode == 401 ||
+              error.statusCode == 403) {
+            await _database.saveCursor(
+              'academic_authrefused_moodle',
+              DateTime.now().toUtc(),
+            );
+          }
           await _database.saveCursor(
             'academic_problem_moodle',
             DateTime.now().toUtc(),
@@ -289,6 +420,7 @@ class AcademicSyncService implements AcademicHubActions {
             force: force,
             onlyStages: portalStages,
             timetableFrom: timetableFrom,
+            reconnect: reconnect,
             credentials: PortalCredentials(
               username: portalUser,
               password: portalPassword,
@@ -390,12 +522,13 @@ class AcademicSyncService implements AcademicHubActions {
     required Set<String>? onlyStages,
     required DateTime? timetableFrom,
     required PortalCredentials credentials,
+    required bool reconnect,
   }) async {
     var saved = 0;
     final stages = <String, Future<void> Function()>{
       'enrollment': () async {
         try {
-          final enrollment = (await _portal.getEnrollment())
+          final enrollment = (await _read(_portal.getEnrollment))
               .map(
                 (item) => item.copyWith(
                   subjectId: _mapSubject(item.code, item.name, subjects),
@@ -427,7 +560,9 @@ class AcademicSyncService implements AcademicHubActions {
             windowStart.day + 7 * weeks,
           );
           final slots =
-              (await _portal.getTimetable(from: windowStart, weeks: weeks))
+              (await _read(
+                    () => _portal.getTimetable(from: windowStart, weeks: weeks),
+                  ))
                   .map(
                     (item) => item.copyWith(
                       subjectId: _mapSubject(
@@ -477,15 +612,19 @@ class AcademicSyncService implements AcademicHubActions {
         var evaluationsVerified = false;
         var registrationsVerified = false;
         try {
-          evaluations.addAll(await _portal.getExams());
+          evaluations.addAll(await _read(_portal.getExams));
           evaluationsVerified = true;
         } on IntegrationException catch (error) {
           errors.add(error.userMessage);
         }
         try {
-          registrations.addAll(await _portal.getExamRegistrations());
+          registrations.addAll(await _read(_portal.getExamRegistrations));
           registrationsVerified = true;
         } on IntegrationException catch (error) {
+          await _database.saveCursor(
+            'academic_problem_examRegistrations',
+            DateTime.now().toUtc(),
+          );
           errors.add('Exam registrations: ${error.userMessage}');
         }
         if (evaluationsVerified) {
@@ -539,6 +678,11 @@ class AcademicSyncService implements AcademicHubActions {
             kind: AcademicRecordKind.examRegistration,
             records: records,
           );
+          await _database.clearCursor('academic_problem_examRegistrations');
+          await _database.saveCursor(
+            'academic_success_examRegistrations',
+            DateTime.now().toUtc(),
+          );
           final incomingKeys = records.map((record) => record.key).toSet();
           for (final removed in previousRegistrations.where(
             (record) => !incomingKeys.contains(record.key),
@@ -567,7 +711,7 @@ class AcademicSyncService implements AcademicHubActions {
         final grades = <GradeComponent>[];
         var gradesVerified = false;
         try {
-          grades.addAll(await _portal.getGrades());
+          grades.addAll(await _read(_portal.getGrades));
           gradesVerified = true;
         } on IntegrationException catch (error) {
           errors.add(error.userMessage);
@@ -605,7 +749,7 @@ class AcademicSyncService implements AcademicHubActions {
       },
       'history': () async {
         try {
-          final history = await _portal.getAcademicHistory();
+          final history = await _read(_portal.getAcademicHistory);
           final records = history.map((item) {
             final subjectId = _mapSubject(
               item.subjectCode ?? '',
@@ -647,7 +791,7 @@ class AcademicSyncService implements AcademicHubActions {
             for (final record in previous)
               record.externalId: AssessmentFormula.fromJson(record.payload),
           };
-          final formulas = (await _portal.getFucFormulas()).map((formula) {
+          final formulas = (await _read(_portal.getFucFormulas)).map((formula) {
             final mapped = formula.copyWith(
               subjectId: _mapSubject(
                 formula.subjectCode ?? '',
@@ -674,7 +818,7 @@ class AcademicSyncService implements AcademicHubActions {
       },
       'context': () async {
         try {
-          final profiles = await _portal.getFucProfiles();
+          final profiles = await _read(_portal.getFucProfiles);
           final records = profiles.map((profile) {
             final subjectId = _mapSubject(
               profile.subjectCode,
@@ -713,7 +857,7 @@ class AcademicSyncService implements AcademicHubActions {
             kind: AcademicRecordKind.portalNotification,
           );
           final previousKeys = previous.map((item) => item.key).toSet();
-          final notifications = await _portal.getNotifications();
+          final notifications = await _read(_portal.getNotifications);
           final records = notifications
               .map(
                 (item) => AcademicRecord(
@@ -763,7 +907,7 @@ class AcademicSyncService implements AcademicHubActions {
             kind: AcademicRecordKind.tuitionCharge,
           );
           final previousByKey = {for (final item in previous) item.key: item};
-          final charges = await _portal.getTuitionCharges();
+          final charges = await _read(_portal.getTuitionCharges);
           final records = charges.map((charge) {
             final title = [
               charge.title,
@@ -818,8 +962,10 @@ class AcademicSyncService implements AcademicHubActions {
       'absences': () async {
         try {
           final values =
-              (await _portal.getAbsences(
-                estimateTotals: force && onlyStages?.length == 1,
+              (await _read(
+                () => _portal.getAbsences(
+                  estimateTotals: force && onlyStages?.length == 1,
+                ),
               )).map((item) {
                 return item.copyWith(
                   subjectId: _mapSubject(
@@ -859,7 +1005,7 @@ class AcademicSyncService implements AcademicHubActions {
       },
       'schoolCalendar': () async {
         try {
-          final entries = await _portal.getSchoolCalendar();
+          final entries = await _read(_portal.getSchoolCalendar);
           final records = entries
               .map(
                 (item) => AcademicRecord(
@@ -892,7 +1038,7 @@ class AcademicSyncService implements AcademicHubActions {
       'summaries': () async {
         try {
           final jobs = await _database.readJobs();
-          final summaries = await _portal.getLessonSummaries();
+          final summaries = await _read(_portal.getLessonSummaries);
           final records = summaries.map((item) {
             final subjectId = _mapSubject(
               item.subjectCode,
@@ -995,6 +1141,14 @@ class AcademicSyncService implements AcademicHubActions {
       }
     }
 
+    if (!force) {
+      final refusal = await _database.readCursor('academic_authrefused_portal');
+      if (refusal != null &&
+          DateTime.now().toUtc().difference(refusal) <
+              const Duration(minutes: 5)) {
+        return 0;
+      }
+    }
     final pending = <String>[];
     for (final key in stages.keys) {
       if (onlyStages != null && !onlyStages.contains(key)) continue;
@@ -1009,13 +1163,20 @@ class AcademicSyncService implements AcademicHubActions {
           'academic_attempt_$cursorKey',
         );
         final now = DateTime.now().toUtc();
-        if ((success != null &&
+        final problem = await _database.readCursor(
+          'academic_problem_$cursorKey',
+        );
+        final unresolved =
+            problem != null && (success == null || !problem.isBefore(success));
+        if ((!unresolved &&
+                success != null &&
                 now.difference(success) < academicRefreshAge(key)) ||
-            (attempt != null &&
+            (!(reconnect && unresolved) &&
+                attempt != null &&
                 now.difference(attempt) < const Duration(minutes: 5))) {
           continue;
         }
-      } else if (!await _due(key, academicRefreshAge(key), force)) {
+      } else if (!await _due(key, academicRefreshAge(key), force, reconnect)) {
         continue;
       }
       pending.add(key);
@@ -1036,15 +1197,38 @@ class AcademicSyncService implements AcademicHubActions {
       }
     }
     _report(stage: 'Connecting to Portal', errors: errors);
+    _portalRefused = false;
+    final epoch = await _database.readCursor('account_epoch_academic');
     try {
-      await _portal.authenticate(credentials);
-    } catch (_) {
+      final reusable =
+          _sessionOwner == credentials.username && _sessionEpoch == epoch;
+      if (!reusable || !await _read(_portal.validateSession)) {
+        _sessionOwner = null;
+        await _portal.authenticate(credentials);
+        _sessionOwner = credentials.username;
+        _sessionEpoch = epoch;
+      }
+      await _database.clearCursor('academic_authrefused_portal');
+    } catch (error) {
+      _sessionOwner = null;
+      if (error is IntegrationException && !error.retryable) {
+        await _database.saveCursor(
+          'academic_authrefused_portal',
+          DateTime.now().toUtc(),
+        );
+      }
       for (final key in pending) {
         await failed(key);
       }
       rethrow;
     }
     while (pending.isNotEmpty) {
+      if (_portalRefused || !_online()) {
+        for (final skipped in pending) {
+          await failed(skipped);
+        }
+        break;
+      }
       // Re-evaluate focus between requests. In-flight requests finish normally.
       final priorities = academicStagePriority(focusedSection);
       pending.sort(
@@ -1083,6 +1267,13 @@ class AcademicSyncService implements AcademicHubActions {
           );
         }
       } else {
+        if (_portalRefused) {
+          _sessionOwner = null;
+          await _database.saveCursor(
+            'academic_authrefused_portal',
+            DateTime.now().toUtc(),
+          );
+        }
         await failed(key);
         for (var i = before; i < errors.length; i++) {
           errors[i] = 'Portal $key: ${errors[i]}';
@@ -1152,10 +1343,9 @@ class AcademicSyncService implements AcademicHubActions {
       );
     }
 
-    final bundle = await _moodle.synchronize(
-      token,
-      since: since,
-      onCourses: saveCourses,
+    final bundle = await _read(
+      () => _moodle.synchronize(token, since: since, onCourses: saveCourses),
+      portal: false,
     );
     await saveCourses(bundle.courses);
 
@@ -1667,24 +1857,29 @@ class AcademicSyncService implements AcademicHubActions {
     EvaluationEvent event,
     Iterable<ExamRegistration> registrations,
   ) {
-    for (final registration in registrations) {
-      if (registration.externalId == event.externalId) return registration;
-    }
-    final eventCode = SubjectMapper.normalize(event.subjectCode ?? '');
-    final eventName = SubjectMapper.normalize(event.subjectName ?? '');
-    final eventType = SubjectMapper.normalize(event.type);
-    for (final registration in registrations) {
-      final sameSubject =
-          (eventCode.isNotEmpty &&
-              SubjectMapper.normalize(registration.subjectCode) == eventCode) ||
-          (eventName.isNotEmpty &&
-              SubjectMapper.normalize(registration.subjectName) == eventName);
-      if (sameSubject &&
-          SubjectMapper.normalize(registration.examType) == eventType) {
-        return registration;
-      }
-    }
-    return null;
+    final exact = registrations
+        .where(
+          (r) =>
+              event.externalId.isNotEmpty && r.externalId == event.externalId,
+        )
+        .toList();
+    if (exact.isNotEmpty) return exact.length == 1 ? exact.single : null;
+    // A student can take the same course exam in several periods. A name or
+    // type alone is never proof of a particular registration.
+    final code = SubjectMapper.normalize(event.subjectCode ?? '');
+    final type = SubjectMapper.normalize(event.type);
+    if (code.isEmpty || type.isEmpty) return null;
+    final start = event.start.toLocal();
+    final matches = registrations.where((r) {
+      final exam = r.examAt?.toLocal();
+      return exam != null &&
+          exam.year == start.year &&
+          exam.month == start.month &&
+          exam.day == start.day &&
+          SubjectMapper.normalize(r.subjectCode) == code &&
+          SubjectMapper.normalize(r.examType) == type;
+    }).toList();
+    return matches.length == 1 ? matches.single : null;
   }
 
   AcademicRecord _enrollmentRecord(EnrollmentSubject item) => AcademicRecord(
@@ -1794,6 +1989,7 @@ class AcademicRefreshState {
 Duration academicRefreshAge(String stage) => switch (stage) {
   'timetable' ||
   'exams' ||
+  'examRegistrations' ||
   'notices' ||
   'absences' => const Duration(minutes: 30),
   'grades' || 'finance' => const Duration(hours: 6),
@@ -1832,7 +2028,7 @@ Set<String> academicStagesForSection(int section) => switch (section) {
   1 => <String>{},
   2 => {'exams', 'moodle'},
   3 => {'absences'},
-  4 => {'grades', 'history', 'enrollment', 'formulas'},
+  4 => {'grades', 'history', 'enrollment', 'formulas', 'exams'},
   5 => {'finance'},
   6 => {'schoolCalendar'},
   _ => <String>{},

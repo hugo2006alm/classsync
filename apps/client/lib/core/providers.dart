@@ -1,6 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 
+import '../features/sync/lecture_connectivity.dart';
+
 import '../domain/academic/academic_models.dart';
 import '../domain/academic/academic_hub_models.dart';
 import '../domain/academic/portal_record_validation.dart';
@@ -118,6 +120,8 @@ final Provider<AcademicSyncService> academicSyncServiceProvider =
         credentials: ref.watch(credentialStoreProvider),
         portal: ref.watch(portalClientProvider),
         moodle: ref.watch(moodleClientProvider),
+        networkAvailable: () =>
+            ref.read(lectureOfflineProvider).valueOrNull != true,
         notifications: ref.watch(notificationServiceProvider),
         synchronizeTasks: () =>
             ref.read(deviceSyncServiceProvider).synchronize(),

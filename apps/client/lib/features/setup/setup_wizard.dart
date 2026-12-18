@@ -563,7 +563,7 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
   Widget _academicConnections() => _StepBody(
     eyebrow: 'ACADEMIC SOURCES · OPTIONAL',
     icon: Icons.school_outlined,
-    title: 'Bring the official context with you.',
+    title: 'Connect your academic sources.',
     description:
         'Optional: import your timetable and grades. Tasks and manual assessments work without ISEP.',
     child: Column(
@@ -571,7 +571,7 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
         SwitchListTile(
           title: const Text('Use ISEP Portal and Moodle'),
           subtitle: const Text(
-            'Import timetable, exams, grades, assignments, and other ISEP data.',
+            'See your timetable and grades from Portal, and assignments from Moodle. You can connect later.',
           ),
           value: _academicIntegrationsEnabled,
           onChanged: (value) =>
