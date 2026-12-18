@@ -68,7 +68,8 @@ class SyncCoordinator extends base.SyncCoordinator {
     }
 
     final current = await _database.readJob(jobId);
-    if (current?.subjectId == subject.notionId) {
+    if (current?.subjectId == subject.notionId &&
+        current?.replacementPending != true) {
       await _retagLectureTasks(jobId, subject);
     }
   }

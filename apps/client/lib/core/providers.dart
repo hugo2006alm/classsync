@@ -206,7 +206,9 @@ class NotionLibraryData {
   final Map<String, AcademicSubject> subjects;
 }
 
-final notionLibraryProvider = FutureProvider<NotionLibraryData>((ref) async {
+final _notionLibraryBaseProvider = FutureProvider<NotionLibraryData>((
+  ref,
+) async {
   final settings = await ref.watch(settingsProvider.future);
   final token = await ref
       .watch(credentialStoreProvider)
@@ -228,21 +230,71 @@ final notionLibraryProvider = FutureProvider<NotionLibraryData>((ref) async {
   );
 });
 
+final retiredNotionPageProvider = StreamProvider<Set<String>>(
+  (ref) => ref.watch(databaseProvider).watchRetiredNotionPages(),
+);
+
+/// Old and not-yet-published pages are hidden from Library and class summaries
+/// even if a cached remote response still lists them.
+final hiddenNotionPagesProvider = FutureProvider<Set<String>>((ref) async {
+  final jobState = ref.watch(syncJobsProvider);
+  final retiredState = ref.watch(retiredNotionPageProvider);
+  final jobsFuture = jobState.hasValue
+      ? null
+      : ref.watch(syncJobsProvider.future);
+  final retiredFuture = retiredState.hasValue
+      ? null
+      : ref.watch(retiredNotionPageProvider.future);
+  final jobs = jobState.valueOrNull ?? await jobsFuture!;
+  final retired = retiredState.valueOrNull ?? await retiredFuture!;
+  return {
+    ...retired,
+    for (final job in jobs)
+      if (job.summaryReplacement case final journal?) ...{
+        notionPageIdentity(journal.oldPageId),
+        if (!journal.published && journal.newPageId != null)
+          notionPageIdentity(journal.newPageId!),
+      },
+  };
+});
+
+final notionLibraryProvider = FutureProvider<NotionLibraryData>((ref) async {
+  final baseFuture = ref.watch(_notionLibraryBaseProvider.future);
+  final hiddenFuture = ref.watch(hiddenNotionPagesProvider.future);
+  final base = await baseFuture;
+  final hidden = await hiddenFuture;
+  return NotionLibraryData(
+    subjects: base.subjects,
+    summaries: base.summaries
+        .where((row) => !hidden.contains(notionPageIdentity(row.id)))
+        .toList(),
+  );
+});
+
+void refreshNotionLists(WidgetRef ref) {
+  ref.invalidate(_notionLibraryBaseProvider);
+  ref.invalidate(_notionSubjectSummariesBaseProvider);
+}
+
 final notionPageContentProvider =
     FutureProvider.family<List<NotionContentBlock>, String>((
       ref,
       pageId,
     ) async {
-      final token = await ref
-          .watch(credentialStoreProvider)
-          .read(CredentialKey.notionToken);
+      final hiddenFuture = ref.watch(hiddenNotionPagesProvider.future);
+      final credentialStore = ref.watch(credentialStoreProvider);
+      final notion = ref.watch(notionClientProvider);
+      if ((await hiddenFuture).contains(notionPageIdentity(pageId))) {
+        throw StateError(
+          'This summary is being replaced or has already been archived.',
+        );
+      }
+      final token = await credentialStore.read(CredentialKey.notionToken);
       if (token == null) throw StateError('Connect Notion first.');
-      return ref
-          .watch(notionClientProvider)
-          .readPageContent(token: token, pageId: pageId);
+      return notion.readPageContent(token: token, pageId: pageId);
     });
 
-final notionSubjectSummariesProvider =
+final _notionSubjectSummariesBaseProvider =
     FutureProvider.family<List<NotionSummaryRecord>, String>((
       ref,
       subjectId,
@@ -265,6 +317,22 @@ final notionSubjectSummariesProvider =
             dataSourceId: summariesId,
             subjectId: subjectId,
           );
+    });
+
+final notionSubjectSummariesProvider =
+    FutureProvider.family<List<NotionSummaryRecord>, String>((
+      ref,
+      subjectId,
+    ) async {
+      final pagesFuture = ref.watch(
+        _notionSubjectSummariesBaseProvider(subjectId).future,
+      );
+      final hiddenFuture = ref.watch(hiddenNotionPagesProvider.future);
+      final pages = await pagesFuture;
+      final hidden = await hiddenFuture;
+      return pages
+          .where((row) => !hidden.contains(notionPageIdentity(row.id)))
+          .toList();
     });
 
 final syncJobsProvider = StreamProvider<List<SyncJob>>(

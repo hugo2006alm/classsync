@@ -1,9 +1,114 @@
 import 'package:classsync/core/integrations/notion/notion_client.dart';
+import 'package:classsync/core/integrations/integration_exception.dart';
 import 'package:classsync/domain/academic/academic_models.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test(
+    'archival is scoped, recoverable, and does not send a Trash flag',
+    () async {
+      final writes = <RequestOptions>[];
+      var archived = false;
+      var wrongParent = true;
+      var hasManagedMarker = false;
+      final dio = Dio(BaseOptions(baseUrl: 'https://api.notion.com/v1'));
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) {
+            if (request.path.startsWith('/blocks/')) {
+              handler.resolve(
+                Response<Map<String, dynamic>>(
+                  requestOptions: request,
+                  statusCode: 200,
+                  data: {
+                    'has_more': false,
+                    'results': [
+                      if (hasManagedMarker)
+                        {
+                          'type': 'paragraph',
+                          'paragraph': {
+                            'rich_text': [
+                              {
+                                'href':
+                                    'https://classsync.invalid/generated/a123000000000000/1/1',
+                              },
+                            ],
+                          },
+                        },
+                    ],
+                  },
+                ),
+              );
+              return;
+            }
+            final id = request.path.split('/').last;
+            if (request.method == 'PATCH') {
+              writes.add(request);
+              expect(id, 'old');
+              expect(request.headers['notion-version'], '2026-12-01');
+              expect(request.data, {'is_archived': true});
+              archived = true;
+            }
+            handler.resolve(
+              Response<Map<String, dynamic>>(
+                requestOptions: request,
+                statusCode: 200,
+                data: {
+                  'object': 'page',
+                  'id': id,
+                  'in_trash': false,
+                  'is_archived': id == 'old' && archived,
+                  'parent': {
+                    'type': 'data_source_id',
+                    'data_source_id': id == 'old' && wrongParent
+                        ? 'wrong-source'
+                        : 'right-source',
+                  },
+                  'properties': {
+                    'Fireflies ID': {
+                      'rich_text': [
+                        {'plain_text': 'recording'},
+                      ],
+                    },
+                  },
+                },
+              ),
+            );
+          },
+        ),
+      );
+      final notion = NotionClient(dio: dio);
+      Future<void> run(String old, String newlyWritten) =>
+          notion.archiveSupersededSummary(
+            token: 'fixture',
+            oldPageId: old,
+            publishedPageId: newlyWritten,
+            dataSourceId: 'right-source',
+            firefliesId: 'recording',
+          );
+      await expectLater(
+        run('old', 'old'),
+        throwsA(isA<IntegrationException>()),
+      );
+      await expectLater(
+        run('old', 'new'),
+        throwsA(isA<IntegrationException>()),
+      );
+      expect(writes, isEmpty);
+      wrongParent = false;
+      await expectLater(
+        run('old', 'new'),
+        throwsA(isA<IntegrationException>()),
+      );
+      expect(writes, isEmpty);
+      hasManagedMarker = true;
+      await run('old', 'new');
+      await run('old', 'new');
+      expect(writes, hasLength(1));
+    },
+  );
+
   test('summary append retries a transient first-page conflict', () async {
     var patchCalls = 0;
     final dio = Dio(BaseOptions(baseUrl: 'https://api.notion.com/v1'));

@@ -278,3 +278,18 @@ You may use and improve it while retaining the copyright and license notice in
 copies or substantial portions. See [CONTRIBUTING.md](CONTRIBUTING.md) for pull
 requests and [SECURITY.md](SECURITY.md) for private vulnerability reports.
 Published releases can be checked in the app without a GitHub token.
+
+
+### Replacing a published summary
+
+**Change class** or **Regenerate summary** creates a replacement in the linked
+Notion summaries database. ClassSync hides the old summary while doing this, but
+does not archive it until the replacement has been published and verified. If
+archiving fails, the new summary stays available and the recording offers
+**Retry Notion archive**. If processing fails before creating a replacement,
+**Restore previous summary** opens the earlier result again without changing Notion.
+A Fireflies-backed recording can be read on demand without storing its transcript.
+
+The **Tasks** view gives verified Moodle deadlines priority. AI lecture suggestions
+and completed or dismissed actions are separate; **Keep task** moves a reviewed
+suggestion into your task list.

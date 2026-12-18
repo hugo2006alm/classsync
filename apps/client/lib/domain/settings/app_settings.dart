@@ -20,8 +20,8 @@ const geminiTextModels = <GeminiModelOption>[
   ),
   GeminiModelOption(
     id: 'gemini-3.7-flash',
-    label: 'Gemini 3.7 Flash',
-    description: 'Previous high-quality Flash model.',
+    label: 'Gemini 3.7 Flash → 3.8',
+    description: 'Google routes this older model ID to Gemini 3.8 Flash.',
   ),
   GeminiModelOption(
     id: 'gemini-3.6-flash',

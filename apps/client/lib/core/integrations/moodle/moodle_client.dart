@@ -42,11 +42,13 @@ class MoodleSyncBundle {
     required this.courses,
     required this.assignments,
     required this.announcements,
+    this.announcementsVerified = true,
   });
 
   final List<MoodleCourse> courses;
   final List<MoodleAssignment> assignments;
   final List<MoodleAnnouncement> announcements;
+  final bool announcementsVerified;
 }
 
 class MoodleClient {
@@ -178,41 +180,88 @@ class MoodleClient {
           'courseids[$index]': ids[index],
       },
     );
+    if (assignmentsJson is! Map || assignmentsJson['courses'] is! List) {
+      throw const IntegrationException(
+        integration: 'Moodle',
+        code: 'invalid_assignments_response',
+        userMessage:
+            'Moodle did not confirm the assignment list. Your saved deadlines were kept.',
+        retryable: false,
+      );
+    }
     final assignments = decodeAssignments(
       assignmentsJson,
       baseUrl: _dio.options.baseUrl,
       since: since,
     ).take(300).toList();
-    final assignmentsWithStatus = <MoodleAssignment>[];
-    for (final assignment in assignments) {
+    // A due date is primary; optional per-assignment reads must not spend
+    // minutes hydrating every deadline from past semesters.
+    final now = DateTime.now();
+    final close =
+        assignments
+            .where(
+              (entry) =>
+                  entry.dueAt.isAfter(now.subtract(const Duration(days: 1))) &&
+                  entry.dueAt.isBefore(now.add(const Duration(days: 21))),
+            )
+            .toList()
+          ..sort((a, b) => a.dueAt.compareTo(b.dueAt));
+    final statusEntries = close.take(12).toList();
+    final statuses = <String, MoodleAssignment>{};
+    Future<void> readStatus(MoodleAssignment assignment) async {
       try {
         final status = await _call(
           token,
           'mod_assign_get_submission_status',
           parameters: {'assignid': int.parse(assignment.externalId)},
+          maxAttempts: 1,
+          timeout: const Duration(seconds: 5),
         );
-        assignmentsWithStatus.add(
-          assignment.copyWith(submissionState: decodeSubmissionState(status)),
+        statuses[assignment.externalId] = assignment.copyWith(
+          submissionState: decodeSubmissionState(status),
         );
       } on IntegrationException catch (error) {
-        if (error.code == 'invalidtoken') rethrow;
-        // Some student token roles omit submission-status permission. The due
-        // date remains useful and an unknown state is safer than an inference.
-        assignmentsWithStatus.add(assignment);
+        if (error.code == 'invalidtoken' ||
+            error.code == 'invalid_credentials') {
+          rethrow;
+        }
       }
     }
-    final forumsJson = await _call(
-      token,
-      'mod_forum_get_forums_by_courses',
-      parameters: {
-        for (var index = 0; index < ids.length; index++)
-          'courseids[$index]': ids[index],
-      },
-    );
+
+    for (var start = 0; start < statusEntries.length; start += 3) {
+      await Future.wait(statusEntries.skip(start).take(3).map(readStatus));
+    }
+    final assignmentsWithStatus = [
+      for (final entry in assignments) statuses[entry.externalId] ?? entry,
+    ];
+    dynamic forumsJson;
+    try {
+      forumsJson = await _call(
+        token,
+        'mod_forum_get_forums_by_courses',
+        parameters: {
+          for (var index = 0; index < ids.length; index++)
+            'courseids[$index]': ids[index],
+        },
+        maxAttempts: 1,
+        timeout: const Duration(seconds: 8),
+      );
+    } on IntegrationException catch (error) {
+      if (error.code == 'invalidtoken' || error.code == 'invalid_credentials') {
+        rethrow;
+      }
+      return MoodleSyncBundle(
+        courses: courses,
+        assignments: assignmentsWithStatus,
+        announcements: const [],
+        announcementsVerified: false,
+      );
+    }
     final newsForums = _asList(
       forumsJson,
     ).where((item) => item['type'] == 'news').take(100).toList();
     final announcements = <MoodleAnnouncement>[];
+    var announcementsVerified = true;
     for (final forum in newsForums) {
       final forumId = forum['id'];
       if (forumId is! num) continue;
@@ -228,7 +277,11 @@ class MoodleClient {
           },
         );
       } on IntegrationException catch (error) {
-        if (error.code == 'invalidtoken') rethrow;
+        if (error.code == 'invalidtoken' ||
+            error.code == 'invalid_credentials') {
+          rethrow;
+        }
+        announcementsVerified = false;
         // A deleted or inaccessible news forum must not invalidate courses and
         // assignment deadlines that were already fetched successfully.
         continue;
@@ -246,6 +299,7 @@ class MoodleClient {
       courses: courses,
       assignments: assignmentsWithStatus,
       announcements: announcements.take(300).toList(),
+      announcementsVerified: announcementsVerified,
     );
   }
 
@@ -253,9 +307,11 @@ class MoodleClient {
     String token,
     String function, {
     Map<String, dynamic> parameters = const {},
+    int maxAttempts = 3,
+    Duration? timeout,
   }) async {
     final endpoint = _trustedEndpoint('/webservice/rest/server.php');
-    for (var attempt = 1; attempt <= 3; attempt++) {
+    for (var attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
         final response = await _dio.get<dynamic>(
           endpoint.toString(),
@@ -265,7 +321,10 @@ class MoodleClient {
             'moodlewsrestformat': 'json',
             ...parameters,
           },
-          options: Options(responseType: ResponseType.stream),
+          options: Options(
+            responseType: ResponseType.stream,
+            receiveTimeout: timeout,
+          ),
         );
         final bytes = await readBoundedResponse(
           response.data,
@@ -293,7 +352,7 @@ class MoodleClient {
           retryable: false,
         );
       } on DioException catch (error) {
-        if (attempt == 3) {
+        if (attempt == maxAttempts) {
           throw IntegrationException.fromDio('Moodle', error);
         }
         await Future<void>.delayed(Duration(milliseconds: 250 * attempt));

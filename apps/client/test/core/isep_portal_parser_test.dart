@@ -967,6 +967,75 @@ void main() {
     },
   );
 
+  test(
+    'exam calendar and registrations use distinct authenticated feature links',
+    () async {
+      var authenticated = false;
+      final paths = <String>[];
+      final dio = Dio(
+        BaseOptions(baseUrl: 'https://portal.isep.ipp.pt/intranet/'),
+      );
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) {
+            if (request.method == 'POST') {
+              authenticated = true;
+              handler.resolve(
+                _htmlResponse(request, '''
+          <h1>Área do aluno</h1>
+          <a href="areapessoal/estudante.aspx">Ficha Aluno</a>
+          <a href="registo.aspx" aria-label="Minhas inscrições em exames">Registo</a>
+          <a href="calendario.aspx" aria-label="Calendário de Exames">Calendário</a>
+        '''),
+              );
+              return;
+            }
+            if (!authenticated) {
+              handler.resolve(
+                _htmlResponse(
+                  request,
+                  '<input type="hidden" name="__VIEWSTATE" value="state">'
+                  '<input id="ContentPlaceHolderMain_txtLoginISEP">'
+                  '<input type="password">',
+                ),
+              );
+              return;
+            }
+            paths.add(request.uri.path);
+            if (request.path.endsWith('calendario.aspx')) {
+              handler.resolve(
+                _htmlResponse(request, '''
+          <table><tr><th>Unidade Curricular</th><th>Código</th><th>Data</th><th>Hora</th><th>Época</th></tr>
+          <tr><td>Estruturas de Dados</td><td>EDAD</td><td>20/01/2027</td><td>09:30</td><td>Normal</td></tr></table>
+        '''),
+              );
+            } else {
+              expect(request.path, endsWith('registo.aspx'));
+              handler.resolve(
+                _htmlResponse(
+                  request,
+                  '<div>Neste momento não existe nenhum período de inscrição em exames.</div>',
+                ),
+              );
+            }
+          },
+        ),
+      );
+      final client = IsepPortalClient(dio: dio);
+      await client.authenticate(
+        const PortalCredentials(username: 'fixture', password: 'fixture'),
+      );
+      final exams = await client.getExams();
+      expect(exams.single.subjectCode, 'EDAD');
+      expect(exams.single.registrationState.name, 'unknown');
+      expect(await client.getExamRegistrations(), isEmpty);
+      expect(paths.map((path) => path.split('/').last), [
+        'calendario.aspx',
+        'registo.aspx',
+      ]);
+    },
+  );
+
   test('bounds Portal response bodies', () async {
     var authenticated = false;
     final dio = Dio(

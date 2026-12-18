@@ -23,11 +23,13 @@ class AtlasHeading extends StatelessWidget {
     required this.folio,
     required this.title,
     this.subtitle,
+    this.compact = false,
     super.key,
   });
   final AtlasFolio folio;
   final String title;
   final String? subtitle;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -59,9 +61,17 @@ class AtlasHeading extends StatelessWidget {
                 Padding(
                   padding: EdgeInsetsDirectional.fromSTEB(
                     spacious ? 26 : 18,
-                    spacious ? 20 : 15,
+                    compact
+                        ? 9
+                        : spacious
+                        ? 20
+                        : 15,
                     spacious ? 184 : 63,
-                    spacious ? 22 : 16,
+                    compact
+                        ? 9
+                        : spacious
+                        ? 22
+                        : 16,
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -74,13 +84,13 @@ class AtlasHeading extends StatelessWidget {
                           fontWeight: FontWeight.w700,
                         ),
                       ),
-                      const SizedBox(height: 8),
+                      SizedBox(height: compact ? 3 : 8),
                       Semantics(
                         header: true,
                         child: Text(
                           title,
                           style:
-                              (spacious
+                              (spacious && !compact
                                       ? text.headlineLarge
                                       : text.headlineSmall)
                                   ?.copyWith(

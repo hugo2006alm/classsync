@@ -442,7 +442,7 @@ void main() {
   });
 
   test(
-    'regeneration updates the existing Notion page without duplication',
+    'regeneration publishes a replacement and archives exactly the previous page',
     () async {
       await coordinator.run(SyncReason.manual);
       var job = (await database.watchJobs().first).single;
@@ -453,34 +453,143 @@ void main() {
       expect(job.status, SyncJobStatus.success);
       expect(job.reprocessMode, isNull);
       expect(gemini.summaryCalls, 2);
-      expect(notion.createCalls, 1);
+      expect(notion.createCalls, 2);
       expect(notion.contentCalls, 2);
+      expect(notion.archives, ['notion-page']);
+      expect(job.notionPageId, 'notion-page-2');
+      expect(job.summaryReplacement, isNull);
     },
   );
 
-  test('changing an AI subject replaces the existing Notion summary', () async {
-    await coordinator.run(SyncReason.manual);
-    var job = (await database.readJobs()).single;
-    final corrected = AcademicSubject(
-      notionId: 'subject-corrected',
-      name: 'Lógica',
-      year: '3º Ano',
-      semester: '1º Semestre',
-      status: 'In progress',
-      lastSyncedAt: DateTime.utc(2026, 9, 5),
-    );
-    await database.replaceSubjects([notion.subject, corrected]);
+  test(
+    'changing a class regenerates into the selected class before archiving',
+    () async {
+      await coordinator.run(SyncReason.manual);
+      var job = (await database.readJobs()).single;
+      final corrected = AcademicSubject(
+        notionId: 'subject-corrected',
+        name: 'Lógica',
+        year: '3º Ano',
+        semester: '1º Semestre',
+        status: 'In progress',
+        lastSyncedAt: DateTime.utc(2026, 9, 5),
+      );
+      await database.replaceSubjects([notion.subject, corrected]);
 
-    await coordinator.confirmSubject(job.id, corrected);
+      final original = job.summaryJson;
+      notion.beforeContent = () async {
+        final preparing = (await database.readJob(job.id))!;
+        expect(preparing.notionPageId, isNull);
+        expect(preparing.replacementPending, isTrue);
+        expect(preparing.summaryReplacement?.oldSummaryJson, original);
+        expect(notion.archives, isEmpty);
+      };
+      notion.beforeArchive = () async {
+        final published = (await database.readJob(job.id))!;
+        expect(published.notionPageId, 'notion-page-2');
+        expect(published.status, SyncJobStatus.success);
+        expect(published.summaryReplacement?.published, isTrue);
+      };
+      await coordinator.confirmSubject(job.id, corrected);
 
-    job = (await database.readJob(job.id))!;
-    expect(job.status, SyncJobStatus.success);
-    expect(job.subjectId, corrected.notionId);
-    expect(job.classificationConfidence, isNull);
-    expect(gemini.summaryCalls, 2);
-    expect(notion.createCalls, 1);
-    expect(notion.replaceCalls, 1);
-  });
+      job = (await database.readJob(job.id))!;
+      expect(job.status, SyncJobStatus.success);
+      expect(job.subjectId, corrected.notionId);
+      expect(notion.replacementClass, corrected.notionId);
+      expect(job.classificationConfidence, isNull);
+      expect(gemini.summaryCalls, 2);
+      expect(notion.createCalls, 2);
+      expect(notion.replaceCalls, 0);
+      expect(notion.archives, ['notion-page']);
+    },
+  );
+
+  test(
+    'lost create response is reconciled after restart without another POST',
+    () async {
+      await coordinator.run(SyncReason.manual);
+      final job = (await database.readJobs()).single;
+      notion.loseReplacementResponse = true;
+      await coordinator.regenerateSummary(job.id);
+      final failed = (await database.readJob(job.id))!;
+      expect(failed.replacementPending, isTrue);
+      expect(failed.summaryReplacement?.createAttempted, isTrue);
+      expect(failed.notionPageId, isNull);
+      expect(notion.archives, isEmpty);
+      expect(notion.createCalls, 2);
+      final restarted = SyncCoordinator(
+        database: database,
+        credentials: _FakeCredentials(),
+        fireflies: fireflies,
+        gemini: gemini,
+        notion: notion,
+        relay: relay,
+      );
+      await restarted.retryJob(job.id);
+      expect(notion.createCalls, 2);
+      expect(notion.archives, ['notion-page']);
+      final completed = (await database.readJob(job.id))!;
+      expect(completed.notionPageId, 'notion-page-2');
+      expect(completed.summaryReplacement, isNull);
+    },
+  );
+
+  test(
+    'unverified original stays intact and can be restored explicitly',
+    () async {
+      await coordinator.run(SyncReason.manual);
+      final job = (await database.readJobs()).single;
+      notion.rejectOwnership = true;
+      await coordinator.regenerateSummary(job.id);
+      final blocked = (await database.readJob(job.id))!;
+      expect(blocked.notionPageId, isNull);
+      expect(blocked.summaryReplacement?.oldSummaryJson, job.summaryJson);
+      expect(notion.createCalls, 1);
+      expect(notion.archives, isEmpty);
+      await coordinator.restorePreviousSummary(job.id);
+      final restored = (await database.readJob(job.id))!;
+      expect(restored.notionPageId, job.notionPageId);
+      expect(restored.summaryJson, job.summaryJson);
+      expect(restored.summaryReplacement, isNull);
+    },
+  );
+
+  test(
+    'archive failure leaves replacement published and is independently retryable',
+    () async {
+      await coordinator.run(SyncReason.manual);
+      final job = (await database.readJobs()).single;
+      notion.failArchive = true;
+      await coordinator.regenerateSummary(job.id);
+      final published = (await database.readJob(job.id))!;
+      expect(published.status, SyncJobStatus.success);
+      expect(published.notionPageId, 'notion-page-2');
+      expect(published.summaryReplacement?.published, isTrue);
+      expect(notion.archives, isEmpty);
+      notion.failArchive = false;
+      await coordinator.retryPreviousSummaryArchive(job.id);
+      expect(notion.archives, ['notion-page']);
+      expect((await database.readJob(job.id))!.summaryReplacement, isNull);
+      expect(notion.createCalls, 2);
+      await coordinator.regenerateSummary(job.id);
+      expect(notion.archives, ['notion-page', 'notion-page-2']);
+      expect((await database.readJob(job.id))!.notionPageId, 'notion-page-3');
+    },
+  );
+
+  test(
+    'foreground transcript read does not alter retention or publish',
+    () async {
+      await coordinator.run(SyncReason.manual);
+      final job = (await database.readJobs()).single;
+      expect(job.transcriptJson, isNull);
+      final read = await coordinator.readTranscriptForDisplay(job.id);
+      expect(read.plainText, isNotEmpty);
+      expect((await database.readJob(job.id))!.transcriptJson, isNull);
+      expect(notion.createCalls, 1);
+      expect(gemini.summaryCalls, 1);
+    },
+  );
 
   test('relay and polling discovery merge to one durable job', () async {
     relay.events = [
@@ -846,6 +955,68 @@ class _FakeNotion extends NotionClient {
   var failNextContentAppend = false;
   var failQuery = false;
   Future<void> Function()? beforeContent;
+  Future<void> Function()? beforeArchive;
+  final archives = <String>[];
+  final replacementDrafts = <String, NotionPageRef>{};
+  var loseReplacementResponse = false;
+  var failArchive = false;
+  var rejectOwnership = false;
+  String? replacementClass;
+  static const _fakeFailure = IntegrationException(
+    integration: 'Notion',
+    code: 'fake_unavailable',
+    userMessage: 'Synthetic Notion failure',
+    retryable: true,
+  );
+
+  @override
+  Future<void> validateReplacementSource({
+    required String token,
+    required String pageId,
+    required String dataSourceId,
+    required String firefliesId,
+  }) async {
+    expect(dataSourceId, 'summaries-db');
+    if (rejectOwnership) throw _fakeFailure;
+  }
+
+  @override
+  Future<void> validateReplacementCandidate({
+    required String token,
+    required String pageId,
+    required String dataSourceId,
+    required String marker,
+    required String firefliesId,
+    required String subjectId,
+  }) async {
+    expect(replacementDrafts[marker]?.id, pageId);
+    expect(replacementClass, subjectId);
+  }
+
+  @override
+  Future<void> promoteReplacementPage({
+    required String token,
+    required String pageId,
+    required String dataSourceId,
+    required String marker,
+    required String firefliesId,
+  }) async {
+    expect(replacementDrafts[marker]?.id, pageId);
+  }
+
+  @override
+  Future<void> archiveSupersededSummary({
+    required String token,
+    required String oldPageId,
+    required String publishedPageId,
+    required String dataSourceId,
+    required String firefliesId,
+  }) async {
+    await beforeArchive?.call();
+    expect(publishedPageId, isNot(oldPageId));
+    if (failArchive) throw _fakeFailure;
+    archives.add(oldPageId);
+  }
 
   @override
   Future<List<AcademicSubject>> querySubjects({
@@ -868,7 +1039,7 @@ class _FakeNotion extends NotionClient {
     required String token,
     required String dataSourceId,
     required String firefliesId,
-  }) async => existing;
+  }) async => replacementDrafts[firefliesId] ?? existing;
 
   @override
   Future<NotionPageRef> createSummaryPage({
@@ -881,10 +1052,17 @@ class _FakeNotion extends NotionClient {
     required bool includeMetadata,
   }) async {
     createCalls += 1;
-    return const NotionPageRef(
-      id: 'notion-page',
-      url: 'https://notion.so/notion-page',
-    );
+    final id = createCalls == 1 ? 'notion-page' : 'notion-page-$createCalls';
+    final ref = NotionPageRef(id: id, url: 'https://notion.so/$id');
+    if (firefliesId.startsWith('classsync-replacement:')) {
+      replacementDrafts[firefliesId] = ref;
+      replacementClass = subjectId;
+      if (loseReplacementResponse) {
+        loseReplacementResponse = false;
+        throw _fakeFailure;
+      }
+    }
+    return ref;
   }
 
   @override

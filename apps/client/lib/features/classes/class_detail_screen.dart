@@ -170,8 +170,7 @@ class ClassDetailScreen extends ConsumerWidget {
               title: 'Could not load Notion summaries',
               message: notionValue.error.toString(),
               action: FilledButton.icon(
-                onPressed: () =>
-                    ref.invalidate(notionSubjectSummariesProvider(subjectId)),
+                onPressed: () => refreshNotionLists(ref),
                 icon: const Icon(Icons.refresh_rounded, size: 18),
                 label: const Text('Try again'),
               ),
@@ -336,8 +335,8 @@ List<_RecentSummary> _recentSummaries(
         ...jobs
             .where(
               (job) =>
-                  job.summaryJson != null ||
-                  job.summaryTitle != null ||
+                  (!job.replacementPending &&
+                      (job.summaryJson != null || job.summaryTitle != null)) ||
                   job.notionPageId != null,
             )
             .map(_RecentSummary.fromJob),

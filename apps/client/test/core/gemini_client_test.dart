@@ -38,7 +38,7 @@ void main() {
         model: 'gemini-3.8-flash',
       );
 
-      expect(selected, 'gemini-3.7-flash');
+      expect(selected, 'gemini-3.8-flash');
       expect(requests, hasLength(1));
       expect(requests.single.method, 'GET');
       expect(requests.single.path, '/v1beta/models');
@@ -48,14 +48,23 @@ void main() {
   );
 
   test(
-    'temporarily unavailable model falls back once and caches success',
+    'saved 3.7 Detailed/PT-PT retries canonical 3.8 then a distinct lower-cost model',
     () async {
       final paths = <String>[];
+      final delays = <Duration>[];
       final client = GeminiClient(
+        jitter: (_) => 50,
+        delay: (duration) async => delays.add(duration),
         dio: _stubDio((options, handler) {
           paths.add(options.path);
           expect(options.headers['x-goog-api-key'], 'test-key');
           expect(options.uri.queryParameters, isNot(contains('key')));
+          if (options.method == 'GET') {
+            handler.resolve(
+              _models(options, ['gemini-3.7-flash', 'gemini-3.5-flash-lite']),
+            );
+            return;
+          }
           if (options.path.contains('gemini-3.8-flash')) {
             handler.reject(
               _apiError(options, 503, 'UNAVAILABLE', 'Overloaded'),
@@ -64,30 +73,116 @@ void main() {
           }
           final body = options.data as Map<String, dynamic>;
           final config = body['generationConfig'] as Map<String, dynamic>;
-          expect(config, isNot(contains('temperature')));
-          expect(config['thinkingConfig'], {'thinkingLevel': 'low'});
-          handler.resolve(_classificationResponse(options));
+          expect(config['thinkingConfig'], {'thinkingLevel': 'minimal'});
+          expect(jsonEncode(body), contains('Portuguese (Portugal)'));
+          handler.resolve(_summaryResponse(options));
         }),
       );
-
-      await client.classify(
-        apiKey: 'test-key',
-        model: 'gemini-3.8-flash',
-        transcript: _transcript,
-        subjects: [_subject],
+      final settings = AppSettings.defaults.copyWith(
+        summaryModel: 'gemini-3.7-flash',
+        classificationModel: 'gemini-3.5-flash-lite',
+        summaryLanguage: 'Portuguese (Portugal)',
+        summaryDetail: SummaryDetail.detailed,
+        autoClassifyThreshold: .85,
+        reviewThreshold: .6,
       );
-      await client.classify(
-        apiKey: 'test-key',
-        model: 'gemini-3.8-flash',
-        transcript: _transcript,
-        subjects: [_subject],
-      );
-
+      for (var i = 0; i < 2; i++) {
+        final result = await client.summarizeResumable(
+          apiKey: 'test-key',
+          model: settings.summaryModel,
+          transcript: _transcript,
+          subject: _subject,
+          settings: settings,
+        );
+        expect(result.sections, isNotEmpty);
+      }
+      expect(delays, [const Duration(milliseconds: 500)]);
       expect(paths, [
         '/v1beta/models/gemini-3.8-flash:generateContent',
-        '/v1beta/models/gemini-3.7-flash:generateContent',
-        '/v1beta/models/gemini-3.7-flash:generateContent',
+        '/v1beta/models/gemini-3.8-flash:generateContent',
+        '/v1beta/models',
+        '/v1beta/models/gemini-3.5-flash-lite:generateContent',
+        '/v1beta/models/gemini-3.5-flash-lite:generateContent',
       ]);
+    },
+  );
+
+  test(
+    '3.5 Flash-Lite classification recovers once with lower-cost 3.1',
+    () async {
+      final models = <String>[];
+      final client = GeminiClient(
+        delay: (_) async {},
+        dio: _stubDio((request, handler) {
+          if (request.method == 'GET') {
+            handler.resolve(_models(request, ['gemini-3.1-flash-lite']));
+            return;
+          }
+          models.add(request.path);
+          if (request.path.contains('gemini-3.5-flash-lite')) {
+            handler.reject(_apiError(request, 503, 'UNAVAILABLE', 'Busy'));
+          } else {
+            handler.resolve(_classificationResponse(request));
+          }
+        }),
+      );
+      final result = await client.classify(
+        apiKey: 'test-key',
+        model: 'gemini-3.5-flash-lite',
+        transcript: _transcript,
+        subjects: [_subject],
+      );
+      expect(result.subjectId, _subject.notionId);
+      expect(models.map((line) => line.split('/').last.split(':').first), [
+        'gemini-3.5-flash-lite',
+        'gemini-3.5-flash-lite',
+        'gemini-3.1-flash-lite',
+      ]);
+    },
+  );
+
+  test(
+    'a long Gemini Retry-After is handed to the queue without another request',
+    () async {
+      var count = 0;
+      final client = GeminiClient(
+        delay: (_) async => fail('Should not sleep inside the integration'),
+        dio: _stubDio((options, handler) {
+          count++;
+          handler.reject(
+            _apiError(
+              options,
+              503,
+              'UNAVAILABLE',
+              'Capacity',
+              details: [
+                {
+                  '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+                  'retryDelay': '17s',
+                },
+              ],
+            ),
+          );
+        }),
+      );
+      await expectLater(
+        client.classify(
+          apiKey: 'test-key',
+          model: 'gemini-3.8-flash',
+          transcript: _transcript,
+          subjects: [_subject],
+        ),
+        throwsA(
+          isA<IntegrationException>()
+              .having((error) => error.code, 'code', 'capacity_unavailable')
+              .having(
+                (error) => error.retryAfter,
+                'deadline',
+                const Duration(seconds: 17),
+              ),
+        ),
+      );
+      expect(count, 1);
     },
   );
 
@@ -104,7 +199,7 @@ void main() {
               data: {
                 'models': [
                   {
-                    'name': 'models/gemini-3.6-flash',
+                    'name': 'models/gemini-3.5-flash-lite',
                     'supportedGenerationMethods': ['generateContent'],
                   },
                 ],
@@ -133,7 +228,7 @@ void main() {
     expect(paths, [
       '/v1beta/models/gemini-3.8-flash:generateContent',
       '/v1beta/models',
-      '/v1beta/models/gemini-3.6-flash:generateContent',
+      '/v1beta/models/gemini-3.5-flash-lite:generateContent',
     ]);
   });
 
@@ -311,7 +406,7 @@ void main() {
     final required = (schema['required'] as List<dynamic>).cast<String>();
 
     expect(config['maxOutputTokens'], 16384);
-    expect(config, isNot(contains('thinkingConfig')));
+    expect(config['thinkingConfig'], {'thinkingLevel': 'minimal'});
     expect(prompt, contains("teacher's original topic order"));
     expect(prompt, contains('every substantive teaching point'));
     expect(prompt, contains('questionsAndAnswers'));
@@ -345,6 +440,23 @@ Dio _stubDio(
   dio.interceptors.add(InterceptorsWrapper(onRequest: onRequest));
   return dio;
 }
+
+Response<Map<String, dynamic>> _models(
+  RequestOptions options,
+  List<String> names,
+) => Response<Map<String, dynamic>>(
+  requestOptions: options,
+  statusCode: 200,
+  data: {
+    'models': [
+      for (final name in names)
+        {
+          'name': 'models/$name',
+          'supportedGenerationMethods': ['generateContent'],
+        },
+    ],
+  },
+);
 
 DioException _apiError(
   RequestOptions options,

@@ -32,16 +32,6 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
   _TimetableView? _timetableView;
   String? _lastVisit;
 
-  static const _sectionLabels = {
-    0: 'Timetable',
-    1: 'Tasks',
-    2: 'Evaluations',
-    3: 'Absences',
-    4: 'Grades & progress',
-    5: 'Finance',
-    6: 'School calendar',
-  };
-
   @override
   void initState() {
     super.initState();
@@ -124,7 +114,8 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
         const AcademicRefreshState();
     final freshnessStage = switch (_section) {
       0 => 'timetable',
-      2 => 'exams',
+      1 => 'moodle',
+      2 => 'examSchedule',
       3 => 'absences',
       4 => 'grades',
       5 => 'finance',
@@ -145,7 +136,7 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
     return PageFrame(
       folio: AtlasFolio.academic,
       title: 'Academic',
-      subtitle: 'Your week, rooms and deadlines',
+      compactHeading: true,
       actions: [
         if (integrationsEnabled)
           OutlinedButton.icon(
@@ -187,59 +178,6 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
               ),
               const SizedBox(height: 12),
             ],
-            Row(
-              children: [
-                Icon(
-                  refresh.running
-                      ? Icons.sync_rounded
-                      : _section == 1
-                      ? Icons.offline_pin_outlined
-                      : health?.updated != null
-                      ? Icons.cloud_done_outlined
-                      : Icons.schedule_rounded,
-                  size: 15,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    _section == 1
-                        ? 'Stored locally · Available offline'
-                        : '${_section == 2 ? 'Portal exams' : 'ISEP Portal'} · ${health == null
-                              ? 'Reading saved copy'
-                              : refresh.running && freshnessStage != null && (refresh.stage == null || refresh.stage == 'Connecting to Portal' || academicStagesForSection(_section).contains(refresh.stage))
-                              ? (health.updated == null ? 'Checking source' : 'Updating saved copy')
-                              : _healthLabel(health)}',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            if (integrationsEnabled && _section != 1)
-              _SourceDetails(
-                section: _section,
-                week: _weekStart,
-                running: refresh,
-                onReloadAll: _reloadAll,
-              ),
-            if (!refresh.running && refresh.errors.isNotEmpty)
-              ExpansionTile(
-                tilePadding: EdgeInsets.zero,
-                leading: const Icon(Icons.info_outline),
-                title: Text(
-                  '${refresh.errors.length} update ${refresh.errors.length == 1 ? 'issue' : 'issues'}',
-                ),
-                subtitle: const Text(
-                  'Cached data stays available. Open for details.',
-                ),
-                children: [
-                  for (final error in refresh.errors)
-                    ListTile(title: Text(error)),
-                ],
-              ),
-            const SizedBox(height: 16),
             _AcademicSectionNavigation(
               selected: _section,
               integrationsEnabled: integrationsEnabled,
@@ -248,28 +186,38 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
                 setState(() => _section = value);
               },
             ),
-            const SizedBox(height: 22),
-            SectionHeader(
-              _sectionLabels[_section]!,
-              action: integrationsEnabled
-                  ? Tooltip(
-                      message: 'Reload ${_sectionLabels[_section]} only',
-                      child: IconButton(
-                        onPressed: refresh.running
-                            ? null
-                            : _reloadCurrentSection,
-                        icon: refresh.running
-                            ? const SizedBox.square(
-                                dimension: 18,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : const Icon(Icons.refresh_rounded),
+            const SizedBox(height: 8),
+            if (integrationsEnabled &&
+                (_section != 1 || connections?.moodleConfigured == true))
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      refresh.running &&
+                              freshnessStage != null &&
+                              (refresh.stage == null ||
+                                  refresh.stage == 'Connecting to Portal' ||
+                                  academicStagesForSection(
+                                    _section,
+                                  ).contains(refresh.stage))
+                          ? 'Checking source…'
+                          : health == null
+                          ? 'Opening saved copy…'
+                          : _healthLabel(health),
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
                       ),
-                    )
-                  : null,
-            ),
+                    ),
+                  ),
+                  _SourceDetails(
+                    section: _section,
+                    week: _weekStart,
+                    running: refresh,
+                    onReloadAll: _reloadAll,
+                  ),
+                ],
+              ),
+            const SizedBox(height: 8),
             switch (_section) {
               0 =>
                 connections?.portalConfigured == false
@@ -367,7 +315,7 @@ class _SourceDetails extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     const labels = {
       'timetable': 'Portal timetable',
-      'exams': 'Portal exam schedule and registration check',
+      'examSchedule': 'Portal exam schedule',
       'examRegistrations': 'Portal registration list',
       'moodle': 'Moodle assignments',
       'absences': 'Portal attendance',
@@ -379,39 +327,76 @@ class _SourceDetails extends ConsumerWidget {
       'schoolCalendar': 'Portal school calendar',
     };
     final stages = academicStagesForSection(section);
-    final keys = [...stages, if (stages.contains('exams')) 'examRegistrations'];
-    return ExpansionTile(
-      tilePadding: EdgeInsets.zero,
-      title: const Text('Sources and freshness'),
-      subtitle: running.running
-          ? Text('Updating ${running.stage ?? 'sources'} in the background')
-          : null,
-      children: [
-        for (final key in keys)
-          Consumer(
-            builder: (context, ref, _) {
-              final status = ref
-                  .watch(
-                    academicSectionHealthProvider(
-                      key == 'timetable' ? academicWeekKey(week) : key,
-                    ),
-                  )
-                  .valueOrNull;
-              return ListTile(
-                dense: true,
-                title: Text(labels[key] ?? key),
-                subtitle: Text(
-                  status == null ? 'Reading saved copy' : _healthLabel(status),
+    final keys = [
+      for (final stage in stages) stage == 'exams' ? 'examSchedule' : stage,
+      if (stages.contains('exams')) 'examRegistrations',
+    ];
+    return IconButton(
+      tooltip: 'Sources and freshness',
+      icon: Badge(
+        isLabelVisible: !running.running && running.errors.isNotEmpty,
+        child: const Icon(Icons.info_outline_rounded),
+      ),
+      onPressed: () => showModalBottomSheet<void>(
+        context: context,
+        useSafeArea: true,
+        isScrollControlled: true,
+        showDragHandle: true,
+        builder: (context) => SafeArea(
+          top: false,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height * .75,
+            ),
+            child: ListView(
+              shrinkWrap: true,
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              children: [
+                SectionHeader('Sources and freshness'),
+                for (final key in keys)
+                  Consumer(
+                    builder: (context, ref, _) {
+                      final status = ref
+                          .watch(
+                            academicSectionHealthProvider(
+                              key == 'timetable' ? academicWeekKey(week) : key,
+                            ),
+                          )
+                          .valueOrNull;
+                      return ListTile(
+                        dense: true,
+                        title: Text(labels[key] ?? key),
+                        subtitle: Text(
+                          status == null
+                              ? 'Reading saved copy'
+                              : _healthLabel(status),
+                        ),
+                      );
+                    },
+                  ),
+                if (!running.running && running.errors.isNotEmpty)
+                  ExpansionTile(
+                    title: const Text('Refresh details'),
+                    children: [
+                      for (final error in running.errors)
+                        ListTile(dense: true, title: Text(error)),
+                    ],
+                  ),
+                TextButton.icon(
+                  onPressed: running.running
+                      ? null
+                      : () {
+                          Navigator.pop(context);
+                          onReloadAll();
+                        },
+                  icon: const Icon(Icons.sync),
+                  label: const Text('Refresh all sources'),
                 ),
-              );
-            },
+              ],
+            ),
           ),
-        TextButton.icon(
-          onPressed: running.running ? null : onReloadAll,
-          icon: const Icon(Icons.sync),
-          label: const Text('Refresh all sources'),
         ),
-      ],
+      ),
     );
   }
 }
@@ -527,64 +512,111 @@ class _TasksSection extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final now = DateTime.now();
+    final upcoming =
+        records
+            .where(
+              (record) =>
+                  record.kind == AcademicRecordKind.evaluation &&
+                  record.source == AcademicSource.moodle &&
+                  record.startsAt?.isAfter(
+                        now.subtract(const Duration(days: 1)),
+                      ) ==
+                      true &&
+                  !const {
+                    'submitted',
+                    'graded',
+                  }.contains(record.payload['submissionState']),
+            )
+            .toList()
+          ..sort((a, b) => a.startsAt!.compareTo(b.startsAt!));
     final taskRecords = records
         .where((record) => record.kind == AcademicRecordKind.lectureTask)
         .toList();
-    taskRecords.sort((a, b) {
-      final status = _taskStatusPriority(
-        a.payload['status'],
-      ).compareTo(_taskStatusPriority(b.payload['status']));
-      if (status != 0) return status;
-      return (a.startsAt ?? DateTime(9999)).compareTo(
-        b.startsAt ?? DateTime(9999),
-      );
-    });
-    if (taskRecords.isEmpty) {
-      return const EmptyState(
-        icon: Icons.task_alt_rounded,
-        title: 'No lecture actions yet',
-        message:
-            'Explicit assignments and deadlines appear here after a lecture is summarized. Ambiguous items wait for your review.',
-      );
+    final kept = <AcademicRecord>[];
+    final suggestions = <AcademicRecord>[];
+    final archived = <AcademicRecord>[];
+    for (final record in taskRecords) {
+      final task = LectureTask.fromJson(record.payload);
+      if (task.status != LectureTaskStatus.pending) {
+        archived.add(record);
+      } else if (task.sourceLectureId.isEmpty ||
+          record.payload['userEdited'] == true ||
+          record.payload['confirmedByUser'] == true) {
+        kept.add(record);
+      } else {
+        suggestions.add(record);
+      }
     }
-    final grouped = groupBy(
-      taskRecords,
-      (record) => record.payload['subjectName'] as String? ?? 'Other',
-    );
+    int byDate(AcademicRecord a, AcademicRecord b) =>
+        (a.startsAt ?? DateTime(9999)).compareTo(b.startsAt ?? DateTime(9999));
+    kept.sort(byDate);
+    suggestions.sort(byDate);
+    archived.sort((a, b) {
+      final statusOrder =
+          (a.payload['status'] == LectureTaskStatus.completed.name ? 0 : 1)
+              .compareTo(
+                b.payload['status'] == LectureTaskStatus.completed.name ? 0 : 1,
+              );
+      return statusOrder == 0 ? byDate(a, b) : statusOrder;
+    });
+    final config = ref.watch(academicConnectionStateProvider).valueOrNull;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const _Banner(
-          icon: Icons.fact_check_outlined,
-          text:
-              'Only explicit lecture instructions become tasks. Completing, dismissing, or editing one survives summary regeneration.',
-        ),
-        const SizedBox(height: 14),
-        for (final entry in grouped.entries) ...[
-          SectionHeader(entry.key),
-          Card(
-            child: Column(
-              children: [
-                for (final record in entry.value) _TaskTile(record: record),
-              ],
-            ),
+        SectionHeader('Upcoming tasks'),
+        if (upcoming.isEmpty && kept.isEmpty)
+          Text(
+            config?.moodleConfigured == true
+                ? 'No upcoming assignments in the saved Moodle copy.'
+                : 'Connect Moodle to see official deadlines. Lecture suggestions stay separate.',
           ),
-          const SizedBox(height: 14),
-        ],
+        for (final record in upcoming)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.assignment_outlined),
+            title: Text(record.title),
+            subtitle: Text(
+              'Moodle • ${DateFormat.MMMEd().add_Hm().format(record.startsAt!.toLocal())}',
+            ),
+            onTap: () {
+              final source = EvaluationEvent.fromJson(record.payload).provenance
+                  .where((entry) => entry.source == AcademicSource.moodle)
+                  .firstOrNull
+                  ?.url;
+              if (source != null) {
+                unawaited(
+                  ref.read(academicHubActionsProvider).openSource(source),
+                );
+              }
+            },
+          ),
+        for (final record in kept) _TaskTile(record: record),
+        if (suggestions.isNotEmpty)
+          ExpansionTile(
+            key: const ValueKey('lecture-suggestions'),
+            title: Text('Lecture suggestions (${suggestions.length})'),
+            subtitle: const Text('AI drafts; not Moodle deadlines'),
+            children: [
+              for (final record in suggestions)
+                _TaskTile(record: record, suggestion: true),
+            ],
+          ),
+        if (archived.isNotEmpty)
+          ExpansionTile(
+            title: Text('Completed and dismissed (${archived.length})'),
+            children: [
+              for (final record in archived) _TaskTile(record: record),
+            ],
+          ),
       ],
     );
   }
 }
 
-int _taskStatusPriority(Object? status) => switch (status) {
-  'pending' => 0,
-  'completed' => 1,
-  'dismissed' => 2,
-  _ => 0,
-};
-
 class _TaskTile extends ConsumerWidget {
-  const _TaskTile({required this.record});
+  const _TaskTile({required this.record, this.suggestion = false});
+  final bool suggestion;
   final AcademicRecord record;
 
   @override
@@ -615,7 +647,7 @@ class _TaskTile extends ConsumerWidget {
           if (task.dueAt != null)
             DateFormat.yMMMd().add_Hm().format(task.dueAt!),
           if (task.dueAt == null) 'No confirmed deadline',
-          if (task.needsReview) 'Needs review',
+          if (suggestion && task.needsReview) 'Needs review',
         ].join(' · '),
       ),
       childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
@@ -640,6 +672,14 @@ class _TaskTile extends ConsumerWidget {
         Wrap(
           spacing: 8,
           children: [
+            if (suggestion)
+              TextButton.icon(
+                onPressed: () => ref
+                    .read(academicHubActionsProvider)
+                    .updateLectureTask(record, confirm: true),
+                icon: const Icon(Icons.playlist_add_check_rounded),
+                label: const Text('Keep task'),
+              ),
             TextButton.icon(
               onPressed: () => _editTask(context, ref, record, task),
               icon: const Icon(Icons.edit_outlined),
@@ -866,7 +906,24 @@ class _AbsencesSection extends ConsumerWidget {
                 ? byPercentage
                 : a.subjectName.compareTo(b.subjectName);
           });
-    final withTotals = values.where((item) => item.percentage != null).length;
+    if (values.isEmpty) {
+      return const EmptyState(
+        icon: Icons.fact_check_outlined,
+        title: 'No absence records cached',
+        message:
+            'Refresh to check Portal. An empty cache does not mean you have zero absences.',
+      );
+    }
+    final withTotals = values
+        .where(
+          (item) => item.percentage != null && item.totalSource == 'portal',
+        )
+        .length;
+    final estimates = values
+        .where(
+          (item) => item.percentage != null && item.totalSource == 'timetable',
+        )
+        .length;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -882,17 +939,15 @@ class _AbsencesSection extends ConsumerWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        values.isEmpty
-                            ? 'No absences in the saved copy'
-                            : '${values.length} ${values.length == 1 ? 'subject' : 'subjects'} checked',
+                        '${values.length} ${values.length == 1 ? 'subject' : 'subjects'} checked',
                         style: Theme.of(context).textTheme.titleLarge,
                       ),
                       Text(
-                        values.isEmpty
-                            ? 'No attendance rows are stored for this source.'
-                            : withTotals == values.length
+                        withTotals == values.length
                             ? 'Each percentage uses all planned classes through the end of term.'
-                            : '$withTotals of ${values.length} subjects have a reliable full-term percentage.',
+                            : estimates > 0
+                            ? '$withTotals Portal totals • $estimates timetable estimates.'
+                            : 'Portal has not provided a full-term total for every subject.',
                       ),
                     ],
                   ),
@@ -912,24 +967,16 @@ class _AbsencesSection extends ConsumerWidget {
           ),
         ),
         const SizedBox(height: 12),
-        if (values.isEmpty)
-          const EmptyState(
-            icon: Icons.check_circle_outline_rounded,
-            title: 'No absence records cached',
-            message:
-                'Reload to read the student record. ClassSync only shows values reported by Portal.',
-          )
-        else
-          Card(
-            child: Column(
-              children: [
-                for (var index = 0; index < values.length; index++) ...[
-                  _AbsenceTile(value: values[index]),
-                  if (index < values.length - 1) const Divider(height: 1),
-                ],
+        Card(
+          child: Column(
+            children: [
+              for (var index = 0; index < values.length; index++) ...[
+                _AbsenceTile(value: values[index]),
+                if (index < values.length - 1) const Divider(height: 1),
               ],
-            ),
+            ],
           ),
+        ),
       ],
     );
   }
@@ -943,8 +990,12 @@ class _AbsenceTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final percentage = value.percentage;
     final unit = value.measuredInHours ? 'class hours' : 'classes';
-    final remaining = value.remainingTpPlAbsences;
-    final exceeded = value.exceededTpPlAbsences;
+    final verified = value.totalSource == 'portal';
+    final remaining = verified ? value.remainingTpPlAbsences : null;
+    final exceeded = verified ? value.exceededTpPlAbsences : null;
+    final percentageText = percentage == null
+        ? ''
+        : '${verified ? '' : '≈'}${percentage.toStringAsFixed(1)}%';
     final atLimit = exceeded == null && remaining == 0;
     final closeToLimit =
         exceeded == null &&
@@ -953,7 +1004,7 @@ class _AbsenceTile extends StatelessWidget {
         remaining <= 2;
     final details = percentage == null
         ? '${_compactNumber(value.absences)} absences · full-term total unavailable'
-        : '${_compactNumber(value.absences)} of ${_compactNumber(value.totalPlannedClasses!)} planned $unit · ${percentage.toStringAsFixed(1)}%';
+        : '${_compactNumber(value.absences)} of ${_compactNumber(value.totalPlannedClasses!)} planned $unit · $percentageText';
     final allowance = exceeded != null
         ? 'TP + PL absence limit exceeded by ${_compactNumber(exceeded)} $unit.'
         : atLimit
@@ -978,7 +1029,7 @@ class _AbsenceTile extends StatelessWidget {
                 ),
                 if (percentage != null)
                   Text(
-                    '${percentage.toStringAsFixed(1)}%',
+                    percentageText,
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
               ],
@@ -2207,7 +2258,11 @@ class _EvaluationSection extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final eventRecords = records
-        .where((item) => item.kind == AcademicRecordKind.evaluation)
+        .where(
+          (item) =>
+              item.kind == AcademicRecordKind.evaluation &&
+              item.source != AcademicSource.moodle,
+        )
         .toList();
     final events =
         EvaluationMerger.merge([

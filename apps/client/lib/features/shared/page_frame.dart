@@ -11,6 +11,7 @@ class PageFrame extends StatelessWidget {
     this.subtitle,
     this.folio,
     this.actions = const [],
+    this.compactHeading = false,
     this.maxWidth = 1160,
   });
 
@@ -18,6 +19,7 @@ class PageFrame extends StatelessWidget {
   final String? subtitle;
   final AtlasFolio? folio;
   final List<Widget> actions;
+  final bool compactHeading;
   final Widget child;
   final double maxWidth;
 
@@ -33,6 +35,7 @@ class PageFrame extends StatelessWidget {
               width: double.infinity,
               child: AtlasHeading(
                 folio: folio!,
+                compact: compactHeading,
                 title: title,
                 subtitle: subtitle,
               ),
@@ -73,7 +76,11 @@ class PageFrame extends StatelessWidget {
             child: Padding(
               padding: EdgeInsets.fromLTRB(
                 horizontalPadding,
-                compact ? 20 : 28,
+                compactHeading
+                    ? 12
+                    : compact
+                    ? 20
+                    : 28,
                 horizontalPadding,
                 0,
               ),
@@ -84,7 +91,7 @@ class PageFrame extends StatelessWidget {
                     if (compact || folio != null) ...[
                       heading,
                       if (actions.isNotEmpty) ...[
-                        const SizedBox(height: 14),
+                        SizedBox(height: compactHeading ? 6 : 14),
                         Wrap(spacing: 8, runSpacing: 8, children: actions),
                       ],
                     ] else
@@ -120,7 +127,7 @@ class PageFrame extends StatelessWidget {
           SliverPadding(
             padding: EdgeInsets.fromLTRB(
               horizontalPadding,
-              20,
+              compactHeading ? 10 : 20,
               horizontalPadding,
               32,
             ),

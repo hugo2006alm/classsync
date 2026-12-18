@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/integrations/integration_exception.dart';
 import '../../core/logging/redactor.dart';
 import '../../core/providers.dart';
 import '../../core/security/trusted_url_launcher.dart';
@@ -208,9 +209,10 @@ class _JobContent extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final offline = ref.watch(lectureOfflineProvider).valueOrNull == true;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final summary = job.summaryJson == null
+    final summary = job.summaryJson == null || job.replacementPending
         ? null
         : LectureSummary.decode(job.summaryJson!);
     final transcript = job.transcriptJson == null
@@ -224,7 +226,9 @@ class _JobContent extends ConsumerWidget {
         job.status == SyncJobStatus.failedTerminal ||
         stale;
     final canReprocess =
-        job.notionPageId != null && !job.isBusyAt(DateTime.now());
+        job.notionPageId != null &&
+        job.summaryReplacement == null &&
+        !job.isBusyAt(DateTime.now());
     final canDiscard = job.canDiscardAt(DateTime.now());
     final library = recordingLibraryLocation(job);
     final mainAction =
@@ -318,7 +322,7 @@ class _JobContent extends ConsumerWidget {
                           padding: const EdgeInsets.only(bottom: 8),
                           child: FilledButton.tonal(
                             onPressed: () =>
-                                _applySubject(context, ref, job, subject),
+                                applyRecordingClass(context, ref, job, subject),
                             child: Text(
                               '${candidate.subjectName} · ${(candidate.confidence * 100).round()}% match',
                             ),
@@ -326,7 +330,7 @@ class _JobContent extends ConsumerWidget {
                         ),
                       TextButton.icon(
                         onPressed: () =>
-                            _chooseSubject(context, ref, job, subjects),
+                            chooseRecordingClass(context, ref, job, subjects),
                         icon: const Icon(Icons.list_alt_rounded),
                         label: Text(
                           activeCandidates.isEmpty
@@ -346,6 +350,52 @@ class _JobContent extends ConsumerWidget {
                     ],
                   ],
                 ),
+              ),
+            ),
+          ),
+        if (job.summaryReplacement case final journal?)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                children: [
+                  Text(
+                    journal.published
+                        ? 'The replacement is ready; the old page still needs archiving.'
+                        : 'The old page stays in Notion while this replacement is pending.',
+                  ),
+                  if (journal.published ||
+                      (retryable &&
+                          !journal.createAttempted &&
+                          journal.newPageId == null))
+                    TextButton(
+                      onPressed: () async {
+                        final service = ref.read(syncCoordinatorProvider);
+                        try {
+                          if (journal.published) {
+                            await service.retryPreviousSummaryArchive(job.id);
+                          } else {
+                            await service.restorePreviousSummary(job.id);
+                          }
+                          if (context.mounted) refreshNotionLists(ref);
+                        } on IntegrationException catch (error) {
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text(error.userMessage)),
+                            );
+                          }
+                        }
+                      },
+                      child: Text(
+                        journal.published
+                            ? 'Retry Notion archive'
+                            : 'Restore previous summary',
+                      ),
+                    ),
+                ],
               ),
             ),
           ),
@@ -369,6 +419,14 @@ class _JobContent extends ConsumerWidget {
                 onPressed: () => _openUrl(context, url, trustedNotionHosts),
                 icon: const Icon(Icons.open_in_new_rounded),
                 label: const Text('Open in Notion'),
+              ),
+            if (browseTranscript == null && job.sourceType != 'manual')
+              OutlinedButton.icon(
+                onPressed: offline
+                    ? null
+                    : () => _showRemoteTranscript(context, job),
+                icon: const Icon(Icons.cloud_download_outlined),
+                label: const Text('Read from Fireflies'),
               ),
             if (browseTranscript != null)
               Tooltip(
@@ -404,9 +462,13 @@ class _JobContent extends ConsumerWidget {
                 icon: const Icon(Icons.open_in_new_rounded),
                 label: const Text('Fireflies'),
               ),
-            if (!review && subjects.isNotEmpty && !job.status.isProcessing)
+            if (!review &&
+                subjects.isNotEmpty &&
+                !job.status.isProcessing &&
+                job.summaryReplacement == null)
               TextButton(
-                onPressed: () => _chooseSubject(context, ref, job, subjects),
+                onPressed: () =>
+                    chooseRecordingClass(context, ref, job, subjects),
                 child: Text(
                   job.subjectId == null ? 'Choose class' : 'Change class',
                 ),
@@ -459,9 +521,9 @@ class _JobContent extends ConsumerWidget {
         else
           _ContentLabel(
             icon: Icons.cloud_outlined,
-            label: job.firefliesUrl == null
-                ? 'Transcript unavailable on this device'
-                : 'Transcript available in Fireflies',
+            label: job.sourceType == 'manual'
+                ? 'No transcript stored for this manual import'
+                : 'Transcript not stored on this device',
           ),
         const SizedBox(height: 24),
         const Divider(),
@@ -475,7 +537,7 @@ class _JobContent extends ConsumerWidget {
           _SummaryPreview(summary: summary, lectureTitle: job.title),
           const SizedBox(height: 24),
           const Divider(),
-        ] else if (job.hasPublishedSummary) ...[
+        ] else if (job.hasPublishedSummary && !job.replacementPending) ...[
           const SizedBox(height: 20),
           _ContentLabel(
             icon: Icons.cloud_outlined,
@@ -686,11 +748,74 @@ Future<void> _showFullTranscript(
   ),
 );
 
+final _remoteTranscriptProvider = FutureProvider.autoDispose
+    .family<LectureTranscript, String>(
+      (ref, jobId) =>
+          ref.watch(syncCoordinatorProvider).readTranscriptForDisplay(jobId),
+    );
+
+Future<void> _showRemoteTranscript(BuildContext context, SyncJob job) =>
+    showDialog<void>(
+      context: context,
+      useSafeArea: false,
+      builder: (context) =>
+          Dialog.fullscreen(child: _RemoteTranscriptReader(job: job)),
+    );
+
+class _RemoteTranscriptReader extends ConsumerWidget {
+  const _RemoteTranscriptReader({required this.job});
+  final SyncJob job;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final provider = _remoteTranscriptProvider(job.id);
+    return ref
+        .watch(provider)
+        .when(
+          data: (value) => _TranscriptReader(
+            title: job.title,
+            transcript: value.plainText,
+            remote: true,
+          ),
+          loading: () => Scaffold(
+            appBar: AppBar(title: const Text('Transcript')),
+            body: const Center(
+              child: CircularProgressIndicator(
+                semanticsLabel: 'Reading transcript from Fireflies',
+              ),
+            ),
+          ),
+          error: (error, stack) => Scaffold(
+            appBar: AppBar(title: const Text('Transcript')),
+            body: Padding(
+              padding: const EdgeInsets.all(24),
+              child: EmptyState(
+                icon: Icons.cloud_off_outlined,
+                title: 'Could not open this transcript',
+                message: error is IntegrationException
+                    ? error.userMessage
+                    : 'Fireflies could not return this recording.',
+                action: TextButton(
+                  onPressed: () => ref.invalidate(provider),
+                  child: const Text('Try again'),
+                ),
+              ),
+            ),
+          ),
+        );
+  }
+}
+
 class _TranscriptReader extends StatelessWidget {
-  const _TranscriptReader({required this.title, required this.transcript});
+  const _TranscriptReader({
+    required this.title,
+    required this.transcript,
+    this.remote = false,
+  });
 
   final String title;
   final String transcript;
+  final bool remote;
 
   static final _timedLine = RegExp(r'^\[(\d{2}:\d{2}:\d{2})\] ');
 
@@ -745,9 +870,13 @@ class _TranscriptReader extends StatelessWidget {
                       child: Text(title, style: theme.textTheme.headlineLarge),
                     ),
                     const SizedBox(height: 8),
-                    const _ContentLabel(
-                      icon: Icons.download_done_rounded,
-                      label: 'Transcript on this device',
+                    _ContentLabel(
+                      icon: remote
+                          ? Icons.cloud_outlined
+                          : Icons.download_done_rounded,
+                      label: remote
+                          ? 'Read from Fireflies • Not saved'
+                          : 'Transcript on this device',
                     ),
                     const SizedBox(height: 24),
                     const Divider(),
@@ -795,103 +924,6 @@ class _TranscriptReader extends StatelessWidget {
       ),
       TextSpan(text: line.substring(timestamp.end)),
     ];
-  }
-}
-
-Future<void> _chooseSubject(
-  BuildContext context,
-  WidgetRef ref,
-  SyncJob job,
-  List<AcademicSubject> subjects,
-) async {
-  if (subjects.isEmpty) return;
-  var selectedId = subjects.any((subject) => subject.notionId == job.subjectId)
-      ? job.subjectId!
-      : subjects.first.notionId;
-  final selected = await showDialog<AcademicSubject>(
-    context: context,
-    builder: (context) => StatefulBuilder(
-      builder: (context, setDialogState) => AlertDialog(
-        scrollable: true,
-        title: Text(job.subjectId == null ? 'Choose class' : 'Change class'),
-        content: SizedBox(
-          width: 480,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              DropdownButtonFormField<String>(
-                initialValue: selectedId,
-                isExpanded: true,
-                decoration: const InputDecoration(labelText: 'Active class'),
-                items: subjects
-                    .map(
-                      (subject) => DropdownMenuItem(
-                        value: subject.notionId,
-                        child: Text(
-                          subject.name,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    )
-                    .toList(),
-                onChanged: (value) {
-                  if (value != null) {
-                    setDialogState(() => selectedId = value);
-                  }
-                },
-              ),
-              if (job.notionPageId != null) ...[
-                const SizedBox(height: 14),
-                const Text(
-                  'Changing the class regenerates the summary and updates the existing Notion page without creating a duplicate.',
-                ),
-              ],
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed:
-                selectedId == job.subjectId &&
-                    (job.status == SyncJobStatus.success ||
-                        job.status == SyncJobStatus.duplicate)
-                ? null
-                : () => Navigator.pop(
-                    context,
-                    subjects.firstWhere(
-                      (subject) => subject.notionId == selectedId,
-                    ),
-                  ),
-            child: const Text('Use class'),
-          ),
-        ],
-      ),
-    ),
-  );
-  if (selected != null && context.mounted) {
-    await _applySubject(context, ref, job, selected);
-  }
-}
-
-Future<void> _applySubject(
-  BuildContext context,
-  WidgetRef ref,
-  SyncJob job,
-  AcademicSubject subject,
-) async {
-  try {
-    await ref.read(syncCoordinatorProvider).confirmSubject(job.id, subject);
-  } catch (error) {
-    if (context.mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('Could not update class: $error')));
-    }
   }
 }
 
@@ -965,8 +997,9 @@ Future<void> _confirmReprocess(
     builder: (context) => AlertDialog(
       title: const Text('Reprocess lecture?'),
       content: Text(
-        'ClassSync will $label and update the existing Notion page. '
-        'It will not create a duplicate.',
+        action == _RecordingAction.republish
+            ? 'ClassSync will $label on the existing page.'
+            : 'ClassSync will $label and publish a new page. The old page will be archived only after its replacement is ready.',
       ),
       actions: [
         TextButton(
@@ -980,7 +1013,7 @@ Future<void> _confirmReprocess(
       ],
     ),
   );
-  if (confirmed != true) return;
+  if (confirmed != true || !context.mounted) return;
   final coordinator = ref.read(syncCoordinatorProvider);
   try {
     switch (action) {
@@ -993,6 +1026,7 @@ Future<void> _confirmReprocess(
       case _RecordingAction.discard:
         throw ArgumentError.value(action);
     }
+    if (context.mounted) refreshNotionLists(ref);
   } catch (error) {
     if (context.mounted) {
       ScaffoldMessenger.of(

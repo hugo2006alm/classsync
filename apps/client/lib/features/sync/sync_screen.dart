@@ -497,7 +497,7 @@ class _JobRow extends ConsumerWidget {
       _ => null,
     };
     final available = [
-      if (job.summaryJson != null)
+      if (job.summaryJson != null && !job.replacementPending)
         'Local summary'
       else if (recordingLibraryLocation(job) != null || job.notionUrl != null)
         'Summary in Notion',
@@ -595,120 +595,11 @@ class _JobRow extends ConsumerWidget {
           context.push(location);
         }
       case _JobAction.changeSubject:
-        await _chooseSubject(context, ref, subjects);
+        await chooseRecordingClass(context, ref, job, subjects);
       case _JobAction.language:
         await _chooseLanguage(context, ref);
       case _JobAction.discard:
         await confirmDiscardRecording(context, ref, job);
-    }
-  }
-
-  Future<void> _chooseSubject(
-    BuildContext context,
-    WidgetRef ref,
-    List<AcademicSubject> subjects,
-  ) async {
-    if (subjects.isEmpty) return;
-    var selectedId =
-        subjects.any((subject) => subject.notionId == job.subjectId)
-        ? job.subjectId!
-        : subjects.first.notionId;
-    final selected = await showDialog<AcademicSubject>(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          final reconfirming = selectedId == job.subjectId;
-          return AlertDialog(
-            title: Text(
-              job.subjectId == null ? 'Choose class' : 'Change class',
-            ),
-            content: SizedBox(
-              width: 480,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  DropdownButtonFormField<String>(
-                    initialValue: selectedId,
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Active class',
-                    ),
-                    items: subjects
-                        .map(
-                          (subject) => DropdownMenuItem(
-                            value: subject.notionId,
-                            child: Text(
-                              subject.name,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (value) {
-                      if (value != null) {
-                        setDialogState(() => selectedId = value);
-                      }
-                    },
-                  ),
-                  if (job.notionPageId != null) ...[
-                    const SizedBox(height: 14),
-                    Text(
-                      reconfirming
-                          ? 'Using the current class again regenerates the summary with this class as authoritative and updates the existing Notion page.'
-                          : 'Changing the class regenerates the summary, updates the existing Notion page, and refreshes lecture tasks without creating a duplicate.',
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext),
-                child: const Text('Cancel'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(
-                  dialogContext,
-                  subjects.firstWhere(
-                    (subject) => subject.notionId == selectedId,
-                  ),
-                ),
-                child: Text(
-                  reconfirming && job.notionPageId != null
-                      ? 'Regenerate summary'
-                      : 'Use class',
-                ),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-    if (selected == null || !context.mounted) return;
-    final reconfirmed = selected.notionId == job.subjectId;
-    try {
-      await ref.read(syncCoordinatorProvider).confirmSubject(job.id, selected);
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            reconfirmed
-                ? 'Summary regenerated using ${selected.name} as the authoritative class.'
-                : 'Class changed to ${selected.name}.',
-          ),
-        ),
-      );
-    } on IntegrationException catch (error) {
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(error.userMessage)));
-    } catch (error) {
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('Could not update class: $error')));
     }
   }
 

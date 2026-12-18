@@ -7,6 +7,7 @@ import 'package:intl/intl.dart';
 
 import '../../core/integrations/notion/notion_client.dart';
 import '../../core/providers.dart';
+import '../../domain/sync/sync_models.dart';
 import '../../core/security/trusted_url_launcher.dart';
 import '../../domain/academic/academic_models.dart';
 import '../shared/page_frame.dart';
@@ -52,7 +53,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       subtitle: 'Notion lecture notebooks, organized by semester',
       actions: [
         OutlinedButton.icon(
-          onPressed: () => ref.invalidate(notionLibraryProvider),
+          onPressed: () => refreshNotionLists(ref),
           icon: const Icon(Icons.refresh_rounded, size: 18),
           label: const Text('Refresh'),
         ),
@@ -61,7 +62,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (error, stack) => _LibraryError(
           message: error.toString(),
-          onRetry: () => ref.invalidate(notionLibraryProvider),
+          onRetry: () => refreshNotionLists(ref),
         ),
         data: (data) => _body(data),
       ),
@@ -392,6 +393,8 @@ class LibraryDetailScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final content = ref.watch(notionPageContentProvider(pageId));
     final library = ref.watch(notionLibraryProvider).valueOrNull;
+    final hidden = ref.watch(hiddenNotionPagesProvider).valueOrNull;
+    final suppressed = hidden?.contains(notionPageIdentity(pageId)) == true;
     final current = library?.summaries
         .where((summary) => summary.id == pageId)
         .firstOrNull;
@@ -428,7 +431,7 @@ class LibraryDetailScreen extends ConsumerWidget {
               style: Theme.of(context).textTheme.titleMedium,
             ),
             actions: [
-              if (effectiveUrl != null)
+              if (effectiveUrl != null && !suppressed)
                 IconButton(
                   tooltip: 'Open in Notion',
                   onPressed: () async {
@@ -449,54 +452,68 @@ class LibraryDetailScreen extends ConsumerWidget {
             ],
           ),
           body: SafeArea(
-            child: content.when(
-              loading: () => const Center(child: CircularProgressIndicator()),
-              error: (error, stack) => Padding(
-                padding: const EdgeInsets.all(24),
-                child: _LibraryError(
-                  message: error.toString(),
-                  onRetry: () =>
-                      ref.invalidate(notionPageContentProvider(pageId)),
-                ),
-              ),
-              data: (blocks) => blocks.isEmpty
-                  ? const Padding(
-                      padding: EdgeInsets.all(24),
-                      child: _EmptyLibrary(
-                        message: 'This Notion page has no content yet.',
-                      ),
-                    )
-                  : Align(
-                      alignment: Alignment.topCenter,
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 740),
-                        child: ListView.builder(
-                          padding: const EdgeInsets.fromLTRB(24, 24, 24, 56),
-                          itemCount: blocks.length,
-                          itemBuilder: (context, index) => index == 0
-                              ? Column(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.stretch,
-                                  children: [
-                                    Text(
-                                      'Reading room',
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .labelLarge
-                                          ?.copyWith(
-                                            color: scheme.primary,
-                                            letterSpacing: 1.2,
-                                          ),
-                                    ),
-                                    const Divider(height: 24),
-                                    _NotionBlock(blocks.first),
-                                  ],
-                                )
-                              : _NotionBlock(blocks[index]),
-                        ),
+            child: suppressed
+                ? const Padding(
+                    padding: EdgeInsets.all(24),
+                    child: _EmptyLibrary(
+                      message:
+                          'This summary is being replaced or has been archived. Open the recording for its current status.',
+                    ),
+                  )
+                : content.when(
+                    loading: () =>
+                        const Center(child: CircularProgressIndicator()),
+                    error: (error, stack) => Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: _LibraryError(
+                        message: error.toString(),
+                        onRetry: () =>
+                            ref.invalidate(notionPageContentProvider(pageId)),
                       ),
                     ),
-            ),
+                    data: (blocks) => blocks.isEmpty
+                        ? const Padding(
+                            padding: EdgeInsets.all(24),
+                            child: _EmptyLibrary(
+                              message: 'This Notion page has no content yet.',
+                            ),
+                          )
+                        : Align(
+                            alignment: Alignment.topCenter,
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 740),
+                              child: ListView.builder(
+                                padding: const EdgeInsets.fromLTRB(
+                                  24,
+                                  24,
+                                  24,
+                                  56,
+                                ),
+                                itemCount: blocks.length,
+                                itemBuilder: (context, index) => index == 0
+                                    ? Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.stretch,
+                                        children: [
+                                          Text(
+                                            'Reading room',
+                                            style: Theme.of(context)
+                                                .textTheme
+                                                .labelLarge
+                                                ?.copyWith(
+                                                  color: scheme.primary,
+                                                  letterSpacing: 1.2,
+                                                ),
+                                          ),
+                                          const Divider(height: 24),
+                                          _NotionBlock(blocks.first),
+                                        ],
+                                      )
+                                    : _NotionBlock(blocks[index]),
+                              ),
+                            ),
+                          ),
+                  ),
           ),
           bottomNavigationBar:
               neighbours.previous == null && neighbours.next == null

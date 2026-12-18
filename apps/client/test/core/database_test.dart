@@ -53,7 +53,10 @@ void main() {
           title: 'Saved lecture',
           meetingDate: DateTime.utc(2026),
         );
-        // Recreate the complete previous schema by removing only the v9 column.
+        // Recreate the complete previous schema by removing the v9/v10 columns.
+        await upgraded.customStatement(
+          'ALTER TABLE sync_jobs DROP COLUMN summary_replacement_json',
+        );
         await upgraded.customStatement(
           'ALTER TABLE settings_records DROP COLUMN start_minimized',
         );
@@ -73,6 +76,65 @@ void main() {
         expect((await upgraded.readSettings()).startMinimized, isFalse);
       } finally {
         await upgraded.close();
+        await directory.delete(recursive: true);
+      }
+    },
+  );
+
+  test(
+    'v9 database opens with existing content and checkpoints survive a reopen',
+    () async {
+      final directory = await Directory.systemTemp.createTemp('classsync-v9-');
+      final file = File('${directory.path}/upgrade.sqlite');
+      var db = ClassSyncDatabase(NativeDatabase(file));
+      try {
+        await db.initialize();
+        await db.discoverJob(
+          id: 'old',
+          firefliesId: 'recording',
+          title: 'Saved',
+          meetingDate: DateTime.utc(2026),
+        );
+        await db.saveNotionPage(
+          'old',
+          'old-page',
+          'https://notion.so/old-page',
+        );
+        await db.saveSummary(
+          'old',
+          const LectureSummary(
+            title: 'Summary',
+            context: 'Retained',
+            sections: [],
+          ),
+        );
+        final before = (await db.readJob('old'))!;
+        await db.customStatement(
+          'ALTER TABLE sync_jobs DROP COLUMN summary_replacement_json',
+        );
+        await db.customStatement('PRAGMA user_version=9');
+        await db.close();
+        db = ClassSyncDatabase(NativeDatabase(file));
+        final migrated = (await db.readJob('old'))!;
+        expect(migrated.summaryJson, before.summaryJson);
+        await db.beginSummaryReplacement(migrated, 'summaries');
+        var journal = (await db.readJob('old'))!.summaryReplacement!;
+        await db.checkpointSummaryReplacement(
+          'old',
+          journal,
+          newPageId: 'candidate',
+        );
+        await db.close();
+        db = ClassSyncDatabase(NativeDatabase(file));
+        final reopened = (await db.readJob('old'))!;
+        expect(reopened.notionPageId, isNull);
+        journal = reopened.summaryReplacement!;
+        expect(journal.oldPageId, 'old-page');
+        expect(journal.oldSummaryJson, before.summaryJson);
+        expect(journal.newPageId, 'candidate');
+        expect(journal.createAttempted, isTrue);
+      } finally {
+        await db.close();
         await directory.delete(recursive: true);
       }
     },
@@ -264,54 +326,68 @@ void main() {
     expect(job.nextRetryAt, isNull);
   });
 
-  test('manual subject change invalidates derived content safely', () async {
-    await database.discoverJob(
-      id: 'manual-subject',
-      firefliesId: 'meeting-manual',
-      title: 'Lecture',
-      meetingDate: DateTime.utc(2026),
-    );
-    await database.saveClassification(
-      'manual-subject',
-      const ClassificationResult(
-        decision: ClassificationDecision.match,
-        subjectId: 'old',
-        subjectName: 'Old subject',
-        confidence: 0.98,
-        candidates: [],
-        reasoningSummary: [],
-      ),
-    );
-    await database.saveSummary(
-      'manual-subject',
-      const LectureSummary(title: 'Old summary', context: '', sections: []),
-    );
-    await database.saveNotionPage(
-      'manual-subject',
-      'page-id',
-      'https://notion.so/page-id',
-    );
-    await database.setJobStatus(
-      'manual-subject',
-      SyncJobStatus.success,
-      'Published',
-      terminal: true,
-    );
+  test(
+    'published replacement stores prior content but clears active pointers',
+    () async {
+      await database.discoverJob(
+        id: 'manual-subject',
+        firefliesId: 'meeting-manual',
+        title: 'Lecture',
+        meetingDate: DateTime.utc(2026),
+      );
+      await database.saveClassification(
+        'manual-subject',
+        const ClassificationResult(
+          decision: ClassificationDecision.match,
+          subjectId: 'old',
+          subjectName: 'Old subject',
+          confidence: 0.98,
+          candidates: [],
+          reasoningSummary: [],
+        ),
+      );
+      await database.saveSummary(
+        'manual-subject',
+        const LectureSummary(title: 'Old summary', context: '', sections: []),
+      );
+      await database.saveNotionPage(
+        'manual-subject',
+        'page-id',
+        'https://notion.so/page-id',
+      );
+      await database.setJobStatus(
+        'manual-subject',
+        SyncJobStatus.success,
+        'Published',
+        terminal: true,
+      );
 
-    await database.prepareManualSubject(
-      'manual-subject',
-      _subject('new', 'In progress'),
-    );
+      final original = (await database.readJob('manual-subject'))!;
+      await database.beginSummaryReplacement(
+        original,
+        'summaries-source',
+        subject: _subject('new', 'In progress'),
+      );
 
-    final job = (await database.readJob('manual-subject'))!;
-    expect(job.status, SyncJobStatus.queued);
-    expect(job.subjectId, 'new');
-    expect(job.classificationConfidence, isNull);
-    expect(job.classificationCandidatesJson, isNull);
-    expect(job.summaryJson, isNull);
-    expect(job.reprocessMode, 'replace');
-    expect(job.notionPageId, 'page-id');
-  });
+      final job = (await database.readJob('manual-subject'))!;
+      expect(job.status, SyncJobStatus.queued);
+      expect(job.subjectId, 'new');
+      expect(job.classificationConfidence, isNull);
+      expect(job.classificationCandidatesJson, isNull);
+      expect(job.summaryJson, isNull);
+      expect(job.reprocessMode, 'replacement');
+      expect(job.notionPageId, isNull);
+      expect(job.notionUrl, isNull);
+      expect(job.summaryReplacement?.oldPageId, 'page-id');
+      expect(job.summaryReplacement?.oldSummaryJson, original.summaryJson);
+      final outdatedCheckpoint = job.summaryReplacement!;
+      await database.purgeStoredContent();
+      await database.checkpointSummaryReplacement(job.id, outdatedCheckpoint);
+      final purged = (await database.readJob(job.id))!;
+      expect(purged.summaryReplacement?.oldPageId, 'page-id');
+      expect(purged.summaryReplacement?.oldSummaryJson, isNull);
+    },
+  );
 
   test(
     'active lease excludes another worker and expired lease recovers',

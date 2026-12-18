@@ -38,6 +38,7 @@ abstract interface class AcademicHubActions {
     DateTime? dueAt,
     bool clearDueAt,
     LectureTaskStatus? status,
+    bool confirm = false,
   });
   Future<void> markPortalNotificationRead(AcademicRecord record);
   Future<void> setAcademicUpdateNotifications(String source, bool enabled);
