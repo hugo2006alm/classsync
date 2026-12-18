@@ -110,7 +110,7 @@ void main() {
     await tester.tap(find.text('Algorithms & Graph Theory'));
     await tester.pumpAndSettle();
     expect(router.routeInformationProvider.value.uri.path, '/classes/sub-alg');
-    await tester.tap(find.byTooltip('More destinations'));
+    await tester.tap(find.byKey(const ValueKey('navigation-more')));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(ListTile, 'Settings'));
     await tester.pumpAndSettle();

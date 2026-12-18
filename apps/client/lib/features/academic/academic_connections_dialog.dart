@@ -47,6 +47,7 @@ class _AcademicConnectionsDialogState
   final _otherPassword = TextEditingController();
   late bool _portalConfigured = widget.portalConfigured;
   late bool _moodleConfigured = widget.moodleConfigured;
+  late bool _editing = !widget.portalConfigured || !widget.moodleConfigured;
   bool _busy = false;
   String? _portalError;
   String? _moodleError;
@@ -70,34 +71,34 @@ class _AcademicConnectionsDialogState
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              'One institutional login connects Portal and Moodle. Each service keeps its own connection status.',
-            ),
+            const Text('Use your ISEP login. Portal and Moodle are read-only.'),
             const SizedBox(height: 20),
-            TextField(
-              controller: _username,
-              enabled: !_busy,
-              autocorrect: false,
-              enableSuggestions: false,
-              decoration: const InputDecoration(
-                labelText: 'ISEP username or email',
+            if (_editing) ...[
+              TextField(
+                controller: _username,
+                enabled: !_busy,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: const InputDecoration(
+                  labelText: 'ISEP username or email',
+                ),
               ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _password,
-              enabled: !_busy,
-              obscureText: true,
-              autocorrect: false,
-              enableSuggestions: false,
-              decoration: InputDecoration(
-                labelText: 'Password',
-                helperText: _portalConfigured
-                    ? 'Leave blank to reuse the password securely saved on this device.'
-                    : 'Portal password and Moodle token stay in OS secure storage.',
+              const SizedBox(height: 12),
+              TextField(
+                controller: _password,
+                enabled: !_busy,
+                obscureText: true,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: InputDecoration(
+                  labelText: 'Password',
+                  helperText: _portalConfigured
+                      ? 'Leave blank only for the same Portal account.'
+                      : 'Portal password and Moodle token stay in OS secure storage.',
+                ),
               ),
-            ),
-            const SizedBox(height: 20),
+              const SizedBox(height: 20),
+            ],
             _ConnectionPanel(
               icon: Icons.account_balance_outlined,
               title: 'Portal',
@@ -114,35 +115,36 @@ class _AcademicConnectionsDialogState
               children: const [],
             ),
             const SizedBox(height: 12),
-            ExpansionTile(
-              title: const Text('Different Moodle account'),
-              subtitle: const Text(
-                'For external accounts or a separate Moodle identity',
+            if (_editing)
+              ExpansionTile(
+                title: const Text('Different Moodle account'),
+                subtitle: const Text(
+                  'For external accounts or a separate Moodle identity',
+                ),
+                children: [
+                  TextField(
+                    controller: _otherUsername,
+                    enabled: !_busy,
+                    autocorrect: false,
+                    decoration: const InputDecoration(
+                      labelText: 'Moodle username',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _otherPassword,
+                    enabled: !_busy,
+                    obscureText: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Moodle password',
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: _busy ? null : () => _connect(separate: true),
+                    child: const Text('Connect this Moodle account'),
+                  ),
+                ],
               ),
-              children: [
-                TextField(
-                  controller: _otherUsername,
-                  enabled: !_busy,
-                  autocorrect: false,
-                  decoration: const InputDecoration(
-                    labelText: 'Moodle username',
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _otherPassword,
-                  enabled: !_busy,
-                  obscureText: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Moodle password',
-                  ),
-                ),
-                TextButton(
-                  onPressed: _busy ? null : () => _connect(separate: true),
-                  child: const Text('Connect this Moodle account'),
-                ),
-              ],
-            ),
           ],
         ),
       ),
@@ -152,16 +154,23 @@ class _AcademicConnectionsDialogState
         onPressed: _busy ? null : () => Navigator.pop(context),
         child: const Text('Close'),
       ),
-      FilledButton.icon(
-        onPressed: _busy ? null : () => _connect(),
-        icon: _busy
-            ? const SizedBox.square(
-                dimension: 16,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            : const Icon(Icons.link),
-        label: Text(_busy ? 'Connecting…' : 'Connect Portal and Moodle'),
-      ),
+      if (!_editing)
+        OutlinedButton.icon(
+          onPressed: () => setState(() => _editing = true),
+          icon: const Icon(Icons.edit_outlined),
+          label: const Text('Update login'),
+        ),
+      if (_editing)
+        FilledButton.icon(
+          onPressed: _busy ? null : () => _connect(),
+          icon: _busy
+              ? const SizedBox.square(
+                  dimension: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.link),
+          label: Text(_busy ? 'Connecting…' : 'Connect Portal and Moodle'),
+        ),
     ],
   );
 
@@ -204,12 +213,22 @@ class _AcademicConnectionsDialogState
       ref.invalidate(academicConnectionStateProvider);
       // Newly connected sources load through the shared academic service.
       if (connected) {
-        ref.read(academicSyncServiceProvider).synchronize();
+        ref.read(academicSyncServiceProvider).synchronize(force: false);
       }
     } finally {
       _password.clear();
       _otherPassword.clear();
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          if (_portalConfigured &&
+              _moodleConfigured &&
+              _portalError == null &&
+              _moodleError == null) {
+            _editing = false;
+          }
+        });
+      }
     }
   }
 }
@@ -259,7 +278,7 @@ class _ConnectionPanel extends StatelessWidget {
                 ),
               ],
             ),
-            const SizedBox(height: 16),
+            if (children.isNotEmpty) const SizedBox(height: 12),
             ...children,
             if (error != null) ...[
               const SizedBox(height: 10),

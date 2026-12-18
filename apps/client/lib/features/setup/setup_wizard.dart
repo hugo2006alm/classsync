@@ -565,7 +565,7 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
     icon: Icons.school_outlined,
     title: 'Bring the official context with you.',
     description:
-        'Use ClassSync with any university. Turn on ISEP sources only if you use ISEP Portal or Moodle. Your local tasks and evaluations remain available either way.',
+        'Optional: import your timetable and grades. Tasks and manual assessments work without ISEP.',
     child: Column(
       children: [
         SwitchListTile(
@@ -581,7 +581,7 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
           const _InfoStrip(
             icon: Icons.lock_outline_rounded,
             message:
-                'These credentials stay in OS secure storage and transfer only inside your encrypted account snapshot. ClassSync only reads academic data and never submits an exam registration.',
+                'Read-only. Credentials stay in secure storage and sync only in your encrypted account snapshot.',
           ),
           const SizedBox(height: 14),
           Card(

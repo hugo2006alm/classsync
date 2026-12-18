@@ -346,6 +346,7 @@ void main() {
         container.dispose();
       }
 
+      await captureRoute('setup', '/overview', setupComplete: false);
       await captureRoute('overview', '/overview');
       await captureRoute('classes', '/classes');
       await captureRoute('class-detail', '/classes/sub-alg');
@@ -356,6 +357,8 @@ void main() {
       );
       await captureRoute('academic', '/academic');
       await captureRoute('queue', '/sync');
+      await captureRoute('queue-detail', '/sync/ready');
+      await captureRoute('academic-grades', '/academic?section=4');
       await captureRoute('settings', '/settings');
     }, variant: TargetPlatformVariant({platform}));
   }

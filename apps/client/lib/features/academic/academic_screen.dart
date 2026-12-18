@@ -30,7 +30,7 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
       : 0;
   late DateTime _weekStart = _startOfWeek(DateTime.now());
   _TimetableView? _timetableView;
-  final _requestedTimetableWindows = <DateTime>{};
+  final _requestedSections = <String>{};
 
   static const _sectionLabels = {
     0: 'Timetable',
@@ -74,11 +74,33 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
     );
   }
 
-  void _requestEmptyTimetableWindow(DateTime weekStart) {
-    final normalized = _startOfWeek(weekStart);
-    if (!_requestedTimetableWindows.add(normalized)) return;
+  void _requestVisibleSection(AcademicConnectionState? connections) {
+    if (connections == null) return;
+    final stages = academicStagesForSection(_section)
+        .where(
+          (stage) => stage == 'moodle'
+              ? connections.moodleConfigured
+              : connections.portalConfigured,
+        )
+        .toSet();
+    if (stages.isEmpty) return;
+    final week = _section == 0 ? _weekStart : null;
+    final visit =
+        '${stages.join(',')}:${week == null ? '' : academicWeekKey(week)}';
+    if (!_requestedSections.add(visit)) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _reloadTimetableWindow(normalized);
+      if (mounted) {
+        unawaited(
+          ref
+              .read(academicSyncServiceProvider)
+              .synchronize(
+                force: false,
+                onlyStages: stages,
+                timetableFrom: week,
+              )
+              .then<void>((_) {}, onError: (Object _, StackTrace _) {}),
+        );
+      }
     });
   }
 
@@ -107,10 +129,14 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
       6 => 'schoolCalendar',
       _ => null,
     };
-    final updated = freshnessStage == null
+    final statusKey = freshnessStage == 'timetable'
+        ? academicWeekKey(_weekStart)
+        : freshnessStage;
+    final health = statusKey == null
         ? null
-        : ref.watch(academicFreshnessProvider(freshnessStage)).valueOrNull;
+        : ref.watch(academicSectionHealthProvider(statusKey)).valueOrNull;
     final connections = ref.watch(academicConnectionStateProvider).valueOrNull;
+    if (integrationsEnabled) _requestVisibleSection(connections);
     return PageFrame(
       folio: AtlasFolio.academic,
       title: 'Academic',
@@ -124,22 +150,24 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
           ),
         if (integrationsEnabled)
           FilledButton.tonalIcon(
-            onPressed: refresh.running ? null : _reloadAll,
+            onPressed: refresh.running ? null : _reloadCurrentSection,
             icon: refresh.running
                 ? const SizedBox.square(
                     dimension: 18,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
                 : const Icon(Icons.refresh_rounded),
-            label: const Text('Reload'),
+            label: const Text('Refresh section'),
           ),
       ],
       child: recordsValue.when(
+        skipLoadingOnReload: true,
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (error, stack) => EmptyState(
           icon: Icons.storage_rounded,
           title: 'Could not open academic cache',
-          message: error.toString(),
+          message:
+              'The saved academic workspace could not be opened. Try again without changing your Portal credentials.',
         ),
         data: (records) => Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -150,7 +178,7 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
               _Banner(
                 icon: Icons.link_off_rounded,
                 text:
-                    'Academic sources are not connected yet. Connect ISEP Portal and/or Moodle to replace empty placeholders with your real timetable, grades, notices, and assignments.',
+                    'Connect ISEP to see your timetable and grades. Local tasks still work offline.',
               ),
               const SizedBox(height: 12),
             ],
@@ -161,7 +189,7 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
                       ? Icons.sync_rounded
                       : _section == 1
                       ? Icons.offline_pin_outlined
-                      : updated != null
+                      : health?.updated != null
                       ? Icons.cloud_done_outlined
                       : Icons.schedule_rounded,
                   size: 15,
@@ -170,13 +198,9 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    refresh.running
-                        ? 'Updating ${refresh.stage ?? 'academic sources'}…'
-                        : _section == 1
+                    _section == 1
                         ? 'Stored locally · Available offline'
-                        : updated != null
-                        ? 'Last updated ${DateFormat.MMMd().add_Hm().format(updated.toLocal())} · Available offline'
-                        : 'Not updated yet · Refresh to load this section',
+                        : '${_section == 2 ? 'Portal exams' : 'ISEP Portal'} · ${health == null ? 'Reading saved copy' : _healthLabel(health)}',
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
@@ -184,6 +208,13 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
                 ),
               ],
             ),
+            if (integrationsEnabled && _section != 1)
+              _SourceDetails(
+                section: _section,
+                week: _weekStart,
+                running: refresh,
+                onReloadAll: _reloadAll,
+              ),
             if (refresh.errors.isNotEmpty)
               ExpansionTile(
                 tilePadding: EdgeInsets.zero,
@@ -246,9 +277,6 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
                         view: _timetableView,
                         onWeekChanged: (value) =>
                             setState(() => _weekStart = value),
-                        onEmptyWeek: connections?.portalConfigured == true
-                            ? _requestEmptyTimetableWindow
-                            : (_) {},
                         onViewChanged: (value) =>
                             setState(() => _timetableView = value),
                       ),
@@ -306,6 +334,73 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
           ],
         ),
       ),
+    );
+  }
+}
+
+String _healthLabel(AcademicSectionHealth value) {
+  final date = value.updated;
+  return '${value.at(DateTime.now())}${date == null ? '' : ' · ${DateFormat.MMMd().add_Hm().format(date.toLocal())}'}';
+}
+
+class _SourceDetails extends ConsumerWidget {
+  const _SourceDetails({
+    required this.section,
+    required this.week,
+    required this.running,
+    required this.onReloadAll,
+  });
+  final int section;
+  final DateTime week;
+  final AcademicRefreshState running;
+  final VoidCallback onReloadAll;
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    const labels = {
+      'timetable': 'Portal timetable',
+      'exams': 'Portal exams and registrations',
+      'moodle': 'Moodle assignments',
+      'absences': 'Portal attendance',
+      'grades': 'Portal assessment grades',
+      'history': 'Portal academic history',
+      'enrollment': 'Portal enrolment',
+      'formulas': 'Course assessment formulas',
+      'finance': 'Portal tuition and fees',
+      'schoolCalendar': 'Portal school calendar',
+    };
+    final keys = academicStagesForSection(section);
+    return ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      title: const Text('Sources and freshness'),
+      subtitle: running.running
+          ? Text('Updating ${running.stage ?? 'sources'} in the background')
+          : null,
+      children: [
+        for (final key in keys)
+          Consumer(
+            builder: (context, ref, _) {
+              final status = ref
+                  .watch(
+                    academicSectionHealthProvider(
+                      key == 'timetable' ? academicWeekKey(week) : key,
+                    ),
+                  )
+                  .valueOrNull;
+              return ListTile(
+                dense: true,
+                title: Text(labels[key] ?? key),
+                subtitle: Text(
+                  status == null ? 'Reading saved copy' : _healthLabel(status),
+                ),
+              );
+            },
+          ),
+        TextButton.icon(
+          onPressed: running.running ? null : onReloadAll,
+          icon: const Icon(Icons.sync),
+          label: const Text('Refresh all sources'),
+        ),
+      ],
     );
   }
 }
@@ -776,13 +871,13 @@ class _AbsencesSection extends ConsumerWidget {
                     children: [
                       Text(
                         values.isEmpty
-                            ? 'No absences reported'
+                            ? 'No absences in the saved copy'
                             : '${values.length} ${values.length == 1 ? 'subject' : 'subjects'} checked',
                         style: Theme.of(context).textTheme.titleLarge,
                       ),
                       Text(
                         values.isEmpty
-                            ? 'Portal has not reported attendance records.'
+                            ? 'No attendance rows are stored for this source.'
                             : withTotals == values.length
                             ? 'Each percentage uses all planned classes through the end of term.'
                             : '$withTotals of ${values.length} subjects have a reliable full-term percentage.',
@@ -878,6 +973,15 @@ class _AbsenceTile extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             Text(details, style: Theme.of(context).textTheme.bodySmall),
+            if (value.totalSource != 'portal' &&
+                (value.totalPlannedClasses != null ||
+                    value.tpPlPlannedClasses != null))
+              Text(
+                value.totalSource == 'timetable'
+                    ? 'Schedule-derived estimate, not a Portal-reported total.'
+                    : 'Older saved total; refresh to verify its source.',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
             if (allowance != null) ...[
               const SizedBox(height: 4),
               Text(
@@ -1781,14 +1885,12 @@ class _TimetableSection extends StatelessWidget {
     required this.weekStart,
     required this.view,
     required this.onWeekChanged,
-    required this.onEmptyWeek,
     required this.onViewChanged,
   });
   final List<AcademicRecord> records;
   final DateTime weekStart;
   final _TimetableView? view;
   final ValueChanged<DateTime> onWeekChanged;
-  final ValueChanged<DateTime> onEmptyWeek;
   final ValueChanged<_TimetableView> onViewChanged;
 
   @override
@@ -1804,7 +1906,6 @@ class _TimetableSection extends StatelessWidget {
             )
             .toList()
           ..sort((a, b) => a.start.compareTo(b.start));
-    if (slots.isEmpty) onEmptyWeek(weekStart);
     return LayoutBuilder(
       builder: (context, constraints) {
         final effectiveView = view ?? _TimetableView.table;

@@ -84,6 +84,7 @@ class AdaptiveAppShell extends StatelessWidget {
                     label: destination.label,
                   ),
                 NavigationDestination(
+                  key: const ValueKey('navigation-more'),
                   icon: const Icon(Icons.more_horiz),
                   selectedIcon: Icon(
                     _selectedIndex >= 4

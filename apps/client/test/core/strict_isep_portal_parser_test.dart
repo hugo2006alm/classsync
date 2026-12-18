@@ -277,6 +277,56 @@ void main() {
     },
   );
 
+  test(
+    'missing attendance counts never mean zero and partial denominators never mean full term',
+    () {
+      Map<String, dynamic> response(List<Map<String, Object?>> types) => {
+        'PeriodosLetivos': [
+          {
+            'Name': 'Term',
+            'UCs': [
+              {
+                'Name': 'Synthetic module',
+                'FaltasEmHoras': false,
+                'TiposAula': types,
+              },
+            ],
+          },
+        ],
+      };
+      const url = 'https://portal.isep.ipp.pt/intranet/attendance';
+      expect(
+        () => parser.parseAttendanceData(
+          response([
+            {'Sigla': 'TP'},
+          ]),
+          sourceUrl: url,
+        ),
+        throwsA(isA<IntegrationException>()),
+      );
+      final value = parser
+          .parseAttendanceData(
+            response([
+              {
+                'Sigla': 'TP',
+                'AulasPrevistas': 10,
+                'ResumoFaltas': {'Numero': 0},
+              },
+              {
+                'Sigla': 'PL',
+                'ResumoFaltas': {'Numero': 2},
+              },
+            ]),
+            sourceUrl: url,
+          )
+          .single;
+      expect(value.absences, 2);
+      expect(value.totalPlannedClasses, isNull);
+      expect(value.tpPlPlannedClasses, isNull);
+      expect(value.percentage, isNull);
+    },
+  );
+
   test('parses school calendar periods and date ranges', () {
     const html = '''
       <table>

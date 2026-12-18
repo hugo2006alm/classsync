@@ -298,7 +298,7 @@ class _SettingsCategoryPage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final settingsValue = ref.watch(settingsProvider);
     return Scaffold(
-      appBar: AppBar(title: Text(_categoryTitle(category))),
+      appBar: AppBar(title: const Text('Settings')),
       body: SafeArea(
         child: settingsValue.when(
           loading: () => const Center(child: CircularProgressIndicator()),
@@ -308,9 +308,16 @@ class _SettingsCategoryPage extends ConsumerWidget {
             child: Center(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 920),
-                child: _SettingsDetailBody(
-                  settings: settings,
-                  category: category,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    AtlasHeading(
+                      folio: AtlasFolio.settings,
+                      title: _categoryTitle(category),
+                    ),
+                    const SizedBox(height: 16),
+                    _SettingsDetailBody(settings: settings, category: category),
+                  ],
                 ),
               ),
             ),

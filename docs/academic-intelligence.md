@@ -20,9 +20,11 @@ projects that directly contribute to a subject grade.
 ## Absences and school calendar
 
 Absence data is read-only Portal data and remains separate from timetable
-exceptions. When the Portal does not expose a complete denominator, ClassSync
-matches the UC edition to the official timetable and counts every planned
-class in the active teaching period, including future classes through its end.
+exceptions. When the Portal does not expose a complete denominator, automatic
+refresh keeps the count without requesting a whole semester of timetables.
+An explicit attendance-section refresh can estimate the denominator from the
+exact matching UC and a complete active teaching interval; estimates are
+identified separately from Portal-reported values.
 The UI labels whether the ratio is measured in sessions or hours and does not
 invent a percentage when a reliable full-period denominator is unavailable.
 When Portal identifies TP and PL lesson types, ClassSync also shows how many

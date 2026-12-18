@@ -53,7 +53,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       Future<void> goTo(String label) async {
-        final more = find.byTooltip('More destinations');
+        final more = find.byKey(const ValueKey('navigation-more'));
         if ((label == 'Sync' || label == 'Settings') &&
             more.evaluate().isNotEmpty) {
           await tester.tap(more);

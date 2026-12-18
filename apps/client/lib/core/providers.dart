@@ -69,13 +69,17 @@ final syncAccountProvider = FutureProvider<SyncAccount?>((ref) {
       .readAccount(ref.watch(credentialStoreProvider));
 });
 
-final deviceSyncServiceProvider = Provider(
-  (ref) => DeviceSyncService(
-    database: ref.watch(databaseProvider),
-    credentials: ref.watch(credentialStoreProvider),
-    client: ref.watch(accountSyncClientProvider),
-  ),
-);
+final Provider<DeviceSyncService> deviceSyncServiceProvider =
+    Provider<DeviceSyncService>(
+      (ref) => DeviceSyncService(
+        beforeAcademicAccountChange: (portal) => ref
+            .read(academicSyncServiceProvider)
+            .cancelImportedReminders(portal: portal),
+        database: ref.watch(databaseProvider),
+        credentials: ref.watch(credentialStoreProvider),
+        client: ref.watch(accountSyncClientProvider),
+      ),
+    );
 
 final activeSubjectsProvider = StreamProvider<List<AcademicSubject>>(
   (ref) => ref.watch(databaseProvider).watchActiveSubjects(),
@@ -107,18 +111,20 @@ final academicChangesProvider = StreamProvider<List<AcademicChangeRow>>(
   (ref) => ref.watch(databaseProvider).watchAcademicChanges(),
 );
 
-final academicSyncServiceProvider = Provider((ref) {
-  final service = AcademicSyncService(
-    database: ref.watch(databaseProvider),
-    credentials: ref.watch(credentialStoreProvider),
-    portal: ref.watch(portalClientProvider),
-    moodle: ref.watch(moodleClientProvider),
-    notifications: ref.watch(notificationServiceProvider),
-    synchronizeTasks: () => ref.read(deviceSyncServiceProvider).synchronize(),
-  );
-  ref.onDispose(service.dispose);
-  return service;
-});
+final Provider<AcademicSyncService> academicSyncServiceProvider =
+    Provider<AcademicSyncService>((ref) {
+      final service = AcademicSyncService(
+        database: ref.watch(databaseProvider),
+        credentials: ref.watch(credentialStoreProvider),
+        portal: ref.watch(portalClientProvider),
+        moodle: ref.watch(moodleClientProvider),
+        notifications: ref.watch(notificationServiceProvider),
+        synchronizeTasks: () =>
+            ref.read(deviceSyncServiceProvider).synchronize(),
+      );
+      ref.onDispose(service.dispose);
+      return service;
+    });
 
 final academicHubActionsProvider = Provider<AcademicHubActions>(
   (ref) => ref.watch(academicSyncServiceProvider),
@@ -139,6 +145,22 @@ final academicFreshnessProvider = FutureProvider.family<DateTime?, String>((
   ref.watch(academicRefreshProvider);
   return ref.watch(databaseProvider).readCursor('academic_success_$stage');
 });
+
+final academicSectionHealthProvider =
+    FutureProvider.family<AcademicSectionHealth, String>((ref, key) async {
+      ref.watch(academicRefreshProvider);
+      final db = ref.watch(databaseProvider);
+      final isWeek = key.startsWith('academic_week_');
+      final dates = await Future.wait([
+        db.readCursor(isWeek ? key : 'academic_success_$key'),
+        db.readCursor('academic_problem_$key'),
+      ]);
+      return AcademicSectionHealth(
+        updated: dates[0],
+        failed: dates[1],
+        maxAge: academicRefreshAge(isWeek ? 'timetable' : key),
+      );
+    });
 
 class AcademicConnectionState {
   const AcademicConnectionState({

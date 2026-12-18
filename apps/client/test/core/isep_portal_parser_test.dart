@@ -69,6 +69,19 @@ void main() {
     expect(values.single.end, DateTime(2026, 10, 2, 10));
   });
 
+  test(
+    'an unrelated empty events array cannot erase or verify the timetable',
+    () {
+      expect(
+        () => parser.parseTimetable(
+          '<script>window.analytics={events:[]};</script>',
+          sourceUrl: 'https://portal.isep.ipp.pt/timetable',
+        ),
+        throwsA(isA<IntegrationException>()),
+      );
+    },
+  );
+
   test('accepts recognized empty Portal week calendar', () {
     final values = parser.parseTimetable(
       '<script>return { events: [] };</script>',
