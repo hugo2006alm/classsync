@@ -236,6 +236,36 @@ void main() {
     await _disposeApp(tester);
   });
 
+  testWidgets('a Portal-only account stays compact; Moodle is explicit', (
+    tester,
+  ) async {
+    _usePhoneViewport(tester);
+    await tester.pumpWidget(
+      _app(
+        database,
+        const AcademicScreen(),
+        settings: AppSettings.defaults.copyWith(automaticSync: false),
+        credentialStore: _PortalCredentialStore(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Connections'));
+    await tester.pumpAndSettle();
+    expect(find.text('Manage sources'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    await tester.tap(find.text('Manage sources'));
+    await tester.pumpAndSettle();
+    expect(find.text('Connect Portal'), findsOneWidget);
+    expect(find.text('Different Moodle account'), findsNothing);
+    final optional = find.text('Also connect Moodle');
+    await tester.ensureVisible(optional);
+    await tester.tap(optional);
+    await tester.pumpAndSettle();
+    expect(find.text('Connect Portal and Moodle'), findsOneWidget);
+    expect(find.text('Different Moodle account'), findsOneWidget);
+    await _disposeApp(tester);
+  });
+
   testWidgets('phone timetable defaults to table and can switch to agenda', (
     tester,
   ) async {
@@ -1019,7 +1049,15 @@ Widget _app(
     syncJobsProvider.overrideWith(
       (ref) => Stream<List<SyncJob>>.value(const <SyncJob>[]),
     ),
-    settingsProvider.overrideWith((ref) => Stream<AppSettings>.value(settings)),
+    // This suite exercises layout/state with synthetic SQLite records. Recovery,
+    // retry and reconnect are covered against controlled adapters separately.
+    settingsProvider.overrideWith(
+      (ref) => Stream<AppSettings>.value(
+        screen is AcademicScreen
+            ? settings.copyWith(automaticSync: false)
+            : settings,
+      ),
+    ),
     if (library != null)
       notionLibraryProvider.overrideWith((ref) async => library),
     if (notionBlocks != null)
@@ -1073,6 +1111,10 @@ class _ImmediateCredentialStore extends SecureCredentialStore {
 }
 
 class _PortalCredentialStore extends _ImmediateCredentialStore {
+  @override
+  Future<String?> read(CredentialKey key) async =>
+      key == CredentialKey.portalUsername ? 'fixture' : null;
+
   @override
   Future<bool> isConfigured(CredentialKey key) async =>
       key == CredentialKey.portalUsername ||

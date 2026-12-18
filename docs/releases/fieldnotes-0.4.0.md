@@ -16,6 +16,8 @@ This inventory describes what changes on each surface and what to exercise. A re
 
 ## ISEP reliability changes
 
+- A single configured source is sufficient for the compact status view. Sending the same login to Moodle is optional and explicit; a separate Moodle identity remains under its own disclosure. A confirmed connection refreshes only the current relevant sources.
+
 - Cached records render independently from remote refresh; pre-existing invalid Portal rows remain excluded. Cleanup starts after the first frame and is not repeatedly scanned on each warm visit.
 - Automatic week navigation fetches the displayed week only. Explicitly verified empty dates get the same week-specific cache as populated dates. Five-week prefetch is retained on full sync. Comparison on identical synthetic weekly visits: 5 week pairs (10 calendar method POSTs) -> 1 pair (2); repeating a verified empty week within its 30-minute TTL -> 0 requests. These are deterministic request counts, not a live latency benchmark.
 - Identical overlapping refreshes share their future. Distinct scopes queue rather than dropping the request. An automatic failed section is throttled for five minutes; forcing a refresh does not silently override an authentication failure.

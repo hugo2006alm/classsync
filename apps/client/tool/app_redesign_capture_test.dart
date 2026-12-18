@@ -321,6 +321,17 @@ void main() {
           }
           await loader.load();
         }
+        // flutter_test substitutes Ahem blocks for missing system families.
+        // Match a platform monospace face when inspecting reader code blocks.
+        final mono = File(
+          '/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf',
+        );
+        if (await mono.exists()) {
+          final bytes = await mono.readAsBytes();
+          await (FontLoader(
+            'monospace',
+          )..addFont(Future.value(ByteData.sublistView(bytes)))).load();
+        }
       });
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = size;

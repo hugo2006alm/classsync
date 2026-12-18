@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -47,7 +49,8 @@ class _AcademicConnectionsDialogState
   final _otherPassword = TextEditingController();
   late bool _portalConfigured = widget.portalConfigured;
   late bool _moodleConfigured = widget.moodleConfigured;
-  late bool _editing = !widget.portalConfigured || !widget.moodleConfigured;
+  late bool _editing = !widget.portalConfigured && !widget.moodleConfigured;
+  late bool _includeMoodle = widget.moodleConfigured;
   bool _busy = false;
   String? _portalError;
   String? _moodleError;
@@ -116,6 +119,16 @@ class _AcademicConnectionsDialogState
             ),
             const SizedBox(height: 12),
             if (_editing)
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Also connect Moodle'),
+                subtitle: const Text('Optional · include assignments'),
+                value: _includeMoodle,
+                onChanged: _busy
+                    ? null
+                    : (v) => setState(() => _includeMoodle = v),
+              ),
+            if (_editing && _includeMoodle)
               ExpansionTile(
                 title: const Text('Different Moodle account'),
                 subtitle: const Text(
@@ -158,7 +171,7 @@ class _AcademicConnectionsDialogState
         OutlinedButton.icon(
           onPressed: () => setState(() => _editing = true),
           icon: const Icon(Icons.edit_outlined),
-          label: const Text('Update login'),
+          label: const Text('Manage sources'),
         ),
       if (_editing)
         FilledButton.icon(
@@ -169,7 +182,13 @@ class _AcademicConnectionsDialogState
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
               : const Icon(Icons.link),
-          label: Text(_busy ? 'Connecting…' : 'Connect Portal and Moodle'),
+          label: Text(
+            _busy
+                ? 'Connecting…'
+                : _includeMoodle
+                ? 'Connect Portal and Moodle'
+                : 'Connect Portal',
+          ),
         ),
     ],
   );
@@ -195,25 +214,29 @@ class _AcademicConnectionsDialogState
           if (mounted) setState(() => _portalError = error.message);
         }
       }
-      try {
-        if (separate && _otherPassword.text.isEmpty) {
-          throw const AcademicActionFailure(
-            'Enter the separate Moodle password.',
+      if (separate || _includeMoodle) {
+        try {
+          if (separate && _otherPassword.text.isEmpty) {
+            throw const AcademicActionFailure(
+              'Enter the separate Moodle password.',
+            );
+          }
+          await actions.connectMoodle(
+            username: separate ? _otherUsername.text : _username.text,
+            password: separate ? _otherPassword.text : _password.text,
           );
+          connected = true;
+          if (mounted) setState(() => _moodleConfigured = true);
+        } on AcademicActionFailure catch (error) {
+          if (mounted) setState(() => _moodleError = error.message);
         }
-        await actions.connectMoodle(
-          username: separate ? _otherUsername.text : _username.text,
-          password: separate ? _otherPassword.text : _password.text,
-        );
-        connected = true;
-        if (mounted) setState(() => _moodleConfigured = true);
-      } on AcademicActionFailure catch (error) {
-        if (mounted) setState(() => _moodleError = error.message);
       }
       ref.invalidate(academicConnectionStateProvider);
       // Newly connected sources load through the shared academic service.
       if (connected) {
-        ref.read(academicSyncServiceProvider).synchronize(force: false);
+        // Do not block or refetch the whole Portal after checking credentials.
+        final service = ref.read(academicSyncServiceProvider);
+        unawaited(service.recoverVisible().catchError((Object _) {}));
       }
     } finally {
       _password.clear();
@@ -221,8 +244,7 @@ class _AcademicConnectionsDialogState
       if (mounted) {
         setState(() {
           _busy = false;
-          if (_portalConfigured &&
-              _moodleConfigured &&
+          if ((_portalConfigured || _moodleConfigured) &&
               _portalError == null &&
               _moodleError == null) {
             _editing = false;
