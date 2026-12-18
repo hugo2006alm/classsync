@@ -29,6 +29,9 @@ jobs:
         with:
           channel: stable
           cache: true
+          # Xcode creates a large build tree; the action's pub-cache post hook
+          # recursively hashes every pubspec.lock and can time out after a good build.
+          pub-cache: 'false'
       - name: Select Xcode
         run: |
           sudo xcode-select -s /Applications/Xcode_26.5.app
@@ -123,6 +126,9 @@ jobs:
         with:
           channel: stable
           cache: true
+          # Xcode creates a large build tree; the action's pub-cache post hook
+          # recursively hashes every pubspec.lock and can time out after a good build.
+          pub-cache: 'false'
       - name: Select Xcode
         run: sudo xcode-select -s /Applications/Xcode_26.5.app
       - run: flutter pub get
