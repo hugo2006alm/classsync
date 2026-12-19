@@ -30,6 +30,32 @@ void main() {
     },
   );
 
+  test('refreshing modalities retains definitive per-course totals', () {
+    const official = AbsenceSummary(
+      id: 'sample',
+      subjectName: 'Sample course',
+      absences: 3,
+      totalPlannedClasses: 36,
+      tpPlPlannedClasses: 30,
+      sourceUrl: 'https://portal.isep.ipp.pt/intranet/',
+    );
+    final refreshed = official.copyWith(
+      totalPlannedClasses: null,
+      tpPlPlannedClasses: null,
+      totalSource: null,
+      byType: const [
+        AttendanceByType(
+          type: AttendanceLessonType.laboratory,
+          missedClasses: 1,
+          plannedClasses: 14,
+        ),
+      ],
+    );
+    expect(refreshed.totalPlannedClasses, 36);
+    expect(refreshed.tpPlPlannedClasses, 30);
+    expect(refreshed.totalSource, 'portal');
+    expect(refreshed.byType.single.remaining, 3);
+  });
   group('subject mapping', () {
     test(
       'maps deterministic alias and leaves ambiguous matches for review',

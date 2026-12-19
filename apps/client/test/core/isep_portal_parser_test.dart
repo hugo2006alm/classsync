@@ -732,6 +732,7 @@ void main() {
 
   test('reads every enrolled personal week and keeps TP/PL separate', () async {
     final prior = <String>[];
+    var weekMode = 'ordinary';
     final dio = Dio(
       BaseOptions(baseUrl: 'https://portal.isep.ipp.pt/intranet/'),
     );
@@ -816,7 +817,9 @@ void main() {
             final index = int.parse(
               jsonDecode(options.data as String)['code_week'] as String,
             );
-            final day = 7 + (index - 1) * 7;
+            final day = index == 2 && weekMode == 'stale'
+                ? 7
+                : 7 + (index - 1) * 7;
             String slot(
               String tag,
               int delta,
@@ -838,6 +841,12 @@ void main() {
                 if (index == 3) slot('make-up', 2, 'PL'),
               ].join(),
             });
+            if (index == 2 && (weekMode == 'bad' || weekMode == 'empty')) {
+              final html = weekMode == 'empty'
+                  ? '<script>function getEventData() { return {events:[]}; }</script>'
+                  : '<script>function getEventData() { return {events:[error]}; }</script>';
+              body = jsonEncode({'d': html});
+            }
           } else {
             body = '<input id="ContentPlaceHolderMain_txtLoginISEP">';
           }
@@ -862,9 +871,20 @@ void main() {
       absence.byType.every((item) => item.fromTimetable && !item.isEstimate),
       isTrue,
     );
+    for (final mode in ['stale', 'bad', 'empty']) {
+      prior.clear();
+      weekMode = mode;
+      final again = (await client.getAbsences(estimateTotals: true)).single;
+      expect(
+        again.byType.map((v) => v.plannedClasses).toList(),
+        mode == 'empty' ? [2, 2] : [null, null],
+        reason: mode,
+      );
+    }
   });
 
   test('visits the enrolled edition and imports the official fiche weights', () async {
+    var fromTimetable = false;
     final requested = <String>[];
     final dio = Dio(
       BaseOptions(baseUrl: 'https://portal.isep.ipp.pt/intranet/'),
@@ -878,9 +898,19 @@ void main() {
             '/intranet/' when options.method == 'POST' =>
               '<span id="CurrentUser">Synthetic learner</span>'
                   '<a id="UcYearEdition1_lnkYearEdition">2026/2027</a>'
+                  '<a href="/intranet/ver_horario/ver_horario.aspx?user=42">Horario</a>'
                   '<a href="/intranet/areapessoal/estudante.aspx">Ficha do aluno</a>',
             '/intranet/areapessoal/estudante.aspx' =>
               '<script>const flags = {cuser:"42"};</script>',
+            '/intranet/ver_horario/ver_horario.aspx' =>
+              '<a title="Disciplina" href="/intranet/educacao/ver_edicoes_disciplina.aspx?id=12">Test course</a>'
+                  '<a title="Disciplina" href="https://elsewhere.invalid/intranet/educacao/ver_edicoes_disciplina.aspx?id=13">Not ours</a>'
+                  '<a title="Disciplina" href="/intranet/educacao/ver_edicoes_disciplina.aspx?id=11&amp;id=12">Ambiguous</a>',
+            '/intranet/areapessoal/estudante.aspx/getDisciplinesEvent'
+                when fromTimetable =>
+              jsonEncode({
+                'd': '<section>Unrecognized enrolment layout</section>',
+              }),
             '/intranet/areapessoal/estudante.aspx/getDisciplinesEvent' => jsonEncode({
               'd':
                   '<a href="#tabDiscNew">2026/2027</a><div id="tabDiscNew">'
@@ -932,6 +962,21 @@ void main() {
     );
     expect(
       requested.where((path) => path.endsWith('visualiza_ficha_uc_v10.aspx')),
+      hasLength(1),
+    );
+    fromTimetable = true;
+    requested.clear();
+    final fallback = IsepPortalClient(
+      dio: dio,
+      parser: const StrictIsepPortalParser(),
+    );
+    await fallback.authenticate(
+      const PortalCredentials(username: 'fixture', password: 'fixture'),
+    );
+    final recovered = (await fallback.getFucFormulas()).single;
+    expect(recovered.components.map((e) => e.weight), [0.01, 0.99]);
+    expect(
+      requested.where((path) => path.endsWith('ver_edicoes_disciplina.aspx')),
       hasLength(1),
     );
   });

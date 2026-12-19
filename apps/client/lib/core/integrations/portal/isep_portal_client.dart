@@ -526,7 +526,18 @@ class IsepPortalClient implements PortalAdapter {
 
   Future<List<(EnrollmentSubject, PortalDocument)>> _fucEditions() async {
     if (!_hasStudentPage) return const [];
-    final enrolled = await getEnrollment();
+    List<EnrollmentSubject> enrolled;
+    try {
+      enrolled = await getEnrollment();
+    } on IntegrationException catch (error) {
+      if (!const {
+        'portal_layout_changed',
+        'portal_route_missing',
+      }.contains(error.code)) {
+        rethrow;
+      }
+      enrolled = const [];
+    }
     final explicitYear = _academicYear(
       _dashboard?.querySelector('#UcYearEdition1_lnkYearEdition')?.text,
     );
@@ -537,7 +548,6 @@ class IsepPortalClient implements PortalAdapter {
             .toList()
           ..sort();
     final activeYear = explicitYear ?? years.lastOrNull;
-    if (activeYear == null) return const [];
     final seen = <String>{};
     final courses = enrolled
         .where(
@@ -546,7 +556,69 @@ class IsepPortalClient implements PortalAdapter {
               _academicYear(item.academicYear) == activeYear &&
               seen.add(item.externalId),
         )
-        .take(20);
+        .take(20)
+        .toList();
+    // The authenticated personal schedule also exposes edition anchors, even
+    // when the enrollment table changes shape or only has a course label.
+    if (courses.isEmpty) {
+      late final PortalDocument page;
+      try {
+        page = await _personalTimetablePage();
+      } on IntegrationException catch (error) {
+        if (error.code == 'portal_route_missing') return const [];
+        rethrow;
+      }
+      final uri = Uri.parse(page.url);
+      if (uri.path.toLowerCase() == '/intranet/ver_horario/ver_horario.aspx' &&
+          uri.queryParametersAll.length == 1 &&
+          uri.queryParametersAll['user']?.length == 1 &&
+          RegExp(r'^\d{1,12}$').hasMatch(uri.queryParameters['user'] ?? '')) {
+        final doc = html_parser.parse(page.html);
+        final pageYear = _academicYear(
+          doc.querySelector('#UcYearEdition1_lnkYearEdition')?.text,
+        );
+        final year = activeYear ?? pageYear;
+        if (year != null && (pageYear == null || pageYear == year)) {
+          void collect(String name, Uri edition) {
+            final id = edition.queryParameters['id']!;
+            if (courses.length >= 20 || !seen.add(id)) return;
+            courses.add(
+              EnrollmentSubject(
+                externalId: id,
+                code: '',
+                name: name,
+                academicYear: '$year/${year + 1}',
+                semester: '',
+                editionUrl: edition.toString(),
+              ),
+            );
+          }
+
+          for (final link in doc.querySelectorAll('a[title][href]')) {
+            if (_normalize(link.attributes['title'] ?? '') != 'disciplina') {
+              continue;
+            }
+            final edition = _timetableEdition(uri, link.attributes['href']);
+            final name = link.text.trim();
+            if (name.isNotEmpty && edition != null) collect(name, edition);
+          }
+          // Portal also renders edition anchors inside its static event array.
+          try {
+            final observed = <Uri, String>{};
+            _parser.parseTimetable(
+              page.html,
+              sourceUrl: page.url,
+              onEdition: (name, uri) => observed[uri] = name,
+            );
+            for (final entry in observed.entries) {
+              collect(entry.value, entry.key);
+            }
+          } on IntegrationException catch (error) {
+            if (error.code != 'portal_layout_changed') rethrow;
+          }
+        }
+      }
+    }
     final results = <(EnrollmentSubject, PortalDocument)>[];
     IntegrationException? firstFailure;
     for (final course in courses) {
@@ -1036,8 +1108,9 @@ class IsepPortalClient implements PortalAdapter {
     final codeWeek = await _portalJsonMethod(page, 'getCodeWeekByData', {
       'data': _javascriptDateString(weekStart),
     }, timeout: timeout);
-    if (codeWeek is! String && codeWeek is! num) {
-      throw const FormatException();
+    if ((codeWeek is! String && codeWeek is! int) ||
+        !RegExp(r'^[-a-zA-Z0-9_]{1,48}$').hasMatch('$codeWeek')) {
+      throw _unverifiedTimetableWeek;
     }
     final payload = await _portalJsonMethod(page, 'mudar_semana', {
       'code_week': '$codeWeek',
@@ -1045,9 +1118,26 @@ class IsepPortalClient implements PortalAdapter {
       'entidade': entity,
       'code_user_code': codeUserCode,
     }, timeout: timeout);
-    if (payload is! String) throw const FormatException();
-    return _parser.parseTimetable(payload, sourceUrl: page.url);
+    if (payload is! String) throw _unverifiedTimetableWeek;
+    final slots = _parser.parseTimetable(payload, sourceUrl: page.url);
+    final first = DateTime(weekStart.year, weekStart.month, weekStart.day);
+    final next = DateTime(first.year, first.month, first.day + 7);
+    if (slots.any(
+      (slot) => slot.start.isBefore(first) || !slot.start.isBefore(next),
+    )) {
+      // A server can repeat the previous week after accepting a week change.
+      // Counting it twice would silently understate the full attendance limit.
+      throw _unverifiedTimetableWeek;
+    }
+    return slots;
   }
+
+  static const _unverifiedTimetableWeek = IntegrationException(
+    integration: 'ISEP Portal',
+    code: 'timetable_week_unverified',
+    userMessage: 'Portal did not confirm the requested timetable week.',
+    retryable: false,
+  );
 
   Future<dynamic> _portalJsonMethod(
     PortalDocument page,
@@ -1505,7 +1595,11 @@ class IsepPortalParser {
     return _requireParsed(result, 'enrolment');
   }
 
-  List<TimetableSlot> parseTimetable(String html, {required String sourceUrl}) {
+  List<TimetableSlot> parseTimetable(
+    String html, {
+    required String sourceUrl,
+    void Function(String, Uri)? onEdition,
+  }) {
     final document = html_parser.parse(html);
     final result = <TimetableSlot>[];
     var confirmedEmptyWeek = false;
@@ -1601,6 +1695,13 @@ class IsepPortalParser {
             subject.isEmpty) {
           return _requireParsed([], 'timetable');
         }
+        if (onEdition != null) {
+          final edition = _timetableEdition(
+            Uri.parse(sourceUrl),
+            subjectLink?.attributes['href'],
+          );
+          if (edition != null) onEdition(subject, edition);
+        }
         final titleText = _compactText(title.text ?? '');
         final type = _nullable(
           titleText.startsWith(subject)
@@ -1665,7 +1766,9 @@ class IsepPortalParser {
           ),
         );
       }
-      if (entries.isEmpty) return const [];
+      if (entries.isEmpty && events.group(1)!.trim().isNotEmpty) {
+        return _requireParsed([], 'timetable');
+      }
     }
     for (final element in document.querySelectorAll('[data-start][data-end]')) {
       final start = DateTime.tryParse(element.attributes['data-start'] ?? '');
@@ -3559,6 +3662,23 @@ AttendanceLessonType? _attendanceType(String? value) {
 bool _cancelledLesson(String label) => RegExp(
   r'\b(cancelada|cancelado|cancelled|anulada|anulado)\b',
 ).hasMatch(_normalize(label));
+
+Uri? _timetableEdition(Uri base, String? raw) {
+  final href = Uri.tryParse(raw ?? '');
+  if (href == null) return null;
+  final uri = base.resolveUri(href);
+  return uri.scheme == 'https' &&
+          uri.host == 'portal.isep.ipp.pt' &&
+          !uri.hasPort &&
+          uri.userInfo.isEmpty &&
+          uri.path.toLowerCase() ==
+              '/intranet/educacao/ver_edicoes_disciplina.aspx' &&
+          uri.queryParametersAll.length == 1 &&
+          uri.queryParametersAll['id']?.length == 1 &&
+          RegExp(r'^\d{1,12}$').hasMatch(uri.queryParameters['id'] ?? '')
+      ? uri.removeFragment()
+      : null;
+}
 
 int? _academicYear(String? value) {
   final match = RegExp(
