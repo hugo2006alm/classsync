@@ -45,6 +45,47 @@ void main() {
   tearDown(() => database.close());
 
   test(
+    'a falsely fresh empty legacy enrolment is recovered without forced sync',
+    () async {
+      final now = DateTime.now().toUtc();
+      await database.saveCursor('academic_success_enrollment', now);
+      await database.saveCursor('academic_attempt_enrollment', now);
+      await service.synchronize(force: false, onlyStages: {'enrollment'});
+      final saved = await database.readAcademicRecords(
+        kind: AcademicRecordKind.enrollment,
+      );
+      expect(saved.single.externalId, 'enrollment-1');
+      expect(await database.readCursor('academic_problem_enrollment'), isNull);
+    },
+  );
+
+  test(
+    'unverified empty enrolment preserves the saved list and verified timestamp',
+    () async {
+      await service.synchronize(onlyStages: {'enrollment'});
+      final lastGood = await database.readCursor('academic_success_enrollment');
+      expect(lastGood, isNotNull);
+      portal.emptyEnrollment = true;
+      final result = await service.synchronize(onlyStages: {'enrollment'});
+      expect(result.errors, isNotEmpty);
+      expect(
+        await database.readCursor('academic_success_enrollment'),
+        lastGood,
+      );
+      expect(
+        await database.readCursor('academic_problem_enrollment'),
+        isNotNull,
+      );
+      expect(
+        (await database.readAcademicRecords(
+          kind: AcademicRecordKind.enrollment,
+        )).single.title,
+        'Bases de Dados',
+      );
+    },
+  );
+
+  test(
     'disabled ISEP sources make no requests and cancel imported reminders',
     () async {
       final now = DateTime.now().toUtc();
@@ -833,6 +874,7 @@ class _MemoryCredentials extends SecureCredentialStore {
 class _FakePortal implements PortalAdapter {
   bool authenticated = false;
   bool emptyWeek = false;
+  bool emptyEnrollment = false;
   bool registrationFails = false;
   int transientRegistrationFailures = 0;
   int registrationReads = 0;
@@ -887,15 +929,17 @@ class _FakePortal implements PortalAdapter {
   }
 
   @override
-  Future<List<EnrollmentSubject>> getEnrollment() async => const [
-    EnrollmentSubject(
-      externalId: 'enrollment-1',
-      code: 'BDAD',
-      name: 'Bases de Dados',
-      academicYear: '2026/2027',
-      semester: '1',
-    ),
-  ];
+  Future<List<EnrollmentSubject>> getEnrollment() async => emptyEnrollment
+      ? []
+      : const [
+          EnrollmentSubject(
+            externalId: 'enrollment-1',
+            code: 'BDAD',
+            name: 'Bases de Dados',
+            academicYear: '2026/2027',
+            semester: '1',
+          ),
+        ];
 
   @override
   Future<List<TimetableSlot>> getTimetable({

@@ -558,27 +558,61 @@ class IsepPortalClient implements PortalAdapter {
         )
         .take(20)
         .toList();
-    // The authenticated personal schedule also exposes edition anchors, even
-    // when the enrollment table changes shape or only has a course label.
-    if (courses.isEmpty) {
-      late final PortalDocument page;
-      try {
-        page = await _personalTimetablePage();
-      } on IntegrationException catch (error) {
-        if (error.code == 'portal_route_missing') return const [];
+    // A personal timetable can supply the other currently taught editions
+    // even when a partial enrolment page contains one or two valid links.
+    PortalDocument? timetable;
+    try {
+      timetable = await _personalTimetablePage();
+    } on IntegrationException catch (error) {
+      // The timetable is supplementary when enrolment already succeeded.
+      if (error.code == 'session_expired' ||
+          error.code == 'invalid_credentials' ||
+          (courses.isEmpty && error.code != 'portal_route_missing')) {
         rethrow;
       }
-      final uri = Uri.parse(page.url);
+    }
+    if (timetable != null) {
+      final uri = Uri.parse(timetable.url);
       if (uri.path.toLowerCase() == '/intranet/ver_horario/ver_horario.aspx' &&
           uri.queryParametersAll.length == 1 &&
           uri.queryParametersAll['user']?.length == 1 &&
           RegExp(r'^\d{1,12}$').hasMatch(uri.queryParameters['user'] ?? '')) {
-        final doc = html_parser.parse(page.html);
+        final doc = html_parser.parse(timetable.html);
         final pageYear = _academicYear(
           doc.querySelector('#UcYearEdition1_lnkYearEdition')?.text,
         );
-        final year = activeYear ?? pageYear;
-        if (year != null && (pageYear == null || pageYear == year)) {
+        final observed = <Uri, String>{};
+        List<TimetableSlot> slots = const [];
+        try {
+          slots = _parser.parseTimetable(
+            timetable.html,
+            sourceUrl: timetable.url,
+            onEdition: (name, edition) => observed[edition] = name,
+          );
+        } on IntegrationException catch (error) {
+          if (error.code != 'portal_layout_changed') rethrow;
+          observed.clear();
+        }
+        // Some authenticated personal pages have dates on their classes but
+        // no year selector. Only use such evidence for the current school year.
+        final now = DateTime.now();
+        final current = now.month >= 9 ? now.year : now.year - 1;
+        final datedYears = slots
+            .map(
+              (slot) =>
+                  slot.start.month >= 9 ? slot.start.year : slot.start.year - 1,
+            )
+            .toSet();
+        final year =
+            activeYear ??
+            pageYear ??
+            (datedYears.length == 1 && datedYears.single == current
+                ? current
+                : null);
+        if (year != null &&
+            (pageYear == null || pageYear == year) &&
+            (datedYears.isEmpty ||
+                (datedYears.length == 1 && datedYears.single == year))) {
           void collect(String name, Uri edition) {
             final id = edition.queryParameters['id']!;
             if (courses.length >= 20 || !seen.add(id)) return;
@@ -595,26 +629,14 @@ class IsepPortalClient implements PortalAdapter {
           }
 
           for (final link in doc.querySelectorAll('a[title][href]')) {
-            if (_normalize(link.attributes['title'] ?? '') != 'disciplina') {
+            if (_normalize(link.attributes['title'] ?? '') != 'disciplina')
               continue;
-            }
             final edition = _timetableEdition(uri, link.attributes['href']);
             final name = link.text.trim();
             if (name.isNotEmpty && edition != null) collect(name, edition);
           }
-          // Portal also renders edition anchors inside its static event array.
-          try {
-            final observed = <Uri, String>{};
-            _parser.parseTimetable(
-              page.html,
-              sourceUrl: page.url,
-              onEdition: (name, uri) => observed[uri] = name,
-            );
-            for (final entry in observed.entries) {
-              collect(entry.value, entry.key);
-            }
-          } on IntegrationException catch (error) {
-            if (error.code != 'portal_layout_changed') rethrow;
+          for (final entry in observed.entries) {
+            collect(entry.value, entry.key);
           }
         }
       }
@@ -630,19 +652,17 @@ class IsepPortalClient implements PortalAdapter {
             finalUrl.queryParameters['id'] != course.externalId) {
           continue;
         }
+        // A ficha link may be localized or icon-only. Bind it to the
+        // exact authenticated edition, host, read-only path and query ID,
+        // not to one Portuguese caption.
         final ficheLinks = html_parser
             .parse(page.html)
-            .querySelectorAll('a[href]')
-            .where(
-              (link) => const {
-                'ficha',
-                'ficha de unidade curricular',
-                'fuc',
-              }.contains(_normalize(link.text)),
-            );
+            .querySelectorAll('a[href]');
         final candidates = <Uri>{};
         for (final link in ficheLinks) {
-          final uri = finalUrl.resolve(link.attributes['href']!);
+          final href = Uri.tryParse(link.attributes['href'] ?? '');
+          if (href == null) continue;
+          final uri = finalUrl.resolveUri(href);
           if (uri.scheme == 'https' &&
               uri.host == 'portal.isep.ipp.pt' &&
               !uri.hasPort &&
@@ -671,7 +691,9 @@ class IsepPortalClient implements PortalAdapter {
         firstFailure ??= error;
       }
     }
-    if (results.isEmpty && firstFailure != null) throw firstFailure;
+    // A failed edition read is not evidence that the earlier weights for it
+    // vanished. Leave the last successful batch intact and let sync retry.
+    if (firstFailure != null) throw firstFailure;
     return results;
   }
 

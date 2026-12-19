@@ -844,7 +844,7 @@ class _ProgressSection extends StatelessWidget {
                         style: Theme.of(context).textTheme.titleLarge,
                       ),
                       Text(
-                        '${enrolled.length} saved enrolments · ${history.length} history records · read-only Portal data',
+                        '${enrolled.isEmpty ? 'No enrolment list saved' : '${enrolled.length} saved enrolments'} · ${history.length} history records · read-only Portal data',
                       ),
                     ],
                   ),
@@ -2711,38 +2711,128 @@ class _GradesSection extends ConsumerWidget {
         ].join('|'),
       );
     }).toList();
+    // A published mark is evidence about one assessment, not an enrolment
+    // list. Keep courses with no marks, even when the enrolment feed failed.
+    final titles = <String, String>{};
+    final active = subjects.where((s) => s.isActive).toList();
+    final knownIds = <String, Set<String>>{};
+    void bind(String name, String id) {
+      final label = SubjectMapper.normalize(name);
+      if (label.isNotEmpty) (knownIds[label] ??= {}).add(id);
+    }
+
+    for (final subject in active) {
+      for (final name in [subject.name, ...subject.aliases]) {
+        bind(name, subject.notionId);
+      }
+    }
+    for (final r in records.where(
+      (r) => const {
+        AcademicRecordKind.grade,
+        AcademicRecordKind.gradeFormula,
+        AcademicRecordKind.absence,
+        AcademicRecordKind.enrollment,
+      }.contains(r.kind),
+    )) {
+      final id = r.subjectId ?? r.payload['subjectId'] as String?;
+      final name =
+          r.payload[r.kind == AcademicRecordKind.enrollment
+                  ? 'name'
+                  : 'subjectName']
+              as String?;
+      if (id != null && name != null) bind(name, id);
+    }
+    String identify(String? id, String? code, String name) {
+      final normalized = SubjectMapper.normalize(name);
+      final match = SubjectMapper.match(code ?? '', name, active).subject;
+      final ids = knownIds[normalized];
+      final key =
+          id ??
+          match?.notionId ??
+          (ids?.length == 1
+              ? ids!.single
+              : 'name:${normalized.isEmpty ? name.trim() : normalized}');
+      titles.putIfAbsent(key, () => match?.name ?? name);
+      return key;
+    }
+
+    for (final subject in active) {
+      identify(subject.notionId, null, subject.name);
+    }
+    // Enrolment tabs are annual. Do not mix in next semester merely
+    // because a full-year roster is now available.
+    int? semesterOf(String? label) {
+      final match = RegExp(
+        r'^\s*([12])(?:[º°ªo.]?\s*(?:semestre|semester))?\s*$',
+        caseSensitive: false,
+      ).firstMatch(label ?? '');
+      return match == null ? null : int.parse(match.group(1)!);
+    }
+
+    final terms = active
+        .map((s) => semesterOf(s.semester))
+        .whereType<int>()
+        .toSet();
+    final now = DateTime.now();
+    final academicYear = now.month >= 9 ? now.year : now.year - 1;
+    for (final record in records) {
+      if (record.source != AcademicSource.portal ||
+          (record.kind != AcademicRecordKind.enrollment &&
+              record.kind != AcademicRecordKind.absence)) {
+        continue;
+      }
+      final p = record.payload;
+      final year = RegExp(
+        r'\b(20\d{2})\s*[/\-]\s*(?:20)?\d{2}\b',
+      ).firstMatch(p['academicYear']?.toString() ?? '');
+      if (year != null && int.parse(year.group(1)!) != academicYear) continue;
+      final enrolment = record.kind == AcademicRecordKind.enrollment;
+      if (enrolment && terms.length == 1) {
+        final term = semesterOf(p['semester'] as String?);
+        if (term != null && term != terms.single) continue;
+      }
+      final name = (p[enrolment ? 'name' : 'subjectName'] as String?)?.trim();
+      if (name == null || name.isEmpty) continue;
+      identify(
+        record.subjectId ?? p['subjectId'] as String?,
+        p[enrolment ? 'code' : 'subjectCode'] as String?,
+        name,
+      );
+    }
+
     final grouped = <String, List<GradeComponent>>{};
     final history = <String, List<GradeComponent>>{};
     for (final grade in grades) {
       if (grade.isHistorical) {
         (history[grade.academicYear ?? 'Year unavailable'] ??= []).add(grade);
       } else {
-        (grouped[grade.subjectId ?? grade.subjectName] ??= []).add(grade);
+        final key = identify(
+          grade.subjectId,
+          grade.subjectCode,
+          grade.subjectName,
+        );
+        (grouped[key] ??= []).add(grade);
       }
     }
-    final formulaRecords = records
-        .where((item) => item.kind == AcademicRecordKind.gradeFormula)
-        .toList();
     final formulas = <String, List<AcademicRecord>>{};
-    for (final record in formulaRecords) {
+    for (final record in records.where(
+      (item) => item.kind == AcademicRecordKind.gradeFormula,
+    )) {
       final formula = AssessmentFormula.fromJson(record.payload);
-      (formulas[record.subjectId ?? formula.subjectName ?? 'Unknown'] ??= [])
-          .add(record);
+      final key = identify(
+        record.subjectId ?? formula.subjectId,
+        formula.subjectCode,
+        formula.subjectName ?? record.title,
+      );
+      (formulas[key] ??= []).add(record);
     }
-    final subjectKeys = {...grouped.keys, ...formulas.keys}.toList()
-      ..sort((a, b) {
-        String name(String key) =>
-            grouped[key]?.firstOrNull?.subjectName ??
-            AssessmentFormula.fromJson(
-              formulas[key]!.first.payload,
-            ).subjectName ??
-            key;
-        return name(a).compareTo(name(b));
-      });
+    final subjectKeys = titles.keys.toList()
+      ..sort((a, b) => titles[a]!.compareTo(titles[b]!));
     final officialCount = grades
         .where(
           (item) =>
               !item.isHistorical &&
+              item.value != null &&
               item.source == GradeValueSource.officialPortal,
         )
         .length;
@@ -2887,12 +2977,7 @@ class _GradesSection extends ConsumerWidget {
           for (final key in subjectKeys) ...[
             _SubjectGrades(
               key: PageStorageKey('grade-subject-$key'),
-              title:
-                  grouped[key]?.firstOrNull?.subjectName ??
-                  AssessmentFormula.fromJson(
-                    formulas[key]!.first.payload,
-                  ).subjectName ??
-                  'Subject',
+              title: titles[key]!,
               grades: grouped[key] ?? const [],
               formulaRecords: formulas[key] ?? const [],
               onConfirmFormula: (record) =>
@@ -3070,6 +3155,15 @@ class _SubjectGrades extends StatelessWidget {
               item.value != null,
         )
         .length;
+    if (current.isEmpty && formulaRecords.isEmpty) {
+      return Card(
+        child: ListTile(
+          dense: true,
+          title: Text(title),
+          subtitle: const Text('No marks or assessment weights in this copy'),
+        ),
+      );
+    }
     return Card(
       child: ExpansionTile(
         dense: true,

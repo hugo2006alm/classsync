@@ -484,6 +484,19 @@ class AcademicSyncService implements AcademicHubActions {
   Future<void> repairPortalCache() async {
     var complete = true;
     final records = await _database.readAcademicRecords();
+    // Older versions accepted an empty response and marked enrolment as
+    // verified for days. Repair that impossible state without clearing marks.
+    if (!records.any(
+          (r) =>
+              r.source == AcademicSource.portal &&
+              r.kind == AcademicRecordKind.enrollment,
+        ) &&
+        await _database.readCursor('academic_success_enrollment') != null) {
+      await _database.clearCursor('academic_success_enrollment');
+      if (await _database.readCursor('academic_problem_enrollment') == null) {
+        await _database.clearCursor('academic_attempt_enrollment');
+      }
+    }
     for (final record in records) {
       if (isInvalidPortalRecord(record)) {
         try {
@@ -540,6 +553,15 @@ class AcademicSyncService implements AcademicHubActions {
                 ),
               )
               .toList();
+          if (enrollment.isEmpty) {
+            throw const IntegrationException(
+              integration: 'ISEP Portal',
+              code: 'portal_layout_changed',
+              userMessage:
+                  'The Portal did not confirm the enrolment list. A saved copy was kept if available.',
+              retryable: false,
+            );
+          }
           final records = enrollment.map(_enrollmentRecord).toList();
           await _database.replaceAcademicRecords(
             source: AcademicSource.portal,

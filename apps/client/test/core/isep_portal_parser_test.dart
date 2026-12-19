@@ -885,6 +885,8 @@ void main() {
 
   test('visits the enrolled edition and imports the official fiche weights', () async {
     var fromTimetable = false;
+    var partial = false;
+    var failedFiche = false;
     final requested = <String>[];
     final dio = Dio(
       BaseOptions(baseUrl: 'https://portal.isep.ipp.pt/intranet/'),
@@ -894,6 +896,21 @@ void main() {
         onRequest: (options, handler) {
           final path = options.uri.path;
           requested.add(path);
+          if (failedFiche &&
+              path.endsWith('visualiza_ficha_uc_v10.aspx') &&
+              options.uri.queryParameters['cde'] == '14') {
+            handler.reject(
+              DioException(
+                requestOptions: options,
+                type: DioExceptionType.badResponse,
+                response: Response<dynamic>(
+                  requestOptions: options,
+                  statusCode: 404,
+                ),
+              ),
+            );
+            return;
+          }
           final html = switch (path) {
             '/intranet/' when options.method == 'POST' =>
               '<span id="CurrentUser">Synthetic learner</span>'
@@ -903,9 +920,12 @@ void main() {
             '/intranet/areapessoal/estudante.aspx' =>
               '<script>const flags = {cuser:"42"};</script>',
             '/intranet/ver_horario/ver_horario.aspx' =>
-              '<a title="Disciplina" href="/intranet/educacao/ver_edicoes_disciplina.aspx?id=12">Test course</a>'
-                  '<a title="Disciplina" href="https://elsewhere.invalid/intranet/educacao/ver_edicoes_disciplina.aspx?id=13">Not ours</a>'
-                  '<a title="Disciplina" href="/intranet/educacao/ver_edicoes_disciplina.aspx?id=11&amp;id=12">Ambiguous</a>',
+              (partial
+                      ? '<a title="Disciplina" href="/intranet/educacao/ver_edicoes_disciplina.aspx?id=14">Additional course</a>'
+                      : '') +
+                  '<a title="Disciplina" href="/intranet/educacao/ver_edicoes_disciplina.aspx?id=12">Test course</a>'
+                      '<a title="Disciplina" href="https://elsewhere.invalid/intranet/educacao/ver_edicoes_disciplina.aspx?id=13">Not ours</a>'
+                      '<a title="Disciplina" href="/intranet/educacao/ver_edicoes_disciplina.aspx?id=11&amp;id=12">Ambiguous</a>',
             '/intranet/areapessoal/estudante.aspx/getDisciplinesEvent'
                 when fromTimetable =>
               jsonEncode({
@@ -920,7 +940,7 @@ void main() {
                   '</div>',
             }),
             '/intranet/educacao/ver_edicoes_disciplina.aspx' =>
-              '<a href="/intranet/education/visualiza_ficha_uc_v10.aspx?cde=12">Ficha</a>'
+              '<a href="/intranet/education/visualiza_ficha_uc_v10.aspx?cde=${options.uri.queryParameters['id']}" aria-label="Course unit information"><span></span></a>'
                   '<a href="https://elsewhere.invalid/visualiza_ficha_uc_v10.aspx?cde=12">Ficha</a>',
             '/intranet/education/visualiza_ficha_uc_v10.aspx' =>
               '''
@@ -964,6 +984,37 @@ void main() {
       requested.where((path) => path.endsWith('visualiza_ficha_uc_v10.aspx')),
       hasLength(1),
     );
+    partial = true;
+    final partialClient = IsepPortalClient(
+      dio: dio,
+      parser: const StrictIsepPortalParser(),
+    );
+    await partialClient.authenticate(
+      const PortalCredentials(username: 'fixture', password: 'fixture'),
+    );
+    final augmented = await partialClient.getFucFormulas();
+    expect(
+      augmented.map((f) => f.subjectName),
+      unorderedEquals(['Test course', 'Additional course']),
+    );
+    expect(
+      augmented.every((f) => f.components.length == 2 && f.confirmed),
+      isTrue,
+    );
+    failedFiche = true;
+    final interrupted = IsepPortalClient(
+      dio: dio,
+      parser: const StrictIsepPortalParser(),
+    );
+    await interrupted.authenticate(
+      const PortalCredentials(username: 'fixture', password: 'fixture'),
+    );
+    await expectLater(
+      interrupted.getFucFormulas(),
+      throwsA(isA<IntegrationException>()),
+    );
+    failedFiche = false;
+    partial = false;
     fromTimetable = true;
     requested.clear();
     final fallback = IsepPortalClient(

@@ -97,48 +97,74 @@ class StrictIsepPortalParser extends IsepPortalParser {
     required String sourceUrl,
   }) {
     final document = html_parser.parse(html);
-    final yearLink = document.querySelector('a[href^="#tabDisc"]');
-    final panel = yearLink == null
-        ? null
-        : document.querySelector(yearLink.attributes['href']!);
-    if (panel != null) {
-      final subjects = panel.querySelectorAll(
-        'a[href*="ver_edicoes_disciplina.aspx"]',
-      );
-      if (subjects.isNotEmpty) {
-        return subjects
-            .map((a) {
-              final uri = Uri.parse(sourceUrl).resolve(a.attributes['href']!);
-              final id = uri.queryParameters['id'] ?? '';
-              final semester = a.parent?.querySelector('strong')?.text ?? '';
-              return EnrollmentSubject(
-                externalId: id,
-                code: '',
-                name: a.text.trim(),
-                academicYear: yearLink!.text.trim(),
-                semester: semester,
-                sourceUrl: sourceUrl,
-                editionUrl:
-                    uri.scheme == 'https' &&
-                        uri.host == 'portal.isep.ipp.pt' &&
-                        !uri.hasPort &&
-                        uri.userInfo.isEmpty &&
-                        uri.path.toLowerCase() ==
-                            '/intranet/educacao/ver_edicoes_disciplina.aspx' &&
-                        uri.queryParametersAll.length == 1 &&
-                        RegExp(r'^\d{1,12}$').hasMatch(id)
-                    ? uri.removeFragment().toString()
-                    : null,
-              );
-            })
-            .where(
-              (item) =>
-                  item.externalId.isNotEmpty &&
-                  item.editionUrl != null &&
-                  item.name.isNotEmpty,
-            )
-            .toList();
+    final tabs = document.querySelectorAll('a[href^="#tabDisc"]');
+    if (tabs.isNotEmpty) {
+      int? yearOf(String label) {
+        final match = RegExp(
+          r'\b(20\d{2})\s*[/\-]\s*(20\d{2}|\d{2})\b',
+        ).firstMatch(label);
+        if (match == null) return null;
+        final start = int.parse(match.group(1)!);
+        final end = match.group(2)!;
+        return (end == '${start + 1}' ||
+                end == '${(start + 1) % 100}'.padLeft(2, '0'))
+            ? start
+            : null;
       }
+
+      final years = tabs.map((a) => yearOf(a.text)).whereType<int>().toList()
+        ..sort();
+      if (years.isEmpty) throw _invalidRows('enrolment');
+      final latest = tabs.where((a) => yearOf(a.text) == years.last).toList();
+      if (latest.length != 1) throw _invalidRows('enrolment');
+      final tab = latest.single;
+      final panel = document.getElementById(
+        tab.attributes['href']!.substring(1),
+      );
+      if (panel == null) throw _invalidRows('enrolment');
+      final anchors = panel
+          .querySelectorAll('a[href]')
+          .where(
+            (a) => (a.attributes['href'] ?? '').toLowerCase().contains(
+              'ver_edicoes_disciplina.aspx',
+            ),
+          );
+      final rows = <String, EnrollmentSubject>{};
+      for (final a in anchors) {
+        final href = Uri.tryParse(a.attributes['href']!);
+        final uri = href == null ? null : Uri.parse(sourceUrl).resolveUri(href);
+        final id = uri?.queryParameters['id'] ?? '';
+        if (uri == null ||
+            uri.scheme != 'https' ||
+            uri.host != 'portal.isep.ipp.pt' ||
+            uri.hasPort ||
+            uri.userInfo.isNotEmpty ||
+            uri.path.toLowerCase() !=
+                '/intranet/educacao/ver_edicoes_disciplina.aspx' ||
+            uri.queryParametersAll['id']?.length != 1 ||
+            !RegExp(r'^\d{1,12}$').hasMatch(id) ||
+            a.text.trim().isEmpty) {
+          throw _invalidRows('enrolment');
+        }
+        rows.putIfAbsent(
+          id,
+          () => EnrollmentSubject(
+            externalId: id,
+            code: '',
+            name: a.text.trim(),
+            academicYear: tab.text.trim(),
+            semester: a.parent?.querySelector('strong')?.text ?? '',
+            sourceUrl: sourceUrl,
+            // The roster is evidence even if the edition link has extra
+            // parameters. Only follow the established read-only URL shape.
+            editionUrl: uri.queryParametersAll.length == 1
+                ? uri.removeFragment().toString()
+                : null,
+          ),
+        );
+      }
+      if (rows.isEmpty) throw _invalidRows('enrolment');
+      return rows.values.toList();
     }
     final values = super.parseEnrollment(
       _filterTables(html, [_subjectHeaders, _enrollmentHeaders]),
