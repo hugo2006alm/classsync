@@ -363,8 +363,9 @@ class MoodleClient {
           'invalidtoken',
           'invaliduser',
           'invalid_credentials',
-        }.contains(error.code))
+        }.contains(error.code)) {
           break;
+        }
         // A deleted or inaccessible news forum must not invalidate courses and
         // assignment deadlines that were already fetched successfully.
         continue;
