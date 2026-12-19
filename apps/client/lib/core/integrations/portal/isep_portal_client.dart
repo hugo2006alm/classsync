@@ -421,6 +421,31 @@ class IsepPortalClient implements PortalAdapter {
         doc,
       ).keys.any((key) => key.startsWith('__VIEWSTATE')),
     });
+    if (portalQaEnabled && portalQaTraceActive) {
+      Element? form = seasonField.parent;
+      while (form != null && form.localName != 'form') {
+        form = form.parent;
+      }
+      final action = form?.attributes['action'];
+      final actionUri = action == null
+          ? null
+          : Uri.tryParse(action) == null
+          ? null
+          : Uri.parse(page.url).resolve(action);
+      portalQaTrace('exam_registration_form_details', {
+        'method_post': form?.attributes['method']?.toLowerCase() == 'post',
+        'action_present': action != null,
+        'action_matches': actionUri?.path.toLowerCase() == path,
+        'action_query': actionUri?.hasQuery ?? false,
+        'page_query': Uri.parse(page.url).hasQuery,
+        'last_focus_control':
+            doc.querySelector('input[name="__LASTFOCUS"]') != null,
+        'event_validation_control':
+            doc.querySelector('input[name="__EVENTVALIDATION"]') != null,
+        'script_manager_control':
+            form?.querySelector('input[name*="ScriptManager"]') != null,
+      });
+    }
     var state = doc;
     final found = <String, ExamRegistration>{};
     for (final season in seasons.keys) {
@@ -863,12 +888,40 @@ class IsepPortalClient implements PortalAdapter {
     if (portalQaEnabled && portalQaTraceActive) {
       final keys = <String>{};
       var typeRows = 0;
+      final decoded = <String, Map<String, int>>{};
       for (final term in _jsonMaps(
         (attendanceResponse['faltas'] as Map)['PeriodosLetivos'],
       )) {
         for (final course in _jsonMaps(term['UCs'])) {
           for (final type in _jsonMaps(course['TiposAula'])) {
             typeRows++;
+            for (final key in const ['CDET', 'Id']) {
+              final field = type[key];
+              final normalized = field is String
+                  ? field.trim().toUpperCase()
+                  : '';
+              final tag =
+                  const [
+                    'T',
+                    'TP',
+                    'PL',
+                    'TC',
+                    'OT',
+                    'S',
+                    'E',
+                    'O',
+                  ].contains(normalized)
+                  ? normalized
+                  : field is num
+                  ? 'number'
+                  : field == null
+                  ? 'null'
+                  : field is String
+                  ? 'other_string'
+                  : 'other_type';
+              final entry = decoded.putIfAbsent(key, () => <String, int>{});
+              entry.update(tag, (value) => value + 1, ifAbsent: () => 1);
+            }
             keys.addAll(
               type.keys.where(
                 (key) => RegExp(r'^[A-Za-z][A-Za-z0-9_]{0,40}$').hasMatch(key),
@@ -880,6 +933,7 @@ class IsepPortalClient implements PortalAdapter {
       portalQaTrace('attendance_schema', {
         'type_rows': typeRows,
         'keys': (keys.toList()..sort()),
+        'category_tokens': decoded,
       });
     }
     var values = _parser.parseAttendanceData(
@@ -1556,6 +1610,11 @@ class IsepPortalClient implements PortalAdapter {
     Map<String, String>? data,
   }) async {
     var url = _portalUri(path);
+    final traceExamPost =
+        portalQaEnabled &&
+        portalQaTraceActive &&
+        method == 'POST' &&
+        url.path.toLowerCase() == '/intranet/exames/inscricao.aspx';
     var requestMethod = method;
     Map<String, String>? requestData = data;
     for (var redirect = 0; redirect <= 5; redirect++) {
@@ -1602,6 +1661,19 @@ class IsepPortalClient implements PortalAdapter {
           );
         }
         url = _portalUri(url.resolve(location).toString());
+        if (traceExamPost) {
+          final destination = url.path.toLowerCase();
+          portalQaTrace('exam_registration_redirect', {
+            'status': status,
+            'same_screen': destination == '/intranet/exames/inscricao.aspx',
+            'default_page': destination.endsWith('/default.aspx'),
+            'exam_section': destination.startsWith('/intranet/exames/'),
+            'error_page':
+                destination.contains('erro') || destination.contains('error'),
+            'login_page': destination.contains('login'),
+            'has_query': url.hasQuery,
+          });
+        }
         if (status == 301 || status == 302 || status == 303) {
           requestMethod = 'GET';
           requestData = null;
