@@ -629,8 +629,9 @@ class IsepPortalClient implements PortalAdapter {
           }
 
           for (final link in doc.querySelectorAll('a[title][href]')) {
-            if (_normalize(link.attributes['title'] ?? '') != 'disciplina')
+            if (_normalize(link.attributes['title'] ?? '') != 'disciplina') {
               continue;
+            }
             final edition = _timetableEdition(uri, link.attributes['href']);
             final name = link.text.trim();
             if (name.isNotEmpty && edition != null) collect(name, edition);

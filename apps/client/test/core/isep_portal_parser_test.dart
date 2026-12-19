@@ -911,6 +911,9 @@ void main() {
             );
             return;
           }
+          final extraEdition = partial
+              ? '<a title="Disciplina" href="/intranet/educacao/ver_edicoes_disciplina.aspx?id=14">Additional course</a>'
+              : '';
           final html = switch (path) {
             '/intranet/' when options.method == 'POST' =>
               '<span id="CurrentUser">Synthetic learner</span>'
@@ -920,12 +923,10 @@ void main() {
             '/intranet/areapessoal/estudante.aspx' =>
               '<script>const flags = {cuser:"42"};</script>',
             '/intranet/ver_horario/ver_horario.aspx' =>
-              (partial
-                      ? '<a title="Disciplina" href="/intranet/educacao/ver_edicoes_disciplina.aspx?id=14">Additional course</a>'
-                      : '') +
+              '$extraEdition'
                   '<a title="Disciplina" href="/intranet/educacao/ver_edicoes_disciplina.aspx?id=12">Test course</a>'
-                      '<a title="Disciplina" href="https://elsewhere.invalid/intranet/educacao/ver_edicoes_disciplina.aspx?id=13">Not ours</a>'
-                      '<a title="Disciplina" href="/intranet/educacao/ver_edicoes_disciplina.aspx?id=11&amp;id=12">Ambiguous</a>',
+                  '<a title="Disciplina" href="https://elsewhere.invalid/intranet/educacao/ver_edicoes_disciplina.aspx?id=13">Not ours</a>'
+                  '<a title="Disciplina" href="/intranet/educacao/ver_edicoes_disciplina.aspx?id=11&amp;id=12">Ambiguous</a>',
             '/intranet/areapessoal/estudante.aspx/getDisciplinesEvent'
                 when fromTimetable =>
               jsonEncode({
