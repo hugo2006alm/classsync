@@ -171,10 +171,26 @@ class StrictIsepPortalParser extends IsepPortalParser {
   List<ExamRegistration> parseExamRegistrations(
     String html, {
     required String sourceUrl,
+    String? verifiedSeason,
   }) {
+    var source = _filterTables(html, [
+      _subjectHeaders,
+      _examRegistrationHeaders,
+    ]);
+    String? gridSeason;
+    if (verifiedSeason != null) {
+      final selectedGrid = _verifiedRegistrationGrid(source);
+      if (selectedGrid != null) {
+        final (grid, hasActionableRows) = selectedGrid;
+        if (!hasActionableRows) return const [];
+        source = grid;
+        gridSeason = verifiedSeason;
+      }
+    }
     final values = super.parseExamRegistrations(
-      _filterTables(html, [_subjectHeaders, _examRegistrationHeaders]),
+      source,
       sourceUrl: sourceUrl,
+      verifiedSeason: gridSeason,
     );
     if (values.any((item) => !isValidPortalRegistration(item.toJson()))) {
       throw _invalidRows('exam registration');
@@ -184,6 +200,60 @@ class StrictIsepPortalParser extends IsepPortalParser {
       (item) => '${item.subjectCode} ${item.subjectName} ${item.examType}',
       'exam registration',
     );
+  }
+
+  /// The official selected-season grid lists the entire roster even when
+  /// there is no exam. Only drop its explicit inactive placeholders. A
+  /// disabled checkbox on an actual exam never establishes enrolment status.
+  static (String, bool)? _verifiedRegistrationGrid(String html) {
+    final doc = html_parser.parse(html);
+    List<Element> directRows(Element t) => t.querySelectorAll('tr').where((r) {
+      Element? parent = r.parent;
+      while (parent != null && parent.localName != 'table') {
+        parent = parent.parent;
+      }
+      return parent == t;
+    }).toList();
+    const expected = [
+      '',
+      'ano',
+      'periodo',
+      'disciplina',
+      'data de exame',
+      'tipo de exame',
+      'valor',
+      'multa',
+      'obs',
+    ];
+    bool hasHeader(Element table) {
+      final rows = directRows(table);
+      if (rows.isEmpty) return false;
+      final cells = rows.first.children;
+      return cells.length == expected.length &&
+          List.generate(
+            cells.length,
+            (i) => SubjectMapper.normalize(cells[i].text) == expected[i],
+          ).every((e) => e);
+    }
+
+    final grids = doc.querySelectorAll('table').where(hasHeader).toList();
+    if (grids.length != 1) return null;
+    final grid = grids.single;
+    final rows = directRows(grid).skip(1).toList();
+    if (rows.isEmpty) return null;
+    for (final row in rows) {
+      final cells = row.children;
+      if (cells.length != expected.length) return null;
+      final box = cells[0].querySelector('input[type="checkbox"]');
+      final placeholder =
+          box != null &&
+          box.attributes.containsKey('disabled') &&
+          !box.attributes.containsKey('checked') &&
+          cells[3].text.trim().isNotEmpty &&
+          cells.skip(4).every((cell) => cell.text.trim().isEmpty);
+      if (placeholder) row.remove();
+    }
+    return (grid.outerHtml, directRows(grid).length > 1);
   }
 
   @override

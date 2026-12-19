@@ -110,3 +110,11 @@ jobs:
           channel: stable
           cache: true
       - run: flutter build windows --release
+      - name: Save Windows QA build from source-repository PRs
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: classsync-windows-qa-${{ github.event.pull_request.head.sha }}
+          path: apps/client/build/windows/x64/runner/Release/
+          if-no-files-found: error
+          retention-days: 3

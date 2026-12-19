@@ -1143,9 +1143,16 @@ void main() {
       <table><tr><th></th><th>Ano</th><th>Período</th><th>Disciplina</th><th>Data de exame</th>
       <th>Tipo de Exame</th><th>Valor</th><th>Multa</th><th>Obs</th></tr>
       <tr><td></td><td>2026/2027</td><td>1</td><td>Synthetic module</td>
-          <td>15/01/2027</td><td>Normal</td><td></td><td></td><td></td></tr></table>
+          <td>2027-01-15 09:30</td><td></td><td></td><td></td><td></td></tr>
+      <tr><td><input type="checkbox" disabled></td><td>2026/2027</td><td>1</td>
+          <td>Undated Portal placeholder</td><td></td><td></td><td></td><td></td><td></td></tr></table>
       ''' : ''}
-      ${selected == 'r' ? '<p>Não existem inscrições em exames</p>' : ''}
+      ${selected == 'r' ? '''
+      <table><tr><th></th><th>Ano</th><th>Período</th><th>Disciplina</th><th>Data de exame</th>
+      <th>Tipo de Exame</th><th>Valor</th><th>Multa</th><th>Obs</th></tr>
+      <tr><td><input type="checkbox" disabled></td><td>2026/2027</td><td>1</td>
+          <td>Undated Portal placeholder</td><td></td><td></td><td></td><td></td><td></td></tr></table>
+      ''' : ''}
     ''';
     final dio = Dio(
       BaseOptions(baseUrl: 'https://portal.isep.ipp.pt/intranet/'),
@@ -1193,7 +1200,9 @@ void main() {
     );
     final registration = (await client.getExamRegistrations()).single;
     expect(filters, ['n', 'r']);
-    expect(registration.examAt, DateTime(2027, 1, 15));
+    expect(registration.examAt, DateTime(2027, 1, 15, 9, 30));
+    expect(registration.examType, 'Época Normal');
+    expect(registration.subjectName, 'Synthetic module');
     expect(registration.state, ExamRegistrationState.unknown);
     hasGrid = false;
     await expectLater(

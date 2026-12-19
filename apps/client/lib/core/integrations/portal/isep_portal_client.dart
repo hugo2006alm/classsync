@@ -369,7 +369,7 @@ class IsepPortalClient implements PortalAdapter {
                 yearField.querySelector('option'))
             ?.attributes['value'] ??
         '';
-    final seasons = <String>[];
+    final seasons = <String, String>{};
     for (final option in seasonField.querySelectorAll('option')) {
       final label = _normalize(option.text);
       final value = option.attributes['value'] ?? '';
@@ -377,7 +377,7 @@ class IsepPortalClient implements PortalAdapter {
             r'^epoca (normal|(?:de )?recurso|especial)$',
           ).hasMatch(label) &&
           RegExp(r'^[-a-zA-Z0-9_]{1,24}$').hasMatch(value)) {
-        seasons.add(value);
+        seasons[value] = option.text.trim();
       }
     }
     // Only the two confirmed menu filters are posted. No write buttons,
@@ -392,7 +392,7 @@ class IsepPortalClient implements PortalAdapter {
     }
     var state = doc;
     final found = <String, ExamRegistration>{};
-    for (final season in seasons.toSet()) {
+    for (final season in seasons.keys) {
       try {
         final response = await _request(
           path,
@@ -424,10 +424,16 @@ class IsepPortalClient implements PortalAdapter {
         final selected = state
             .querySelector('select[name="$seasonName"] option[selected]')
             ?.attributes['value'];
-        if (selected != season) throw _examRegistrationUnverified;
+        final selectedYear = state
+            .querySelector('select[name="$yearName"] option[selected]')
+            ?.attributes['value'];
+        if (selected != season || selectedYear != yearValue) {
+          throw _examRegistrationUnverified;
+        }
         final registrations = _parser.parseExamRegistrations(
           state.outerHtml,
           sourceUrl: page.url,
+          verifiedSeason: seasons[season],
         );
         for (final item in registrations) {
           found['$season:${item.externalId}'] = item;
@@ -2060,6 +2066,7 @@ class IsepPortalParser {
   List<ExamRegistration> parseExamRegistrations(
     String html, {
     required String sourceUrl,
+    String? verifiedSeason,
   }) {
     final result = <ExamRegistration>[];
     for (final row in _tableRows(html)) {
@@ -2087,7 +2094,7 @@ class IsepPortalParser {
         'tipo',
         'tipo de exame',
         'avaliacao',
-      ]).ifEmpty('Exam');
+      ]).ifEmpty(verifiedSeason ?? 'Exam');
       final stateText = _value(row, const [
         'estado inscricao',
         'estado da inscricao',
@@ -3638,8 +3645,18 @@ class IsepPortalParser {
   }
 
   static DateTime? _dateTime(String date, String time) {
-    final normalizedDate = date.trim();
-    final normalizedTime = time.trim().isEmpty ? '00:00' : time.trim();
+    var normalizedDate = date.trim();
+    var normalizedTime = time.trim();
+    if (normalizedTime.isEmpty) {
+      final combined = RegExp(
+        r'^([0-9]{4}-[0-9]{2}-[0-9]{2})[ T]([0-9]{2}:[0-9]{2})$',
+      ).firstMatch(normalizedDate);
+      if (combined != null) {
+        normalizedDate = combined.group(1)!;
+        normalizedTime = combined.group(2)!;
+      }
+    }
+    if (normalizedTime.isEmpty) normalizedTime = '00:00';
     for (final pattern in const [
       'dd/MM/yyyy HH:mm',
       'dd-MM-yyyy HH:mm',
