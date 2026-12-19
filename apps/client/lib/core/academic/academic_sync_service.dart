@@ -676,8 +676,16 @@ class AcademicSyncService implements AcademicHubActions {
           errors.add('Exam registrations: ${error.userMessage}');
         }
         if (evaluationsVerified) {
+          final enrollment = await _database.readAcademicRecords(
+            source: AcademicSource.portal,
+            kind: AcademicRecordKind.enrollment,
+          );
           final mapped = evaluations.map((item) {
-            final registration = _matchingRegistration(item, registrations);
+            final registration = _matchingRegistration(
+              item,
+              registrations,
+              enrollment,
+            );
             return item.copyWith(
               subjectId: _mapSubject(
                 item.subjectCode ?? '',
@@ -2120,30 +2128,91 @@ class AcademicSyncService implements AcademicHubActions {
   ExamRegistration? _matchingRegistration(
     EvaluationEvent event,
     Iterable<ExamRegistration> registrations,
+    Iterable<AcademicRecord> enrollment,
   ) {
     final exact = registrations
         .where(
           (r) =>
-              event.externalId.isNotEmpty && r.externalId == event.externalId,
+              event.externalId.isNotEmpty &&
+              r.externalId == event.externalId &&
+              (r.examAt == null || _sameExamDate(event.start, r.examAt!)),
         )
         .toList();
     if (exact.isNotEmpty) return exact.length == 1 ? exact.single : null;
-    // A student can take the same course exam in several periods. A name or
-    // type alone is never proof of a particular registration.
+
+    // The timetable publishes a UC code and a decorated exam season. The
+    // registration grid can publish only the UC name and the bare season.
+    // Join only with the same date, same season and an unambiguous UC identity.
     final code = SubjectMapper.normalize(event.subjectCode ?? '');
-    final type = SubjectMapper.normalize(event.type);
-    if (code.isEmpty || type.isEmpty) return null;
-    final start = event.start.toLocal();
+    final type = _examSeason(event.type);
+    final names = {
+      SubjectMapper.normalize(event.subjectName ?? ''),
+      for (final row in enrollment)
+        if (SubjectMapper.normalize(row.payload['code']?.toString() ?? '') ==
+            code)
+          SubjectMapper.normalize(row.payload['name']?.toString() ?? ''),
+    }..remove('');
+    if (type.isEmpty || (code.isEmpty && names.isEmpty)) return null;
     final matches = registrations.where((r) {
-      final exam = r.examAt?.toLocal();
-      return exam != null &&
-          exam.year == start.year &&
-          exam.month == start.month &&
-          exam.day == start.day &&
-          SubjectMapper.normalize(r.subjectCode) == code &&
-          SubjectMapper.normalize(r.examType) == type;
+      final exam = r.examAt;
+      if (exam == null ||
+          !_sameExamDate(event.start, exam) ||
+          _examSeason(r.examType) != type) {
+        return false;
+      }
+      final registrationCode = SubjectMapper.normalize(r.subjectCode);
+      if (registrationCode.isNotEmpty && code.isNotEmpty) {
+        return registrationCode == code;
+      }
+      final registrationName = SubjectMapper.normalize(r.subjectName);
+      if (!names.contains(registrationName)) return false;
+      // Homonymous enrolments cannot establish the missing UC code.
+      final otherCodes = enrollment
+          .where(
+            (row) =>
+                SubjectMapper.normalize(
+                  row.payload['name']?.toString() ?? '',
+                ) ==
+                registrationName,
+          )
+          .map(
+            (row) =>
+                SubjectMapper.normalize(row.payload['code']?.toString() ?? ''),
+          )
+          .where((value) => value.isNotEmpty)
+          .toSet();
+      return otherCodes.length <= 1;
     }).toList();
     return matches.length == 1 ? matches.single : null;
+  }
+
+  static bool _sameExamDate(DateTime a, DateTime b) {
+    final left = a.toLocal();
+    final right = b.toLocal();
+    return left.year == right.year &&
+        left.month == right.month &&
+        left.day == right.day;
+  }
+
+  static String _examSeason(String value) {
+    final type = SubjectMapper.normalize(value);
+    return switch (type) {
+      'normal' ||
+      'epoca normal' ||
+      'exame normal' ||
+      'exame epoca normal' => 'normal',
+      'recurso' ||
+      'epoca recurso' ||
+      'epoca de recurso' ||
+      'exame epoca recurso' ||
+      'exame epoca de recurso' => 'recurso',
+      'especial' ||
+      'epoca especial' ||
+      'exame epoca especial' ||
+      'epoca especial de setembro' ||
+      'exame epoca especial de setembro' => 'especial',
+      _ => type,
+    };
   }
 
   AcademicRecord _enrollmentRecord(EnrollmentSubject item) => AcademicRecord(

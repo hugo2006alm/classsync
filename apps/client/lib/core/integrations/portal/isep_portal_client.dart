@@ -268,16 +268,27 @@ class IsepPortalClient implements PortalAdapter {
     }
     {
       final slots = <TimetableSlot>[...await getTimetable()];
-      if (!slots.any((entry) => entry.exceptional)) {
+      final now = DateTime.now();
+      final today = DateTime(now.year, now.month, now.day);
+      // A stale event or a cancelled/non-exam exception in the initial
+      // timetable must not prevent a read of the official upcoming season.
+      bool isExam(TimetableSlot entry) =>
+          entry.exceptional &&
+          !entry.cancelled &&
+          RegExp(
+            r'^exames?(?:\s|$)',
+          ).hasMatch(_normalize(entry.lessonType ?? ''));
+      if (!slots.any(
+        (entry) => isExam(entry) && !entry.start.isBefore(today),
+      )) {
         // The dashboard lands on the current week, often outside exams. Use
         // the official school calendar to anchor a bounded next-season read.
         try {
-          final now = DateTime.now();
           final seasons =
               (await getSchoolCalendar())
                   .where(
                     (entry) =>
-                        !entry.end.isBefore(now) &&
+                        !entry.end.isBefore(today) &&
                         entry.start.isBefore(
                           now.add(const Duration(days: 85)),
                         ) &&
@@ -288,7 +299,7 @@ class IsepPortalClient implements PortalAdapter {
                   .toList()
                 ..sort((a, b) => a.start.compareTo(b.start));
           if (seasons.firstOrNull case final window?) {
-            final first = window.start.isBefore(now) ? now : window.start;
+            final first = window.start.isBefore(today) ? today : window.start;
             final days = window.end.difference(first).inDays;
             slots.addAll(
               await getTimetable(
@@ -301,8 +312,8 @@ class IsepPortalClient implements PortalAdapter {
           // No invented exam, enrolment or absence when the timetable fails.
         }
       }
-      final exams = slots
-          .where((slot) => slot.exceptional)
+      final exams = {for (final slot in slots) slot.externalId: slot}.values
+          .where(isExam)
           .map(
             (slot) => EvaluationEvent(
               externalId: slot.externalId,

@@ -802,6 +802,28 @@ void main() {
   );
 
   test(
+    'matches a named Portal registration to its coded exam and season',
+    () async {
+      portal.seasonRegistration = true;
+      portal.timetableExam = true;
+      await service.synchronize(onlyStages: {'enrollment'});
+      await service.synchronize(onlyStages: {'exams'});
+      Future<ExamRegistrationState> registrationState() async {
+        final rows = await database.readAcademicRecords(
+          source: AcademicSource.portal,
+          kind: AcademicRecordKind.evaluation,
+        );
+        return EvaluationEvent.fromJson(rows.single.payload).registrationState;
+      }
+
+      expect(await registrationState(), ExamRegistrationState.registered);
+      portal.wrongExamPeriod = true;
+      await service.synchronize(onlyStages: {'exams'});
+      expect(await registrationState(), ExamRegistrationState.unknown);
+    },
+  );
+
+  test(
     'opening Absences after a background poll runs the full plan on upgrade',
     () async {
       portal.aggregateAttendance = true;
@@ -976,6 +998,7 @@ class _FakePortal implements PortalAdapter {
   int transientRegistrationFailures = 0;
   int registrationReads = 0;
   bool wrongExamPeriod = false;
+  bool seasonRegistration = false;
   bool denyAuth = false;
   int validations = 0;
   int authenticationCount = 0;
@@ -1067,9 +1090,9 @@ class _FakePortal implements PortalAdapter {
     EvaluationEvent(
       externalId: 'exam-1',
       title: 'Exam · Bases de Dados',
-      type: 'Exam',
+      type: seasonRegistration ? 'Exame · Época Normal' : 'Exam',
       subjectCode: 'BDAD',
-      subjectName: 'Bases de Dados',
+      subjectName: seasonRegistration ? 'BDAD' : 'Bases de Dados',
       start: DateTime.now().add(const Duration(days: 5)),
       provenance: [
         AcademicProvenance(
@@ -1102,6 +1125,20 @@ class _FakePortal implements PortalAdapter {
         userMessage: 'Cannot verify registration.',
         retryable: false,
       );
+    }
+    if (seasonRegistration) {
+      return [
+        ExamRegistration(
+          externalId: 'official-list-row',
+          subjectCode: '',
+          subjectName: 'Bases de Dados',
+          examType: wrongExamPeriod ? 'Época de Recurso' : 'Normal',
+          examAt: DateTime.now().add(const Duration(days: 5)),
+          state: ExamRegistrationState.registered,
+          sourceUrl:
+              'https://portal.isep.ipp.pt/intranet/exames/inscricao.aspx',
+        ),
+      ];
     }
     if (wrongExamPeriod) {
       return [
