@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:html/dom.dart';
@@ -9,6 +10,23 @@ import '../../../domain/academic/academic_hub_models.dart';
 import '../bounded_response.dart';
 import '../integration_exception.dart';
 import 'portal_course_page.dart';
+
+const portalQaEnabled = bool.fromEnvironment('CLASSSYNC_PORTAL_QA');
+bool portalQaTraceActive = false;
+
+void portalQaTrace(String stage, Map<String, Object?> evidence) {
+  if (!portalQaEnabled || !portalQaTraceActive) return;
+  try {
+    File(
+      '${Directory.systemTemp.path}${Platform.pathSeparator}classsync-portal-qa.jsonl',
+    ).writeAsStringSync(
+      '${jsonEncode({'stage': stage, ...evidence})}\n',
+      mode: FileMode.append,
+    );
+  } on FileSystemException {
+    // An optional local QA diagnostic must never break synchronization.
+  }
+}
 
 class PortalCredentials {
   const PortalCredentials({required this.username, required this.password});
@@ -353,6 +371,9 @@ class IsepPortalClient implements PortalAdapter {
   Future<List<ExamRegistration>> getExamRegistrations() async {
     const path = '/intranet/exames/inscricao.aspx';
     final page = await _samePortalPage(path);
+    portalQaTrace('exam_registration_get', {
+      'page_matches': Uri.parse(page.url).path.toLowerCase() == path,
+    });
     if (Uri.parse(page.url).path.toLowerCase() != path) {
       throw _examRegistrationUnverified;
     }
@@ -361,6 +382,10 @@ class IsepPortalClient implements PortalAdapter {
     final doc = html_parser.parse(page.html);
     final yearField = doc.querySelector('select[name="$yearName"]');
     final seasonField = doc.querySelector('select[name="$seasonName"]');
+    portalQaTrace('exam_registration_form', {
+      'year_field': yearField != null,
+      'season_field': seasonField != null,
+    });
     if (yearField == null || seasonField == null) {
       return _parser.parseExamRegistrations(page.html, sourceUrl: page.url);
     }
@@ -390,6 +415,12 @@ class IsepPortalClient implements PortalAdapter {
         ).hasMatch(seasonField.attributes['onchange'] ?? '')) {
       throw _examRegistrationUnverified;
     }
+    portalQaTrace('exam_registration_filters', {
+      'count': seasons.length,
+      'form_state': _hiddenFields(
+        doc,
+      ).keys.any((key) => key.startsWith('__VIEWSTATE')),
+    });
     var state = doc;
     final found = <String, ExamRegistration>{};
     for (final season in seasons.keys) {
@@ -427,6 +458,10 @@ class IsepPortalClient implements PortalAdapter {
         final selectedYear = state
             .querySelector('select[name="$yearName"] option[selected]')
             ?.attributes['value'];
+        portalQaTrace('exam_registration_post', {
+          'selection_matches': selected == season,
+          'year_matches': selectedYear == yearValue,
+        });
         if (selected != season || selectedYear != yearValue) {
           throw _examRegistrationUnverified;
         }
@@ -435,11 +470,20 @@ class IsepPortalClient implements PortalAdapter {
           sourceUrl: page.url,
           verifiedSeason: seasons[season],
         );
+        portalQaTrace('exam_registration_parsed', {
+          'count': registrations.length,
+        });
         for (final item in registrations) {
           found['$season:${item.externalId}'] = item;
         }
       } on DioException catch (error) {
+        portalQaTrace('exam_registration_transport', {
+          'status': error.response?.statusCode,
+        });
         throw IntegrationException.fromDio('ISEP Portal', error);
+      } on IntegrationException catch (error) {
+        portalQaTrace('exam_registration_rejected', {'code': error.code});
+        rethrow;
       }
     }
     return found.values.toList();
@@ -815,6 +859,28 @@ class IsepPortalClient implements PortalAdapter {
         attendanceResponse['faltas'] is! Map ||
         (attendanceResponse['faltas'] as Map)['PeriodosLetivos'] is! List) {
       throw _unverifiedAttendance;
+    }
+    if (portalQaEnabled && portalQaTraceActive) {
+      final keys = <String>{};
+      var typeRows = 0;
+      for (final term in _jsonMaps(
+        (attendanceResponse['faltas'] as Map)['PeriodosLetivos'],
+      )) {
+        for (final course in _jsonMaps(term['UCs'])) {
+          for (final type in _jsonMaps(course['TiposAula'])) {
+            typeRows++;
+            keys.addAll(
+              type.keys.where(
+                (key) => RegExp(r'^[A-Za-z][A-Za-z0-9_]{0,40}$').hasMatch(key),
+              ),
+            );
+          }
+        }
+      }
+      portalQaTrace('attendance_schema', {
+        'type_rows': typeRows,
+        'keys': (keys.toList()..sort()),
+      });
     }
     var values = _parser.parseAttendanceData(
       attendanceResponse['faltas'],
