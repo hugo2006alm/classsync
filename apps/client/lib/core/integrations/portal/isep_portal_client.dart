@@ -8,6 +8,7 @@ import 'package:intl/intl.dart';
 import '../../../domain/academic/academic_hub_models.dart';
 import '../bounded_response.dart';
 import '../integration_exception.dart';
+import 'portal_course_page.dart';
 
 class PortalCredentials {
   const PortalCredentials({required this.username, required this.password});
@@ -671,8 +672,7 @@ class IsepPortalClient implements PortalAdapter {
         final page = await _samePortalPage(course.editionUrl!);
         final requested = Uri.parse(course.editionUrl!);
         final finalUrl = Uri.parse(page.url);
-        if (requested.path != finalUrl.path ||
-            finalUrl.queryParameters['id'] != course.externalId) {
+        if (portalCoursePage(requested, page.url) != requested) {
           continue;
         }
         // A ficha link may be localized or icon-only. Bind it to the
@@ -683,26 +683,19 @@ class IsepPortalClient implements PortalAdapter {
             .querySelectorAll('a[href]');
         final candidates = <Uri>{};
         for (final link in ficheLinks) {
-          final href = Uri.tryParse(link.attributes['href'] ?? '');
-          if (href == null) continue;
-          final uri = finalUrl.resolveUri(href);
-          if (uri.scheme == 'https' &&
-              uri.host == 'portal.isep.ipp.pt' &&
-              !uri.hasPort &&
-              uri.userInfo.isEmpty &&
-              uri.path.toLowerCase() ==
-                  '/intranet/education/visualiza_ficha_uc_v10.aspx' &&
-              uri.queryParametersAll.length == 1 &&
-              uri.queryParametersAll['cde']?.length == 1 &&
-              uri.queryParameters['cde'] == course.externalId) {
-            candidates.add(uri.removeFragment());
+          final uri = portalCoursePage(
+            finalUrl,
+            link.attributes['href'],
+            fiche: true,
+          );
+          if (uri != null && uri.queryParameters['cde'] == course.externalId) {
+            candidates.add(uri);
           }
         }
         if (candidates.length != 1) continue;
         final fiche = await _samePortalPage(candidates.single.toString());
-        final actual = Uri.parse(fiche.url);
-        if (actual.path != candidates.single.path ||
-            actual.queryParameters['cde'] != course.externalId) {
+        if (portalCoursePage(candidates.single, fiche.url, fiche: true) !=
+            candidates.single) {
           continue;
         }
         results.add((course, fiche));
@@ -3838,22 +3831,7 @@ bool _cancelledLesson(String label) => RegExp(
   r'\b(cancelada|cancelado|cancelled|anulada|anulado)\b',
 ).hasMatch(_normalize(label));
 
-Uri? _timetableEdition(Uri base, String? raw) {
-  final href = Uri.tryParse(raw ?? '');
-  if (href == null) return null;
-  final uri = base.resolveUri(href);
-  return uri.scheme == 'https' &&
-          uri.host == 'portal.isep.ipp.pt' &&
-          !uri.hasPort &&
-          uri.userInfo.isEmpty &&
-          uri.path.toLowerCase() ==
-              '/intranet/educacao/ver_edicoes_disciplina.aspx' &&
-          uri.queryParametersAll.length == 1 &&
-          uri.queryParametersAll['id']?.length == 1 &&
-          RegExp(r'^\d{1,12}$').hasMatch(uri.queryParameters['id'] ?? '')
-      ? uri.removeFragment()
-      : null;
-}
+Uri? _timetableEdition(Uri base, String? raw) => portalCoursePage(base, raw);
 
 int? _academicYear(String? value) {
   final match = RegExp(

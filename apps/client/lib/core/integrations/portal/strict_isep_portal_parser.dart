@@ -7,6 +7,7 @@ import '../../../domain/academic/academic_hub_models.dart';
 import '../../../domain/academic/portal_record_validation.dart';
 import '../integration_exception.dart';
 import 'isep_portal_client.dart';
+import 'portal_course_page.dart';
 
 /// Fail-closed wrapper around the legacy Portal table parser.
 ///
@@ -131,21 +132,14 @@ class StrictIsepPortalParser extends IsepPortalParser {
           );
       final rows = <String, EnrollmentSubject>{};
       for (final a in anchors) {
-        final href = Uri.tryParse(a.attributes['href']!);
-        final uri = href == null ? null : Uri.parse(sourceUrl).resolveUri(href);
-        final id = uri?.queryParameters['id'] ?? '';
-        if (uri == null ||
-            uri.scheme != 'https' ||
-            uri.host != 'portal.isep.ipp.pt' ||
-            uri.hasPort ||
-            uri.userInfo.isNotEmpty ||
-            uri.path.toLowerCase() !=
-                '/intranet/educacao/ver_edicoes_disciplina.aspx' ||
-            uri.queryParametersAll['id']?.length != 1 ||
-            !RegExp(r'^\d{1,12}$').hasMatch(id) ||
-            a.text.trim().isEmpty) {
+        final uri = portalCoursePage(
+          Uri.parse(sourceUrl),
+          a.attributes['href'],
+        );
+        if (uri == null || a.text.trim().isEmpty) {
           throw _invalidRows('enrolment');
         }
+        final id = uri.queryParameters['id']!;
         rows.putIfAbsent(
           id,
           () => EnrollmentSubject(
@@ -155,11 +149,7 @@ class StrictIsepPortalParser extends IsepPortalParser {
             academicYear: tab.text.trim(),
             semester: a.parent?.querySelector('strong')?.text ?? '',
             sourceUrl: sourceUrl,
-            // The roster is evidence even if the edition link has extra
-            // parameters. Only follow the established read-only URL shape.
-            editionUrl: uri.queryParametersAll.length == 1
-                ? uri.removeFragment().toString()
-                : null,
+            editionUrl: uri.toString(),
           ),
         );
       }

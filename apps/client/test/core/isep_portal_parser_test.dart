@@ -972,6 +972,12 @@ void main() {
         onRequest: (options, handler) {
           final path = options.uri.path;
           requested.add(path);
+          if (path.endsWith('ver_edicoes_disciplina.aspx')) {
+            expect(options.uri.queryParameters.keys, orderedEquals(['id']));
+          }
+          if (path.endsWith('visualiza_ficha_uc_v10.aspx')) {
+            expect(options.uri.queryParameters.keys, orderedEquals(['cde']));
+          }
           if (failedFiche &&
               path.endsWith('visualiza_ficha_uc_v10.aspx') &&
               options.uri.queryParameters['cde'] == '14') {
@@ -998,6 +1004,12 @@ void main() {
                   '<a href="/intranet/areapessoal/estudante.aspx">Ficha do aluno</a>',
             '/intranet/areapessoal/estudante.aspx' =>
               '<script>const flags = {cuser:"42"};</script>',
+            // The live Windows roster has numeric edition IDs but no
+            // canonical links cached, and a JS timetable need not include
+            // static edition anchors. Grades must not depend on those anchors.
+            '/intranet/ver_horario/ver_horario.aspx'
+                when !partial && !fromTimetable =>
+              '<section>Horario</section>',
             '/intranet/ver_horario/ver_horario.aspx' =>
               '$extraEdition'
                   '<a title="Disciplina" href="/intranet/educacao/ver_edicoes_disciplina.aspx?id=12">Test course</a>'
@@ -1011,13 +1023,13 @@ void main() {
             '/intranet/areapessoal/estudante.aspx/getDisciplinesEvent' => jsonEncode({
               'd':
                   '<a href="#tabDiscNew">2026/2027</a><div id="tabDiscNew">'
-                  '<a href="/intranet/educacao/ver_edicoes_disciplina.aspx?id=12">Test course</a>'
+                  '<a href="/intranet/educacao/ver_edicoes_disciplina.aspx?id=12&amp;hist=saved">Test course</a>'
                   '</div><a href="#tabDiscOld">2025/2026</a><div id="tabDiscOld">'
                   '<a href="/intranet/educacao/ver_edicoes_disciplina.aspx?id=11">Old course</a>'
                   '</div>',
             }),
             '/intranet/educacao/ver_edicoes_disciplina.aspx' =>
-              '<a href="/intranet/education/visualiza_ficha_uc_v10.aspx?cde=${options.uri.queryParameters['id']}" aria-label="Course unit information"><span></span></a>'
+              '<a href="/intranet/education/visualiza_ficha_uc_v10.aspx?cde=${options.uri.queryParameters['id']}&amp;hist=saved" aria-label="Course unit information"><span></span></a>'
                   '<a href="https://elsewhere.invalid/visualiza_ficha_uc_v10.aspx?cde=12">Ficha</a>',
             '/intranet/education/visualiza_ficha_uc_v10.aspx' =>
               '''
@@ -1061,6 +1073,9 @@ void main() {
       requested.where((path) => path.endsWith('visualiza_ficha_uc_v10.aspx')),
       hasLength(1),
     );
+    final profile = (await client.getFucProfiles()).single;
+    expect(profile.subjectName, 'Test course');
+    expect(profile.sourceUrl, endsWith('visualiza_ficha_uc_v10.aspx?cde=12'));
     partial = true;
     final partialClient = IsepPortalClient(
       dio: dio,
