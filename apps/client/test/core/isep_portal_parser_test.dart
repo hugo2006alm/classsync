@@ -733,6 +733,8 @@ void main() {
   test('reads every enrolled personal week and keeps TP/PL separate', () async {
     final prior = <String>[];
     var aggregatesOnly = false;
+    var flatCalendar = false;
+    var conflictingCalendar = false;
     var defaultRoute = false;
     var ownIdentity = '42';
     var weekMode = 'ordinary';
@@ -801,11 +803,19 @@ void main() {
               }),
             });
           } else if (path.endsWith('ver_calendario_escolar.aspx')) {
-            body =
-                '<h3>Primeiro semestre</h3><table><tr><th>Atividade</th><th>Data início</th><th>Data fim</th></tr>'
-                '<tr><td>Aulas</td><td>07/09/2026</td><td>25/09/2026</td></tr>'
-                '<tr><td>Exames 1.º Semestre</td><td>28/09/2026</td><td>16/10/2026</td></tr>'
-                '</table>';
+            body = flatCalendar
+                ? '<table><tr><th>Atividade</th><th>Data início</th><th>Data fim</th></tr>'
+                      '<tr><td>1.º Semestre</td><td>07/09/2026</td><td>25/09/2026</td></tr>'
+                      '${conflictingCalendar ? "<tr><td>1.º Semestre</td><td>08/09/2026</td><td>25/09/2026</td></tr>" : ""}'
+                      '<tr><td>Atividades Letivas I</td><td>07/09/2026</td><td>11/09/2026</td></tr>'
+                      '<tr><td>Semana +ISEP</td><td>14/09/2026</td><td>18/09/2026</td></tr>'
+                      '<tr><td>Atividades Letivas II</td><td>21/09/2026</td><td>25/09/2026</td></tr>'
+                      '<tr><td>Avaliação I (exames 1.º semestre)</td><td>28/09/2026</td><td>16/10/2026</td></tr>'
+                      '<tr><td>2.º Semestre</td><td>08/02/2027</td><td>09/07/2027</td></tr></table>'
+                : '<h3>Primeiro semestre</h3><table><tr><th>Atividade</th><th>Data início</th><th>Data fim</th></tr>'
+                      '<tr><td>Aulas</td><td>07/09/2026</td><td>25/09/2026</td></tr>'
+                      '<tr><td>Exames 1.º Semestre</td><td>28/09/2026</td><td>16/10/2026</td></tr>'
+                      '</table>';
           } else if (path.endsWith('ver_horario.aspx')) {
             expect(
               options.uri.queryParameters,
@@ -885,6 +895,39 @@ void main() {
     expect(aggregate.byType.map((row) => row.limit), [1, 1]);
     expect(aggregate.byType.map((row) => row.missedClasses), [null, null]);
     expect(aggregate.byType.map((row) => row.overLimit), [null, null]);
+    // The production calendar has dated semester rows alongside separate
+    // teaching blocks, NOT a heading called "First semester" above "Aulas".
+    flatCalendar = true;
+    prior.clear();
+    final flatClient = IsepPortalClient(
+      dio: dio,
+      parser: const StrictIsepPortalParser(),
+    );
+    await flatClient.authenticate(
+      const PortalCredentials(username: 'fixture', password: 'fixture'),
+    );
+    final fromFlat = (await flatClient.getAbsences(
+      estimateTotals: true,
+    )).single;
+    expect(prior, ['Mon Sep 07 2026', 'Mon Sep 14 2026', 'Mon Sep 21 2026']);
+    expect(fromFlat.byType.map((row) => row.plannedClasses), [3, 3]);
+    expect(fromFlat.byType.map((row) => row.limit), [1, 1]);
+    expect(fromFlat.byType.map((row) => row.missedClasses), [null, null]);
+    conflictingCalendar = true;
+    prior.clear();
+    final ambiguousClient = IsepPortalClient(
+      dio: dio,
+      parser: const StrictIsepPortalParser(),
+    );
+    await ambiguousClient.authenticate(
+      const PortalCredentials(username: 'fixture', password: 'fixture'),
+    );
+    final ambiguous = (await ambiguousClient.getAbsences(
+      estimateTotals: true,
+    )).single;
+    expect(prior, isEmpty);
+    expect(ambiguous.byType, isEmpty);
+    flatCalendar = false;
     aggregatesOnly = false;
     for (final mode in ['stale', 'bad', 'empty']) {
       prior.clear();
@@ -929,6 +972,12 @@ void main() {
         onRequest: (options, handler) {
           final path = options.uri.path;
           requested.add(path);
+          if (path.endsWith('ver_edicoes_disciplina.aspx')) {
+            expect(options.uri.queryParameters.keys, orderedEquals(['id']));
+          }
+          if (path.endsWith('visualiza_ficha_uc_v10.aspx')) {
+            expect(options.uri.queryParameters.keys, orderedEquals(['cde']));
+          }
           if (failedFiche &&
               path.endsWith('visualiza_ficha_uc_v10.aspx') &&
               options.uri.queryParameters['cde'] == '14') {
@@ -955,6 +1004,12 @@ void main() {
                   '<a href="/intranet/areapessoal/estudante.aspx">Ficha do aluno</a>',
             '/intranet/areapessoal/estudante.aspx' =>
               '<script>const flags = {cuser:"42"};</script>',
+            // The live Windows roster has numeric edition IDs but no
+            // canonical links cached, and a JS timetable need not include
+            // static edition anchors. Grades must not depend on those anchors.
+            '/intranet/ver_horario/ver_horario.aspx'
+                when !partial && !fromTimetable =>
+              '<section>Horario</section>',
             '/intranet/ver_horario/ver_horario.aspx' =>
               '$extraEdition'
                   '<a title="Disciplina" href="/intranet/educacao/ver_edicoes_disciplina.aspx?id=12">Test course</a>'
@@ -968,13 +1023,13 @@ void main() {
             '/intranet/areapessoal/estudante.aspx/getDisciplinesEvent' => jsonEncode({
               'd':
                   '<a href="#tabDiscNew">2026/2027</a><div id="tabDiscNew">'
-                  '<a href="/intranet/educacao/ver_edicoes_disciplina.aspx?id=12">Test course</a>'
+                  '<a href="/intranet/educacao/ver_edicoes_disciplina.aspx?id=12&amp;hist=saved">Test course</a>'
                   '</div><a href="#tabDiscOld">2025/2026</a><div id="tabDiscOld">'
                   '<a href="/intranet/educacao/ver_edicoes_disciplina.aspx?id=11">Old course</a>'
                   '</div>',
             }),
             '/intranet/educacao/ver_edicoes_disciplina.aspx' =>
-              '<a href="/intranet/education/visualiza_ficha_uc_v10.aspx?cde=${options.uri.queryParameters['id']}" aria-label="Course unit information"><span></span></a>'
+              '<a href="/intranet/education/visualiza_ficha_uc_v10.aspx?cde=${options.uri.queryParameters['id']}&amp;hist=saved" aria-label="Course unit information"><span></span></a>'
                   '<a href="https://elsewhere.invalid/visualiza_ficha_uc_v10.aspx?cde=12">Ficha</a>',
             '/intranet/education/visualiza_ficha_uc_v10.aspx' =>
               '''
@@ -1018,6 +1073,9 @@ void main() {
       requested.where((path) => path.endsWith('visualiza_ficha_uc_v10.aspx')),
       hasLength(1),
     );
+    final profile = (await client.getFucProfiles()).single;
+    expect(profile.subjectName, 'Test course');
+    expect(profile.sourceUrl, endsWith('visualiza_ficha_uc_v10.aspx?cde=12'));
     partial = true;
     final partialClient = IsepPortalClient(
       dio: dio,
@@ -1085,9 +1143,16 @@ void main() {
       <table><tr><th></th><th>Ano</th><th>Período</th><th>Disciplina</th><th>Data de exame</th>
       <th>Tipo de Exame</th><th>Valor</th><th>Multa</th><th>Obs</th></tr>
       <tr><td></td><td>2026/2027</td><td>1</td><td>Synthetic module</td>
-          <td>15/01/2027</td><td>Normal</td><td></td><td></td><td></td></tr></table>
+          <td>2027-01-15 09:30</td><td></td><td></td><td></td><td></td></tr>
+      <tr><td><input type="checkbox" disabled></td><td>2026/2027</td><td>1</td>
+          <td>Undated Portal placeholder</td><td></td><td></td><td></td><td></td><td></td></tr></table>
       ''' : ''}
-      ${selected == 'r' ? '<p>Não existem inscrições em exames</p>' : ''}
+      ${selected == 'r' ? '''
+      <table><tr><th></th><th>Ano</th><th>Período</th><th>Disciplina</th><th>Data de exame</th>
+      <th>Tipo de Exame</th><th>Valor</th><th>Multa</th><th>Obs</th></tr>
+      <tr><td><input type="checkbox" disabled></td><td>2026/2027</td><td>1</td>
+          <td>Undated Portal placeholder</td><td></td><td></td><td></td><td></td><td></td></tr></table>
+      ''' : ''}
     ''';
     final dio = Dio(
       BaseOptions(baseUrl: 'https://portal.isep.ipp.pt/intranet/'),
@@ -1135,7 +1200,9 @@ void main() {
     );
     final registration = (await client.getExamRegistrations()).single;
     expect(filters, ['n', 'r']);
-    expect(registration.examAt, DateTime(2027, 1, 15));
+    expect(registration.examAt, DateTime(2027, 1, 15, 9, 30));
+    expect(registration.examType, 'Época Normal');
+    expect(registration.subjectName, 'Synthetic module');
     expect(registration.state, ExamRegistrationState.unknown);
     hasGrid = false;
     await expectLater(

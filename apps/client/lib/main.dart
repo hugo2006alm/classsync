@@ -12,6 +12,7 @@ import 'package:window_manager/legacy.dart';
 import 'app/classsync_app.dart';
 import 'app/router/app_router.dart';
 import 'core/database/classsync_database.dart';
+import 'core/integrations/portal/isep_portal_client.dart';
 import 'core/providers.dart';
 import 'domain/sync/sync_models.dart';
 import 'platform/desktop/desktop_automation_service.dart';
@@ -42,6 +43,37 @@ Future<void> main(List<String> arguments) async {
   final container = ProviderContainer(
     overrides: [databaseProvider.overrideWithValue(database)],
   );
+
+  if (portalQaEnabled &&
+      Platform.isWindows &&
+      arguments.contains('--qa-portal-refresh')) {
+    portalQaTraceActive = true;
+    final trace = File(
+      '${Directory.systemTemp.path}${Platform.pathSeparator}classsync-portal-qa.jsonl',
+    );
+    await trace.writeAsString('');
+    unawaited(
+      Future<void>(() async {
+        try {
+          final service = container.read(academicSyncServiceProvider);
+          service.focusedSection = 3;
+          await service.synchronize(
+            onlyStages: {
+              'enrollment',
+              'exams',
+              'absences',
+              'formulas',
+              'context',
+              'grades',
+            },
+          );
+          portalQaTrace('refresh_finished', const {});
+        } catch (_) {
+          portalQaTrace('refresh_aborted', const {});
+        }
+      }),
+    );
+  }
 
   if (Platform.isWindows || Platform.isMacOS) {
     // ignore: deprecated_member_use

@@ -221,7 +221,7 @@ class MoodleClient {
             .toSet();
         final warnings = response['warnings'];
         if (returnedIds.length != batch.length ||
-            (warnings != null && (warnings is! List || warnings.isNotEmpty))) {
+            !_onlyModuleVisibilityWarnings(warnings, courseRows)) {
           assignmentsVerified = false;
         }
         for (final item in decodeAssignments(
@@ -386,6 +386,33 @@ class MoodleClient {
       announcementsVerified: announcementsVerified,
       assignmentsVerified: assignmentsVerified,
     );
+  }
+
+  // The official assignment endpoint may include a `module` warning even
+  // with a complete course list: it excludes modules the account cannot view.
+  // An omitted course, a course warning, an unknown code, or a contradiction
+  // remains partial instead of allowing an unconfirmed snapshot replacement.
+  static bool _onlyModuleVisibilityWarnings(
+    dynamic warnings,
+    List<dynamic> courses,
+  ) {
+    if (warnings == null) return true;
+    if (warnings is! List) return false;
+    final visibleModuleIds = {
+      for (final course in courses.cast<Map>())
+        for (final assignment
+            in (course['assignments'] as List).whereType<Map>())
+          if (assignment['cmid'] is int) assignment['cmid'] as int,
+    };
+    return warnings.every((warning) {
+      if (warning is! Map ||
+          warning['item'] != 'module' ||
+          warning['warningcode'] != '1') {
+        return false;
+      }
+      final id = warning['itemid'];
+      return id is int && id > 0 && !visibleModuleIds.contains(id);
+    });
   }
 
   Future<dynamic> _call(

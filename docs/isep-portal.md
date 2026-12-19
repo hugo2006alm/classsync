@@ -173,7 +173,9 @@ pooled total or a percentage of classes elapsed. A student at exactly one third
 has reached but not exceeded the limit. Special statutes can differ. The app
 uses explicit class plans when available; otherwise it reads every week of the
 matching academic year and semester in the enrolled student's personal
-timetable. Exact edition/type matching, duplicate slots, explicit
+timetable. A dated semester row on the official calendar bounds the search even
+when its teaching blocks are separate rows; exam-only rows do not establish a
+semester. Exact edition/type matching, duplicate slots, explicit
 cancellations and make-up sessions are treated separately. Weeks and subject
 mappings that cannot be confirmed do not produce an allowance, nor do hours
 without a verifiable number of classes. Even when SERAA only supplies aggregate

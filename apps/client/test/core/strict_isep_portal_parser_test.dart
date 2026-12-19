@@ -154,7 +154,24 @@ void main() {
           'https://portal.isep.ipp.pt/intranet/areapessoal/estudante.aspx',
     );
     expect(roster.single.name, 'Subject A');
-    expect(roster.single.editionUrl, isNull);
+    expect(
+      roster.single.editionUrl,
+      'https://portal.isep.ipp.pt/intranet/educacao/ver_edicoes_disciplina.aspx?id=21',
+    );
+    for (final unsafe in [
+      '../educacao/ver_edicoes_disciplina.aspx?id=21&amp;ID=22',
+      'https://elsewhere.invalid/intranet/educacao/ver_edicoes_disciplina.aspx?id=21',
+      'https://notallowed@portal.isep.ipp.pt/intranet/educacao/ver_edicoes_disciplina.aspx?id=21',
+    ]) {
+      expect(
+        () => parser.parseEnrollment(
+          '<a href="#tabDiscNew">2026/27</a><div id="tabDiscNew"><a href="$unsafe">Subject A</a></div>',
+          sourceUrl:
+              'https://portal.isep.ipp.pt/intranet/areapessoal/estudante.aspx',
+        ),
+        throwsA(isA<IntegrationException>()),
+      );
+    }
   });
 
   test('imports only current enrollment from the returned year tabs', () {

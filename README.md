@@ -181,8 +181,9 @@ when connectivity returns. A transient read can retry once; rejected credentials
 do not. The last confirmed time stays available even if a later request fails.
 Full sync prefetches five weeks. History uses a dated completed curriculum
 block to avoid duplicate ECTS. When no official attendance denominator exists,
-only a manual attendance refresh can request a full-term estimate; an unknown
-total is never displayed as zero.
+opening or refreshing Absences can check all personal weeks in the official
+semester, including when its teaching blocks are listed separately. Missing
+per-type absence counts are not inferred from the aggregate.
 
 ## Deploy the relay
 
