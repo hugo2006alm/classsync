@@ -498,6 +498,126 @@ void main() {
     },
   );
 
+  testWidgets(
+    'grades keep six subjects when only two have marks and enrolment is missing',
+    (tester) async {
+      _useDesktopViewport(tester);
+      final now = DateTime.now();
+      for (var i = 0; i < 6; i++) {
+        final name = 'Subject $i';
+        await database.upsertAcademicRecord(
+          AcademicRecord(
+            key: 'portal:absence:$i',
+            source: AcademicSource.portal,
+            kind: AcademicRecordKind.absence,
+            externalId: '$i',
+            title: name,
+            payload: AbsenceSummary(
+              id: '$i',
+              subjectName: name,
+              absences: 1,
+              sourceUrl: 'https://portal.isep.ipp.pt/intranet/',
+            ).toJson(),
+            syncedAt: now,
+          ),
+        );
+        if (i < 2) {
+          await _saveGrade(
+            database,
+            GradeComponent(
+              externalId: 'grade-$i',
+              subjectId: 'mapped-$i',
+              subjectName: name,
+              name: 'Official project',
+              source: GradeValueSource.officialPortal,
+              value: 10,
+            ),
+            AcademicRecordKind.grade,
+          );
+        }
+      }
+      await _saveGrade(
+        database,
+        const GradeComponent(
+          externalId: 'prior',
+          subjectName: 'Historical subject',
+          name: 'Previous year',
+          isHistorical: true,
+          source: GradeValueSource.officialPortal,
+          value: 15,
+        ),
+        AcademicRecordKind.academicHistory,
+      );
+      await tester.pumpWidget(
+        _app(
+          database,
+          const AcademicScreen(initialSection: 4),
+          credentialStore: _PortalCredentialStore(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('6 current subjects'), findsOneWidget);
+      expect(find.textContaining('2 official'), findsOneWidget);
+      expect(find.text('Historical subject'), findsNothing);
+      for (var i = 0; i < 6; i++) {
+        expect(find.text('Subject $i'), findsOneWidget);
+      }
+      expect(
+        find.text('No marks or assessment weights in this copy'),
+        findsNWidgets(4),
+      );
+      expect(tester.takeException(), isNull);
+      await _disposeApp(tester);
+    },
+  );
+
+  testWidgets(
+    'grades include enrolled subjects without mixing in next semester',
+    (tester) async {
+      _useDesktopViewport(tester);
+      final now = DateTime.now();
+      final academicYear = now.month >= 9 ? now.year : now.year - 1;
+      for (final (name, semester) in [
+        ('Current enrolment', '1º Semestre'),
+        ('Next enrolment', '2º Semestre'),
+      ]) {
+        await database.upsertAcademicRecord(
+          AcademicRecord(
+            key: 'portal:enrollment:$name',
+            source: AcademicSource.portal,
+            kind: AcademicRecordKind.enrollment,
+            externalId: name,
+            title: name,
+            syncedAt: now,
+            payload: EnrollmentSubject(
+              externalId: name,
+              code: '',
+              name: name,
+              academicYear: '$academicYear/${academicYear + 1}',
+              semester: semester,
+            ).toJson(),
+          ),
+        );
+      }
+      await tester.pumpWidget(
+        _app(
+          database,
+          const AcademicScreen(initialSection: 4),
+          subjects: [
+            _copySubject(id: 'a', name: 'Local subject', status: 'In progress'),
+          ],
+          credentialStore: _PortalCredentialStore(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Current enrolment'), findsOneWidget);
+      expect(find.text('Local subject'), findsOneWidget);
+      expect(find.text('Next enrolment'), findsNothing);
+      expect(find.textContaining('2 current subjects'), findsOneWidget);
+      await _disposeApp(tester);
+    },
+  );
+
   testWidgets('grades and progress show current and previous Portal results', (
     tester,
   ) async {
@@ -690,6 +810,11 @@ void main() {
           missedClasses: 4,
           plannedClasses: 12,
         ),
+        AttendanceByType(
+          type: AttendanceLessonType.field,
+          plannedClasses: 9,
+          fromTimetable: true,
+        ),
       ],
       sourceUrl:
           'https://portal.isep.ipp.pt/intranet/areapessoal/estudante.aspx',
@@ -726,6 +851,12 @@ void main() {
     );
     expect(
       find.textContaining('TP · 4 missed / 12 planned · cap 4 · at the limit'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining(
+        'Field · 9 planned · cap 3 · missed count unavailable',
+      ),
       findsOneWidget,
     );
     expect(find.textContaining('TP + PL'), findsNothing);

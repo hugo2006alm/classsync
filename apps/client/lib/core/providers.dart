@@ -161,10 +161,13 @@ final academicSectionHealthProvider =
       final dates = await Future.wait([
         db.readCursor(isWeek ? key : 'academic_success_$key'),
         db.readCursor('academic_problem_$key'),
+        if (key == 'examSchedule')
+          db.readCursor('academic_partial_examSchedule'),
       ]);
       return AcademicSectionHealth(
         updated: dates[0],
         failed: dates[1],
+        timetableChecked: dates.length > 2 ? dates[2] : null,
         maxAge: academicRefreshAge(isWeek ? 'timetable' : key),
       );
     });

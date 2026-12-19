@@ -117,6 +117,46 @@ void main() {
     expect(values.single.academicYear, '2026/2027');
   });
 
+  test('unknown or partial enrolment tabs never replace a verified list', () {
+    const source =
+        'https://portal.isep.ipp.pt/intranet/areapessoal/estudante.aspx';
+    const old =
+        '<a href="#tabDiscA">2025/2026</a><div id="tabDiscA"><a href="../educacao/ver_edicoes_disciplina.aspx?id=20">Past subject</a></div>';
+    const current = '<a href="#tabDiscB">2026/2027</a><div id="tabDiscB">';
+    const valid =
+        '<a href="../educacao/ver_edicoes_disciplina.aspx?id=21">Current subject</a>';
+    const ambiguous =
+        '<a href="../educacao/ver_edicoes_disciplina.aspx?id=21&amp;id=22">Other subject</a>';
+    expect(
+      parser
+          .parseEnrollment('$old$current$valid</div>', sourceUrl: source)
+          .single
+          .name,
+      'Current subject',
+    );
+    for (final html in [
+      '$old$current</div>',
+      '$old$current$ambiguous</div>',
+      '$old$current$valid$ambiguous</div>',
+    ]) {
+      expect(
+        () => parser.parseEnrollment(html, sourceUrl: source),
+        throwsA(isA<IntegrationException>()),
+      );
+    }
+  });
+
+  test('keeps an enrolment label without following extra edition parameters', () {
+    final roster = parser.parseEnrollment(
+      '<a href="#tabDiscNew">2026/27</a><div id="tabDiscNew">'
+      '<a href="../educacao/ver_edicoes_disciplina.aspx?id=21&amp;other=1">Subject A</a></div>',
+      sourceUrl:
+          'https://portal.isep.ipp.pt/intranet/areapessoal/estudante.aspx',
+    );
+    expect(roster.single.name, 'Subject A');
+    expect(roster.single.editionUrl, isNull);
+  });
+
   test('imports only current enrollment from the returned year tabs', () {
     final values = parser.parseEnrollment(
       '''<ul><li><a href="#tabDisc41">2026/2027</a></li><li><a href="#tabDisc40">2025/2026</a></li></ul>

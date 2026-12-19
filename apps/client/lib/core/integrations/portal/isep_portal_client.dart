@@ -248,12 +248,23 @@ class IsepPortalClient implements PortalAdapter {
         'horário de exames',
         'mapa de exames',
         'calendario das provas de avaliacao',
+        'calendario de provas de avaliacao',
+        'calendario de exames do aluno',
+        'mapa de exames do aluno',
+        'horario de exames do aluno',
       ], exactOnly: true);
       return _parser.parseExams(page.html, sourceUrl: page.url);
     } on IntegrationException catch (error) {
-      // A broken real calendar is not an empty calendar and must keep the
-      // previous copy. Fallback only for accounts with no discoverable route.
-      if (error.code != 'portal_route_missing' || !_hasStudentPage) rethrow;
+      // A changed official layout is not an empty calendar. Dated personal
+      // timetable entries remain independent evidence, but are never treated
+      // as a complete replacement for previously verified calendar entries.
+      if (!const {
+            'portal_route_missing',
+            'portal_layout_changed',
+          }.contains(error.code) ||
+          !_hasStudentPage) {
+        rethrow;
+      }
     }
     {
       final slots = <TimetableSlot>[...await getTimetable()];
@@ -558,27 +569,61 @@ class IsepPortalClient implements PortalAdapter {
         )
         .take(20)
         .toList();
-    // The authenticated personal schedule also exposes edition anchors, even
-    // when the enrollment table changes shape or only has a course label.
-    if (courses.isEmpty) {
-      late final PortalDocument page;
-      try {
-        page = await _personalTimetablePage();
-      } on IntegrationException catch (error) {
-        if (error.code == 'portal_route_missing') return const [];
+    // A personal timetable can supply the other currently taught editions
+    // even when a partial enrolment page contains one or two valid links.
+    PortalDocument? timetable;
+    try {
+      timetable = await _personalTimetablePage();
+    } on IntegrationException catch (error) {
+      // The timetable is supplementary when enrolment already succeeded.
+      if (error.code == 'session_expired' ||
+          error.code == 'invalid_credentials' ||
+          (courses.isEmpty && error.code != 'portal_route_missing')) {
         rethrow;
       }
-      final uri = Uri.parse(page.url);
+    }
+    if (timetable != null) {
+      final uri = Uri.parse(timetable.url);
       if (uri.path.toLowerCase() == '/intranet/ver_horario/ver_horario.aspx' &&
           uri.queryParametersAll.length == 1 &&
           uri.queryParametersAll['user']?.length == 1 &&
           RegExp(r'^\d{1,12}$').hasMatch(uri.queryParameters['user'] ?? '')) {
-        final doc = html_parser.parse(page.html);
+        final doc = html_parser.parse(timetable.html);
         final pageYear = _academicYear(
           doc.querySelector('#UcYearEdition1_lnkYearEdition')?.text,
         );
-        final year = activeYear ?? pageYear;
-        if (year != null && (pageYear == null || pageYear == year)) {
+        final observed = <Uri, String>{};
+        List<TimetableSlot> slots = const [];
+        try {
+          slots = _parser.parseTimetable(
+            timetable.html,
+            sourceUrl: timetable.url,
+            onEdition: (name, edition) => observed[edition] = name,
+          );
+        } on IntegrationException catch (error) {
+          if (error.code != 'portal_layout_changed') rethrow;
+          observed.clear();
+        }
+        // Some authenticated personal pages have dates on their classes but
+        // no year selector. Only use such evidence for the current school year.
+        final now = DateTime.now();
+        final current = now.month >= 9 ? now.year : now.year - 1;
+        final datedYears = slots
+            .map(
+              (slot) =>
+                  slot.start.month >= 9 ? slot.start.year : slot.start.year - 1,
+            )
+            .toSet();
+        final year =
+            activeYear ??
+            pageYear ??
+            (datedYears.length == 1 && datedYears.single == current
+                ? current
+                : null);
+        if (year != null &&
+            (pageYear == null || pageYear == year) &&
+            (datedYears.isEmpty ||
+                (datedYears.length == 1 && datedYears.single == year))) {
           void collect(String name, Uri edition) {
             final id = edition.queryParameters['id']!;
             if (courses.length >= 20 || !seen.add(id)) return;
@@ -602,19 +647,8 @@ class IsepPortalClient implements PortalAdapter {
             final name = link.text.trim();
             if (name.isNotEmpty && edition != null) collect(name, edition);
           }
-          // Portal also renders edition anchors inside its static event array.
-          try {
-            final observed = <Uri, String>{};
-            _parser.parseTimetable(
-              page.html,
-              sourceUrl: page.url,
-              onEdition: (name, uri) => observed[uri] = name,
-            );
-            for (final entry in observed.entries) {
-              collect(entry.value, entry.key);
-            }
-          } on IntegrationException catch (error) {
-            if (error.code != 'portal_layout_changed') rethrow;
+          for (final entry in observed.entries) {
+            collect(entry.value, entry.key);
           }
         }
       }
@@ -630,19 +664,17 @@ class IsepPortalClient implements PortalAdapter {
             finalUrl.queryParameters['id'] != course.externalId) {
           continue;
         }
+        // A ficha link may be localized or icon-only. Bind it to the
+        // exact authenticated edition, host, read-only path and query ID,
+        // not to one Portuguese caption.
         final ficheLinks = html_parser
             .parse(page.html)
-            .querySelectorAll('a[href]')
-            .where(
-              (link) => const {
-                'ficha',
-                'ficha de unidade curricular',
-                'fuc',
-              }.contains(_normalize(link.text)),
-            );
+            .querySelectorAll('a[href]');
         final candidates = <Uri>{};
         for (final link in ficheLinks) {
-          final uri = finalUrl.resolve(link.attributes['href']!);
+          final href = Uri.tryParse(link.attributes['href'] ?? '');
+          if (href == null) continue;
+          final uri = finalUrl.resolveUri(href);
           if (uri.scheme == 'https' &&
               uri.host == 'portal.isep.ipp.pt' &&
               !uri.hasPort &&
@@ -671,7 +703,9 @@ class IsepPortalClient implements PortalAdapter {
         firstFailure ??= error;
       }
     }
-    if (results.isEmpty && firstFailure != null) throw firstFailure;
+    // A failed edition read is not evidence that the earlier weights for it
+    // vanished. Leave the last successful batch intact and let sync retry.
+    if (firstFailure != null) throw firstFailure;
     return results;
   }
 
@@ -777,17 +811,11 @@ class IsepPortalClient implements PortalAdapter {
       academicYear: currentYear['name']?.toString(),
       sourceUrl: page.url,
     );
-    if (!estimateTotals ||
-        values.isEmpty ||
-        values.every(
-          (item) => item.byType.every(
-            (type) => type.missedClasses == null || type.plannedClasses != null,
-          ),
-        )) {
+    if (!estimateTotals || !values.any(_needsAttendancePlan)) {
       return values;
     }
     try {
-      values = await _withFullTermClassTotals(values);
+      values = await _withFullTermClassTotals(values, student);
     } on IntegrationException {
       // Recorded absences remain useful. The UI explicitly marks a missing
       // full-term denominator instead of showing a misleading percentage.
@@ -812,15 +840,16 @@ class IsepPortalClient implements PortalAdapter {
     retryable: false,
   );
 
+  static bool _needsAttendancePlan(AbsenceSummary item) =>
+      item.byType.isEmpty ||
+      item.byType.any((row) => row.plannedClasses == null);
+
   Future<List<AbsenceSummary>> _withFullTermClassTotals(
     List<AbsenceSummary> values,
+    int student,
   ) async {
     final calendar = await getSchoolCalendar();
-    final pending = values.where(
-      (item) => item.byType.any(
-        (type) => type.missedClasses != null && type.plannedClasses == null,
-      ),
-    );
+    final pending = values.where(_needsAttendancePlan);
     final periods = <String, (DateTime, DateTime)>{};
     for (final item in pending) {
       final year = _academicYear(item.academicYear);
@@ -835,7 +864,7 @@ class IsepPortalClient implements PortalAdapter {
         return calendarYear == year &&
             _teachingTerm(label) == term &&
             RegExp(
-              r'\b(aulas|periodo letivo|periodo lectivo)\b',
+              r'\b(aulas|classes|teaching period|periodo letivo|periodo lectivo)\b',
             ).hasMatch(label) &&
             !RegExp(
               r'\b(exames|ferias|festivo|interrupcao|extra|reposicao)\b',
@@ -843,11 +872,15 @@ class IsepPortalClient implements PortalAdapter {
             days >= 14 &&
             days <= 180;
       }).toList();
-      // A generic school-wide range, ambiguous timetable variants and another
-      // cohort's dates must never become this student's teaching denominator.
-      if (matches.length == 1) {
-        final match = matches.single;
-        periods['$year:$term'] = (match.start, match.end);
+      // Calendar variants can list separate teaching blocks or different
+      // cohort start dates. The range is only a search window; the count
+      // comes solely from this student's dated, subject-matched lessons.
+      if (matches.isNotEmpty) {
+        final starts = matches.map((row) => row.start).toList()..sort();
+        final ends = matches.map((row) => row.end).toList()..sort();
+        if (ends.last.difference(starts.first).inDays <= 180) {
+          periods['$year:$term'] = (starts.first, ends.last);
+        }
       }
     }
     if (periods.isEmpty) return values;
@@ -855,14 +888,33 @@ class IsepPortalClient implements PortalAdapter {
     final timetableUri = Uri.parse(timetablePage.url);
     // This is the account's own "Horário" route. Room, teacher, course,
     // group and guest timetables are not valid personal denominators.
-    if (!RegExp(
+    final explicitUser =
+        timetableUri.queryParametersAll.length == 1 &&
+        (timetableUri.queryParametersAll['user']?.length == 1) &&
+        RegExp(
           r'^\d{1,12}$',
-        ).hasMatch(timetableUri.queryParameters['user'] ?? '') ||
-        timetableUri.queryParameters.keys.any(
-          (key) => const {'class', 'room', 'teacher', 'course'}.contains(key),
-        )) {
-      return values;
-    }
+        ).hasMatch(timetableUri.queryParameters['user'] ?? '');
+    final fields = html_parser.parse(timetablePage.html);
+    String hidden(String name) =>
+        fields
+            .querySelector('#ContentPlaceHolderMain_hf_$name')
+            ?.attributes['value']
+            ?.trim() ??
+        '';
+    // Some dashboards link the default timetable without ?user. Only use
+    // it when the hidden student identity agrees with the authenticated
+    // attendance sheet; a lecturer, class, room or unrelated user is not proof.
+    final verifiedDefault =
+        timetableUri.query.isEmpty &&
+        timetableUri.path.toLowerCase() ==
+            '/intranet/ver_horario/ver_horario.aspx' &&
+        const {
+          'aluno',
+          'estudante',
+          'student',
+        }.contains(_normalize(hidden('tipo_user'))) &&
+        [hidden('code_user'), hidden('code_user_code')].contains('$student');
+    if (!explicitUser && !verifiedDefault) return values;
     final slots = <String, List<TimetableSlot>>{};
     final weekReads = <DateTime, List<TimetableSlot>>{};
     final scan = Stopwatch()..start();
@@ -875,23 +927,40 @@ class IsepPortalClient implements PortalAdapter {
         start.month,
         start.day - start.weekday + 1,
       );
+      final weeks = <DateTime>[];
+      while (week.isBefore(endExclusive) && weeks.length < 27) {
+        weeks.add(week);
+        week = DateTime(week.year, week.month, week.day + 7);
+      }
+      if (week.isBefore(endExclusive)) return values;
       final matches = <TimetableSlot>[];
-      for (var count = 0; week.isBefore(endExclusive) && count < 27; count++) {
+      for (var i = 0; i < weeks.length; i += 3) {
         if (scan.elapsed > const Duration(seconds: 45)) return values;
-        final weekSlots = weekReads[week] ??= await _timetableWeek(
-          timetablePage,
-          week,
-          timeout: const Duration(seconds: 8),
+        // The ASMX calls name a specific week; they do not page a shared
+        // cursor. Bound concurrency and require *every* week to validate.
+        final batch = await Future.wait(
+          weeks.skip(i).take(3).map((w) async {
+            final rows =
+                weekReads[w] ??
+                await _timetableWeek(
+                  timetablePage,
+                  w,
+                  timeout: const Duration(seconds: 8),
+                );
+            weekReads[w] = rows;
+            return rows;
+          }),
         );
         matches.addAll(
-          weekSlots.where(
-            (slot) =>
-                !slot.exceptional &&
-                !slot.start.isBefore(dayStart) &&
-                slot.start.isBefore(endExclusive),
-          ),
+          batch
+              .expand((rows) => rows)
+              .where(
+                (slot) =>
+                    !slot.exceptional &&
+                    !slot.start.isBefore(dayStart) &&
+                    slot.start.isBefore(endExclusive),
+              ),
         );
-        week = DateTime(week.year, week.month, week.day + 7);
       }
       slots[entry.key] = matches;
     }
@@ -900,44 +969,54 @@ class IsepPortalClient implements PortalAdapter {
           '${_academicYear(item.academicYear)}:${_teachingTerm(item.teachingPeriod)}';
       final possible = slots[key];
       if (possible == null) return item;
-      final byType = item.byType.map((portion) {
-        if (portion.plannedClasses != null || portion.missedClasses == null) {
-          return portion;
+      final id = _normalize(item.subjectCode ?? '');
+      final title = _normalize(item.subjectName);
+      final starts = <AttendanceLessonType, Set<DateTime>>{};
+      final cancellations = <AttendanceLessonType, Set<DateTime>>{};
+      for (final slot in possible) {
+        final type = _attendanceType(slot.lessonType);
+        if (type == null) continue;
+        final identifiers = [
+          slot.portalSubjectId ?? '',
+          slot.subjectCode,
+        ].map(_normalize).where((value) => value.isNotEmpty);
+        final exact = id.isNotEmpty && identifiers.contains(id);
+        final distinctId =
+            id.isNotEmpty &&
+            identifiers.any(
+              (candidate) =>
+                  RegExp(r'^\d+$').hasMatch(id) ==
+                  RegExp(r'^\d+$').hasMatch(candidate),
+            );
+        if (!exact &&
+            (distinctId ||
+                title.isEmpty ||
+                title != _normalize(slot.subjectName))) {
+          continue;
         }
-        final starts = <DateTime>{};
-        final cancellations = <DateTime>{};
-        for (final slot in possible) {
-          if (_attendanceType(slot.lessonType) != portion.type) continue;
-          final id = _normalize(item.subjectCode ?? '');
-          final slotId = _normalize(slot.portalSubjectId ?? '');
-          final code = _normalize(slot.subjectCode);
-          final title = _normalize(item.subjectName);
-          final exact = id.isNotEmpty && (id == slotId || id == code);
-          final distinctId =
-              id.isNotEmpty &&
-              [slotId, code]
-                  .where((candidate) => candidate.isNotEmpty)
-                  .any(
-                    (candidate) =>
-                        RegExp(r'^\d+$').hasMatch(id) ==
-                        RegExp(r'^\d+$').hasMatch(candidate),
-                  );
-          if (exact ||
-              (!distinctId &&
-                  title.isNotEmpty &&
-                  title == _normalize(slot.subjectName))) {
-            if (slot.cancelled) {
-              cancellations.add(slot.start);
-            } else {
-              starts.add(slot.start);
-            }
-          }
+        (slot.cancelled ? cancellations : starts)
+            .putIfAbsent(type, () => <DateTime>{})
+            .add(slot.start);
+      }
+      final portions = {for (final row in item.byType) row.type: row};
+      for (final entry in starts.entries) {
+        final planned = entry.value
+            .difference(cancellations[entry.key] ?? const <DateTime>{})
+            .length;
+        final row = portions[entry.key] ?? AttendanceByType(type: entry.key);
+        if (row.plannedClasses == null &&
+            planned > 0 &&
+            planned >= (row.missedClasses ?? 0)) {
+          // A complete personal timetable proves the denominator even if SERAA
+          // only gave an aggregate absence count. Never distribute that count.
+          portions[entry.key] = row.withPlan(
+            planned,
+            estimated: false,
+            fromTimetable: true,
+          );
         }
-        final planned = starts.difference(cancellations).length;
-        return planned > 0 && planned >= portion.missedClasses!
-            ? portion.withPlan(planned, estimated: false, fromTimetable: true)
-            : portion;
-      }).toList();
+      }
+      final byType = portions.values.toList();
       return item.copyWith(byType: byType);
     }).toList();
   }
@@ -1215,24 +1294,36 @@ class IsepPortalClient implements PortalAdapter {
     final base = _dashboardUrl;
     if (dashboard != null && base != null) {
       final candidates = <Uri>{};
+      Uri? defaultPage;
+      var scopedTimetableSeen = false;
       for (final link in dashboard.querySelectorAll('a[href]')) {
         final href = Uri.tryParse(link.attributes['href'] ?? '');
         if (href == null) continue;
         final uri = base.resolveUri(href);
-        if (uri.scheme == 'https' &&
-            uri.host == 'portal.isep.ipp.pt' &&
-            uri.userInfo.isEmpty &&
-            !uri.hasPort &&
-            uri.path.toLowerCase() ==
-                '/intranet/ver_horario/ver_horario.aspx' &&
-            uri.queryParametersAll.length == 1 &&
+        if (uri.scheme != 'https' ||
+            uri.host != 'portal.isep.ipp.pt' ||
+            uri.userInfo.isNotEmpty ||
+            uri.hasPort ||
+            uri.path.toLowerCase() !=
+                '/intranet/ver_horario/ver_horario.aspx') {
+          continue;
+        }
+        if (uri.query.isEmpty) {
+          defaultPage = uri.removeFragment();
+        } else if (uri.queryParametersAll.length == 1 &&
             RegExp(r'^\d{1,12}$').hasMatch(uri.queryParameters['user'] ?? '') &&
             uri.queryParametersAll['user']?.length == 1) {
           candidates.add(uri.removeFragment());
+        } else {
+          scopedTimetableSeen = true;
         }
       }
       if (candidates.length == 1) {
         return _samePortalPage(candidates.single.toString());
+      }
+      if (defaultPage != null) return _samePortalPage(defaultPage.toString());
+      if (scopedTimetableSeen || candidates.length > 1) {
+        throw _unverifiedTimetableWeek;
       }
     }
     return _featurePage(const [
@@ -2847,19 +2938,39 @@ class IsepPortalParser {
         final portions = <AttendanceLessonType, AttendanceByType>{};
         final duplicates = <AttendanceLessonType>{};
         for (final type in lessonTypes) {
-          final labels =
-              const [
-                    'Sigla',
-                    'Tipo',
-                    'TipoAula',
-                    'Name',
-                    'Descricao',
-                    'Designacao',
-                    'Abreviatura',
+          final labels = <AttendanceLessonType>{};
+          for (final field in const [
+            'Sigla',
+            'Tipo',
+            'TipoAula',
+            'Name',
+            'Descricao',
+            'Designacao',
+            'Abreviatura',
+            'Nome',
+            'SiglaTipoAula',
+            'TipoAulaSigla',
+          ]) {
+            final value = type[field];
+            final texts = value is Map
+                ? [
+                    for (final key in const [
+                      'Sigla',
+                      'Name',
+                      'Nome',
+                      'Descricao',
+                      'Abreviatura',
+                    ])
+                      value[key],
                   ]
-                  .map((key) => _attendanceType(type[key]?.toString()))
-                  .whereType<AttendanceLessonType>()
-                  .toSet();
+                : [value];
+            labels.addAll(
+              texts
+                  .whereType<String>()
+                  .map(_attendanceType)
+                  .whereType<AttendanceLessonType>(),
+            );
+          }
           if (labels.length != 1) continue;
           final lessonType = labels.single;
           if (portions.containsKey(lessonType)) {
@@ -3059,9 +3170,39 @@ class IsepPortalParser {
         }
       }
       if (headerIndex < 0 || rows.length - headerIndex > 200) continue;
+      final previous = table.previousElementSibling;
+      final heading =
+          previous != null &&
+              const {
+                'h1',
+                'h2',
+                'h3',
+                'h4',
+                'h5',
+                'h6',
+              }.contains(previous.localName)
+          ? previous.text
+          : '';
+      final caption = table.children
+          .where((child) => child.localName == 'caption')
+          .firstOrNull
+          ?.text;
+      final tableTerms = [
+        heading,
+        caption ?? '',
+        table.attributes['aria-label'] ?? '',
+        for (final row in rows.take(headerIndex))
+          if (_directCells(row).length == 1) row.text,
+      ].map(_teachingTerm).whereType<int>().toSet();
+      int? sectionTerm = tableTerms.length == 1 ? tableTerms.single : null;
       String? currentTitle;
       for (final row in rows.skip(headerIndex + 1)) {
         final cells = _directCells(row).toList();
+        if (cells.length == 1) {
+          sectionTerm = _teachingTerm(cells.single.text);
+          currentTitle = null;
+          continue;
+        }
         if (cells.length < 2 || cells.length > 3) continue;
         late final String startText;
         late final String endText;
@@ -3090,6 +3231,9 @@ class IsepPortalParser {
           SchoolCalendarEntry(
             id: id,
             title: currentTitle,
+            category: sectionTerm == null || _teachingTerm(currentTitle) != null
+                ? null
+                : 'Semestre $sectionTerm',
             start: start,
             end: end,
             sourceUrl: sourceUrl,
@@ -3694,6 +3838,13 @@ int? _teachingTerm(String? value) {
   final text = _normalize(value ?? '');
   final forward = RegExp(r'\b([12])\s*(?:o\s*)?semestre\b').firstMatch(text);
   final reverse = RegExp(r'\bsemestre\s*([12])\b').firstMatch(text);
+  final first = RegExp(
+    r'\b(primeiro semestre|first semester)\b',
+  ).hasMatch(text);
+  final second = RegExp(
+    r'\b(segundo semestre|second semester)\b',
+  ).hasMatch(text);
+  if (first != second) return first ? 1 : 2;
   final ordinal = forward?.group(1) ?? reverse?.group(1);
   if (ordinal != null) return int.tryParse(ordinal);
   return switch (text) {
