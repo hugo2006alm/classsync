@@ -300,9 +300,9 @@ class AcademicSyncService implements AcademicHubActions {
         problem != null && (last == null || !problem.isBefore(last));
     if (key == 'absences' && focusedSection == 3 && !unresolved) {
       // A background aggregate-only poll is not a term-plan attempt. Entering
-      // Absences must still fetch the plans, including on upgrade from 0.4.2.
+      // Absences must still fetch the plans, including on upgrade from 0.4.3.
       final planAttempt = await _database.readCursor(
-        'academic_attempt_attendancePlan_v2',
+        'academic_attempt_attendancePlan_v3',
       );
       final incomplete = await _database.readCursor(
         'academic_incomplete_attendancePlan',
@@ -1075,7 +1075,7 @@ class AcademicSyncService implements AcademicHubActions {
           };
           final now = DateTime.now().toUtc();
           final triedPlans = await _database.readCursor(
-            'academic_attempt_attendancePlan_v2',
+            'academic_attempt_attendancePlan_v3',
           );
           final planInterval =
               prior.isNotEmpty &&
@@ -1095,7 +1095,7 @@ class AcademicSyncService implements AcademicHubActions {
                       now.difference(triedPlans) >= planInterval));
           if (refreshPlans) {
             await _database.saveCursor(
-              'academic_attempt_attendancePlan_v2',
+              'academic_attempt_attendancePlan_v3',
               now,
             );
           }

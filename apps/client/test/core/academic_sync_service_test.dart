@@ -829,7 +829,7 @@ void main() {
       portal.aggregateAttendance = true;
       await service.synchronize(onlyStages: {'absences', 'grades'});
       await database.saveCursor(
-        'academic_attempt_attendancePlan',
+        'academic_attempt_attendancePlan_v2',
         DateTime.now().toUtc(),
       );
       service.focusedSection = 3;
@@ -843,7 +843,7 @@ void main() {
         14,
       );
       expect(
-        await database.readCursor('academic_attempt_attendancePlan_v2'),
+        await database.readCursor('academic_attempt_attendancePlan_v3'),
         isNotNull,
       );
     },

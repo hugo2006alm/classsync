@@ -733,6 +733,8 @@ void main() {
   test('reads every enrolled personal week and keeps TP/PL separate', () async {
     final prior = <String>[];
     var aggregatesOnly = false;
+    var flatCalendar = false;
+    var conflictingCalendar = false;
     var defaultRoute = false;
     var ownIdentity = '42';
     var weekMode = 'ordinary';
@@ -801,11 +803,19 @@ void main() {
               }),
             });
           } else if (path.endsWith('ver_calendario_escolar.aspx')) {
-            body =
-                '<h3>Primeiro semestre</h3><table><tr><th>Atividade</th><th>Data início</th><th>Data fim</th></tr>'
-                '<tr><td>Aulas</td><td>07/09/2026</td><td>25/09/2026</td></tr>'
-                '<tr><td>Exames 1.º Semestre</td><td>28/09/2026</td><td>16/10/2026</td></tr>'
-                '</table>';
+            body = flatCalendar
+                ? '<table><tr><th>Atividade</th><th>Data início</th><th>Data fim</th></tr>'
+                      '<tr><td>1.º Semestre</td><td>07/09/2026</td><td>25/09/2026</td></tr>'
+                      '${conflictingCalendar ? "<tr><td>1.º Semestre</td><td>08/09/2026</td><td>25/09/2026</td></tr>" : ""}'
+                      '<tr><td>Atividades Letivas I</td><td>07/09/2026</td><td>11/09/2026</td></tr>'
+                      '<tr><td>Semana +ISEP</td><td>14/09/2026</td><td>18/09/2026</td></tr>'
+                      '<tr><td>Atividades Letivas II</td><td>21/09/2026</td><td>25/09/2026</td></tr>'
+                      '<tr><td>Avaliação I (exames 1.º semestre)</td><td>28/09/2026</td><td>16/10/2026</td></tr>'
+                      '<tr><td>2.º Semestre</td><td>08/02/2027</td><td>09/07/2027</td></tr></table>'
+                : '<h3>Primeiro semestre</h3><table><tr><th>Atividade</th><th>Data início</th><th>Data fim</th></tr>'
+                      '<tr><td>Aulas</td><td>07/09/2026</td><td>25/09/2026</td></tr>'
+                      '<tr><td>Exames 1.º Semestre</td><td>28/09/2026</td><td>16/10/2026</td></tr>'
+                      '</table>';
           } else if (path.endsWith('ver_horario.aspx')) {
             expect(
               options.uri.queryParameters,
@@ -885,6 +895,39 @@ void main() {
     expect(aggregate.byType.map((row) => row.limit), [1, 1]);
     expect(aggregate.byType.map((row) => row.missedClasses), [null, null]);
     expect(aggregate.byType.map((row) => row.overLimit), [null, null]);
+    // The production calendar has dated semester rows alongside separate
+    // teaching blocks, NOT a heading called "First semester" above "Aulas".
+    flatCalendar = true;
+    prior.clear();
+    final flatClient = IsepPortalClient(
+      dio: dio,
+      parser: const StrictIsepPortalParser(),
+    );
+    await flatClient.authenticate(
+      const PortalCredentials(username: 'fixture', password: 'fixture'),
+    );
+    final fromFlat = (await flatClient.getAbsences(
+      estimateTotals: true,
+    )).single;
+    expect(prior, ['Mon Sep 07 2026', 'Mon Sep 14 2026', 'Mon Sep 21 2026']);
+    expect(fromFlat.byType.map((row) => row.plannedClasses), [3, 3]);
+    expect(fromFlat.byType.map((row) => row.limit), [1, 1]);
+    expect(fromFlat.byType.map((row) => row.missedClasses), [null, null]);
+    conflictingCalendar = true;
+    prior.clear();
+    final ambiguousClient = IsepPortalClient(
+      dio: dio,
+      parser: const StrictIsepPortalParser(),
+    );
+    await ambiguousClient.authenticate(
+      const PortalCredentials(username: 'fixture', password: 'fixture'),
+    );
+    final ambiguous = (await ambiguousClient.getAbsences(
+      estimateTotals: true,
+    )).single;
+    expect(prior, isEmpty);
+    expect(ambiguous.byType, isEmpty);
+    flatCalendar = false;
     aggregatesOnly = false;
     for (final mode in ['stale', 'bad', 'empty']) {
       prior.clear();

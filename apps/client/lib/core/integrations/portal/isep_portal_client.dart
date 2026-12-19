@@ -866,26 +866,46 @@ class IsepPortalClient implements PortalAdapter {
       final year = _academicYear(item.academicYear);
       final term = _teachingTerm(item.teachingPeriod);
       if (year == null || term == null) continue;
-      final matches = calendar.where((entry) {
+      if (periods.containsKey('$year:$term')) continue;
+      int yearOf(SchoolCalendarEntry entry) =>
+          _academicYear(entry.academicYear) ??
+          (entry.start.month >= 8 ? entry.start.year : entry.start.year - 1);
+      bool inYear(SchoolCalendarEntry entry) {
         final days = entry.end.difference(entry.start).inDays;
+        return yearOf(entry) == year && days >= 14 && days <= 180;
+      }
+
+      // The live year grid has dated "1.º Semestre" and "2.º Semestre"
+      // envelope rows. Its "Atividades Letivas I/II" children are sibling
+      // rows with no semester or category. Requiring both labels on one row
+      // skips the entire term, even when every personal week is available.
+      final envelopes = {
+        for (final entry in calendar.where(inYear))
+          if (_semesterEnvelope(entry.title) == term) (entry.start, entry.end),
+      };
+      if (envelopes.length == 1) {
+        // Scan actual personal lessons (also make-ups outside normal blocks);
+        // a calendar span is not itself a count. Distinct cohort ranges
+        // without an identified cohort do not establish this student's term.
+        periods['$year:$term'] = envelopes.single;
+        continue;
+      }
+      if (envelopes.length > 1) continue;
+
+      // Some editions put the semester only in a header above "Aulas".
+      final matches = calendar.where((entry) {
         final label = _normalize('${entry.title} ${entry.category ?? ''}');
-        final calendarYear =
-            _academicYear(entry.academicYear) ??
-            (entry.start.month >= 8 ? entry.start.year : entry.start.year - 1);
-        return calendarYear == year &&
+        return inYear(entry) &&
             _teachingTerm(label) == term &&
             RegExp(
-              r'\b(aulas|classes|teaching period|periodo letivo|periodo lectivo)\b',
+              r'\b(aulas|classes|teaching period|periodo letivo|periodo lectivo|atividades letivas|actividades lectivas)\b',
             ).hasMatch(label) &&
             !RegExp(
-              r'\b(exames|ferias|festivo|interrupcao|extra|reposicao)\b',
-            ).hasMatch(label) &&
-            days >= 14 &&
-            days <= 180;
+              r'\b(exames|ferias|festivo|interrupcao|extra|reposicao|preparacao|avaliacao)\b',
+            ).hasMatch(label);
       }).toList();
-      // Calendar variants can list separate teaching blocks or different
-      // cohort start dates. The range is only a search window; the count
-      // comes solely from this student's dated, subject-matched lessons.
+      // This remains only a search window; the count always comes from
+      // dated, subject-matched lessons, not by multiplying a weekly pattern.
       if (matches.isNotEmpty) {
         final starts = matches.map((row) => row.start).toList()..sort();
         final ends = matches.map((row) => row.end).toList()..sort();
@@ -3843,6 +3863,17 @@ int? _academicYear(String? value) {
   final first = int.parse(match.group(1)!);
   final last = int.parse(match.group(2)!);
   return last == first + 1 || last == (first + 1) % 100 ? first : null;
+}
+
+int? _semesterEnvelope(String value) {
+  final label = _normalize(value);
+  // Match a complete semester label, never "exames do 1.º semestre".
+  if (!RegExp(
+    r'^(?:[12]\s*(?:o\s*)?semestre|semestre\s*[12]|(?:primeiro|segundo) semestre|(?:first|second) semester)$',
+  ).hasMatch(label)) {
+    return null;
+  }
+  return _teachingTerm(label);
 }
 
 int? _teachingTerm(String? value) {
