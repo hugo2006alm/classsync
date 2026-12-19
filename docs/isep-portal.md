@@ -176,8 +176,16 @@ matching academic year and semester in the enrolled student's personal
 timetable. Exact edition/type matching, duplicate slots, explicit
 cancellations and make-up sessions are treated separately. Weeks and subject
 mappings that cannot be confirmed do not produce an allowance, nor do hours
-without a verifiable number of classes. The larger scan runs on explicit
-Absences refresh or at most once per foreground day when needed.
+without a verifiable number of classes. Even when SERAA only supplies aggregate
+absences, the app still obtains per-type plans and caps from the personal
+timetable; it never distributes the aggregate across types. Incomplete plans
+can retry when the section is revisited after 15 minutes. Full plans use a
+24-hour interval unless the user explicitly refreshes Absences.
+
+When the full exam calendar is not exposed or its layout cannot be verified,
+dated exams read from the personal timetable are labelled as such. Their
+verification timestamp is independent of the full calendar, registration list,
+and Moodle. A partial read cannot erase an authoritative full calendar.
 
 Exam registration is read-only. The known Portal page is
 /intranet/exames/inscricao.aspx. ClassSync may submit only its verified year and

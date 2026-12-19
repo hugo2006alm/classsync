@@ -298,6 +298,23 @@ class AcademicSyncService implements AcademicHubActions {
     final problem = await _database.readCursor('academic_problem_$key');
     final unresolved =
         problem != null && (last == null || !problem.isBefore(last));
+    if (key == 'absences' && focusedSection == 3 && !unresolved) {
+      // A background aggregate-only poll is not a term-plan attempt. Entering
+      // Absences must still fetch the plans, including on upgrade from 0.4.2.
+      final planAttempt = await _database.readCursor(
+        'academic_attempt_attendancePlan_v2',
+      );
+      final incomplete = await _database.readCursor(
+        'academic_incomplete_attendancePlan',
+      );
+      if (planAttempt == null ||
+          now.difference(planAttempt) >=
+              (incomplete == null
+                  ? const Duration(hours: 24)
+                  : const Duration(minutes: 15))) {
+        return true;
+      }
+    }
     if (!(reconnect && unresolved) &&
         attempt != null &&
         now.difference(attempt) < const Duration(minutes: 5)) {
@@ -673,17 +690,18 @@ class AcademicSyncService implements AcademicHubActions {
           final records = mapped
               .map((item) => _evaluationRecord(item, AcademicSource.portal))
               .toList();
-          final onlyTimetable =
-              mapped.isNotEmpty &&
-              mapped.every(
-                (event) => event.provenance.any(
-                  (source) =>
-                      Uri.tryParse(
-                        source.url ?? '',
-                      )?.path.contains('ver_horario') ==
-                      true,
-                ),
+          bool fromTimetable(EvaluationEvent event) =>
+              event.provenance.isNotEmpty &&
+              event.provenance.every(
+                (source) =>
+                    source.source == AcademicSource.portal &&
+                    Uri.tryParse(
+                          source.url ?? '',
+                        )?.path.toLowerCase().contains('/ver_horario/') ==
+                        true,
               );
+          final onlyTimetable =
+              mapped.isNotEmpty && mapped.every(fromTimetable);
           if (onlyTimetable) {
             final existing = await _database.readAcademicRecords(
               source: AcademicSource.portal,
@@ -691,7 +709,11 @@ class AcademicSyncService implements AcademicHubActions {
             );
             final merged = {for (final row in existing) row.key: row};
             for (final record in records) {
-              merged.putIfAbsent(record.key, () => record);
+              final old = merged[record.key];
+              if (old == null ||
+                  fromTimetable(EvaluationEvent.fromJson(old.payload))) {
+                merged[record.key] = record;
+              }
             }
             await _replaceEvaluations(
               AcademicSource.portal,
@@ -701,11 +723,16 @@ class AcademicSyncService implements AcademicHubActions {
               'academic_problem_examSchedule',
               DateTime.now().toUtc(),
             );
+            await _database.saveCursor(
+              'academic_partial_examSchedule',
+              DateTime.now().toUtc(),
+            );
             errors.add(
               'Only timetable events were available. The saved exam calendar was kept.',
             );
           } else {
             await _replaceEvaluations(AcademicSource.portal, records);
+            await _database.clearCursor('academic_partial_examSchedule');
             await _database.clearCursor('academic_problem_examSchedule');
             await _database.saveCursor(
               'academic_success_examSchedule',
@@ -1040,15 +1067,29 @@ class AcademicSyncService implements AcademicHubActions {
           };
           final now = DateTime.now().toUtc();
           final triedPlans = await _database.readCursor(
-            'academic_attempt_attendancePlan',
+            'academic_attempt_attendancePlan_v2',
           );
+          final planInterval =
+              prior.isNotEmpty &&
+                  prior.values.every((row) {
+                    final portions = AbsenceSummary.fromJson(
+                      row.payload,
+                    ).byType;
+                    return portions.isNotEmpty &&
+                        portions.every((type) => type.plannedClasses != null);
+                  })
+              ? const Duration(hours: 24)
+              : const Duration(minutes: 15);
           final refreshPlans =
               explicitTotals ||
               (focusedSection == 3 &&
                   (triedPlans == null ||
-                      now.difference(triedPlans) >= const Duration(hours: 24)));
+                      now.difference(triedPlans) >= planInterval));
           if (refreshPlans) {
-            await _database.saveCursor('academic_attempt_attendancePlan', now);
+            await _database.saveCursor(
+              'academic_attempt_attendancePlan_v2',
+              now,
+            );
           }
           final values =
               (await _read(
@@ -1109,16 +1150,14 @@ class AcademicSyncService implements AcademicHubActions {
                 now.difference(planChecked) < const Duration(days: 7);
             var retainedPlan = false;
             final byType = item.byType.map((portion) {
-              if (!freshPlan ||
-                  portion.plannedClasses != null ||
-                  portion.missedClasses == null) {
+              if (!freshPlan || portion.plannedClasses != null) {
                 return portion;
               }
               final previous = saved.byType
                   .where((type) => type.type == portion.type)
                   .firstOrNull;
               final planned = previous?.plannedClasses;
-              if (planned == null || planned < portion.missedClasses!) {
+              if (planned == null || planned < (portion.missedClasses ?? 0)) {
                 return portion;
               }
               retainedPlan = true;
@@ -1128,6 +1167,25 @@ class AcademicSyncService implements AcademicHubActions {
                 fromTimetable: previous.fromTimetable,
               );
             }).toList();
+            if (freshPlan && !item.byType.any((row) => row.fromTimetable)) {
+              for (final previous in saved.byType) {
+                if (previous.fromTimetable &&
+                    previous.plannedClasses != null &&
+                    !byType.any((row) => row.type == previous.type)) {
+                  // A normal attendance poll need not read all timetable weeks.
+                  // Keep only the proven denominator, never an old numerator.
+                  byType.add(
+                    AttendanceByType(
+                      type: previous.type,
+                      plannedClasses: previous.plannedClasses,
+                      fromTimetable: true,
+                      isEstimate: previous.isEstimate,
+                    ),
+                  );
+                  retainedPlan = true;
+                }
+              }
+            }
             final summary = item.copyWith(
               totalPlannedClasses: preserve ? saved.totalPlannedClasses : null,
               tpPlPlannedClasses: preserve ? saved.tpPlPlannedClasses : null,
@@ -1163,6 +1221,21 @@ class AcademicSyncService implements AcademicHubActions {
             kind: AcademicRecordKind.absence,
             records: records,
           );
+          if (refreshPlans) {
+            if (values.isNotEmpty &&
+                values.any(
+                  (row) =>
+                      row.byType.isEmpty ||
+                      row.byType.any((type) => type.plannedClasses == null),
+                )) {
+              await _database.saveCursor(
+                'academic_incomplete_attendancePlan',
+                now,
+              );
+            } else {
+              await _database.clearCursor('academic_incomplete_attendancePlan');
+            }
+          }
           saved += records.length;
         } on IntegrationException catch (error) {
           errors.add(error.userMessage);
@@ -2148,12 +2221,27 @@ class AcademicSectionHealth {
     required this.updated,
     required this.failed,
     required this.maxAge,
+    this.timetableChecked,
   });
+  final DateTime? timetableChecked;
+  DateTime? get evidenceDate =>
+      timetableChecked != null &&
+          (updated == null || timetableChecked!.isAfter(updated!))
+      ? timetableChecked
+      : updated;
   final DateTime? updated;
   final DateTime? failed;
   final Duration maxAge;
 
   String at(DateTime now) {
+    final partial = timetableChecked;
+    if (partial != null && (updated == null || !partial.isBefore(updated!))) {
+      if ((failed != null && failed!.isAfter(partial)) ||
+          now.difference(partial) >= maxAge) {
+        return 'Saved timetable exams · full calendar unconfirmed';
+      }
+      return 'Timetable exams checked · full calendar unconfirmed';
+    }
     if (failed != null && (updated == null || !failed!.isBefore(updated!))) {
       return updated == null
           ? 'Could not verify'

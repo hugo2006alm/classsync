@@ -757,6 +757,103 @@ void main() {
   );
 
   test(
+    'evaluation refresh keeps full-calendar and verified timetable evidence distinct',
+    () async {
+      portal.timetableExam = true;
+      portal.registrationFails = true;
+      await service.synchronize(onlyStages: {'exams'});
+      final partial = await database.readCursor(
+        'academic_partial_examSchedule',
+      );
+      final failure = await database.readCursor(
+        'academic_problem_examSchedule',
+      );
+      expect(partial, isNotNull);
+      expect(
+        await database.readCursor('academic_success_examSchedule'),
+        isNull,
+      );
+      final records = await database.readAcademicRecords(
+        source: AcademicSource.portal,
+        kind: AcademicRecordKind.evaluation,
+      );
+      expect(records.single.externalId, 'exam-1');
+      expect(
+        AcademicSectionHealth(
+          updated: null,
+          failed: failure,
+          timetableChecked: partial,
+          maxAge: const Duration(hours: 6),
+        ).at(DateTime.now().toUtc()),
+        'Timetable exams checked · full calendar unconfirmed',
+      );
+      portal.timetableExam = false;
+      portal.registrationFails = false;
+      await service.synchronize(onlyStages: {'exams'});
+      expect(
+        await database.readCursor('academic_success_examSchedule'),
+        isNotNull,
+      );
+      expect(
+        await database.readCursor('academic_partial_examSchedule'),
+        isNull,
+      );
+    },
+  );
+
+  test(
+    'opening Absences after a background poll runs the full plan on upgrade',
+    () async {
+      portal.aggregateAttendance = true;
+      await service.synchronize(onlyStages: {'absences', 'grades'});
+      await database.saveCursor(
+        'academic_attempt_attendancePlan',
+        DateTime.now().toUtc(),
+      );
+      service.focusedSection = 3;
+      await service.synchronize(force: false, onlyStages: {'absences'});
+      final row = (await database.readAcademicRecords(
+        source: AcademicSource.portal,
+        kind: AcademicRecordKind.absence,
+      )).single;
+      expect(
+        AbsenceSummary.fromJson(row.payload).byType.single.plannedClasses,
+        14,
+      );
+      expect(
+        await database.readCursor('academic_attempt_attendancePlan_v2'),
+        isNotNull,
+      );
+    },
+  );
+
+  test(
+    'a routine sync retains known timetable limits but never stale missed counts',
+    () async {
+      portal.aggregateAttendance = true;
+      await service.synchronize(onlyStages: {'absences'});
+      final original = (await database.readAcademicRecords(
+        source: AcademicSource.portal,
+        kind: AcademicRecordKind.absence,
+      )).single;
+      expect(AbsenceSummary.fromJson(original.payload).byType.single.limit, 4);
+      await service.synchronize(onlyStages: {'absences', 'grades'});
+      final cached = (await database.readAcademicRecords(
+        source: AcademicSource.portal,
+        kind: AcademicRecordKind.absence,
+      )).single;
+      final row = AbsenceSummary.fromJson(cached.payload).byType.single;
+      expect(row.missedClasses, isNull);
+      expect(row.plannedClasses, 14);
+      expect(row.limit, 4);
+      expect(
+        cached.payload['attendancePlanCheckedAt'],
+        original.payload['attendancePlanCheckedAt'],
+      );
+    },
+  );
+
+  test(
     'section provenance separates never verified, stale, failed and verified',
     () {
       final now = DateTime.utc(2026, 12, 18, 12);
@@ -886,6 +983,8 @@ class _FakePortal implements PortalAdapter {
   String? lastPassword;
   final requests = <String>[];
   final timetableStarted = Completer<void>();
+  bool timetableExam = false;
+  bool aggregateAttendance = false;
   Completer<void>? timetableGate;
   DateTime? timetableFrom;
   int? timetableWeeks;
@@ -972,8 +1071,14 @@ class _FakePortal implements PortalAdapter {
       subjectCode: 'BDAD',
       subjectName: 'Bases de Dados',
       start: DateTime.now().add(const Duration(days: 5)),
-      provenance: const [
-        AcademicProvenance(source: AcademicSource.portal, externalId: 'exam-1'),
+      provenance: [
+        AcademicProvenance(
+          source: AcademicSource.portal,
+          externalId: 'exam-1',
+          url: timetableExam
+              ? 'https://portal.isep.ipp.pt/intranet/ver_horario/ver_horario.aspx?user=42'
+              : null,
+        ),
       ],
     ),
   ];
@@ -1096,17 +1201,40 @@ class _FakePortal implements PortalAdapter {
   @override
   Future<List<AbsenceSummary>> getAbsences({
     bool estimateTotals = false,
-  }) async => const [
-    AbsenceSummary(
-      id: 'bdad:2026',
-      subjectName: 'Bases de Dados',
-      subjectCode: 'BDAD',
-      absences: 2,
-      totalPlannedClasses: 30,
-      sourceUrl:
-          'https://portal.isep.ipp.pt/intranet/areapessoal/estudante.aspx',
-    ),
-  ];
+  }) async => aggregateAttendance
+      ? [
+          AbsenceSummary(
+            id: 'attendance-1',
+            subjectName: 'Synthetic module',
+            subjectCode: '991',
+            academicYear: '2026/2027',
+            teachingPeriod: '1',
+            absences: 2,
+            sourceUrl:
+                'https://portal.isep.ipp.pt/intranet/areapessoal/estudante.aspx',
+            byType: estimateTotals
+                ? const [
+                    AttendanceByType(
+                      type: AttendanceLessonType.laboratory,
+                      fromTimetable: true,
+                      plannedClasses: 14,
+                      missedClasses: 2,
+                    ),
+                  ]
+                : const [],
+          ),
+        ]
+      : const [
+          AbsenceSummary(
+            id: 'bdad:2026',
+            subjectName: 'Bases de Dados',
+            subjectCode: 'BDAD',
+            absences: 2,
+            totalPlannedClasses: 30,
+            sourceUrl:
+                'https://portal.isep.ipp.pt/intranet/areapessoal/estudante.aspx',
+          ),
+        ];
 
   @override
   Future<List<SchoolCalendarEntry>> getSchoolCalendar() async => [

@@ -810,6 +810,11 @@ void main() {
           missedClasses: 4,
           plannedClasses: 12,
         ),
+        AttendanceByType(
+          type: AttendanceLessonType.field,
+          plannedClasses: 9,
+          fromTimetable: true,
+        ),
       ],
       sourceUrl:
           'https://portal.isep.ipp.pt/intranet/areapessoal/estudante.aspx',
@@ -846,6 +851,12 @@ void main() {
     );
     expect(
       find.textContaining('TP · 4 missed / 12 planned · cap 4 · at the limit'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining(
+        'Field · 9 planned · cap 3 · missed count unavailable',
+      ),
       findsOneWidget,
     );
     expect(find.textContaining('TP + PL'), findsNothing);

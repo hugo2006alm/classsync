@@ -296,7 +296,7 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
 }
 
 String _healthLabel(AcademicSectionHealth value) {
-  final date = value.updated;
+  final date = value.evidenceDate;
   return '${value.at(DateTime.now())}${date == null ? '' : ' · ${DateFormat.MMMd().add_Hm().format(date.toLocal())}'}';
 }
 
@@ -356,6 +356,12 @@ class _SourceDetails extends ConsumerWidget {
                 for (final key in keys)
                   Consumer(
                     builder: (context, ref, _) {
+                      final connections = ref
+                          .watch(academicConnectionStateProvider)
+                          .valueOrNull;
+                      final disconnected = key == 'moodle'
+                          ? connections?.moodleConfigured == false
+                          : connections?.portalConfigured == false;
                       final status = ref
                           .watch(
                             academicSectionHealthProvider(
@@ -367,7 +373,9 @@ class _SourceDetails extends ConsumerWidget {
                         dense: true,
                         title: Text(labels[key] ?? key),
                         subtitle: Text(
-                          status == null
+                          disconnected
+                              ? 'Not connected'
+                              : status == null
                               ? 'Reading saved copy'
                               : _healthLabel(status),
                         ),
@@ -1013,6 +1021,12 @@ class _AbsenceTile extends StatelessWidget {
     final label = portion.type.label;
     if (missed == null) {
       final hours = portion.missedHours;
+      if (planned != null && portion.limit != null) {
+        final count = hours == null
+            ? 'missed count unavailable'
+            : '${_compactNumber(hours)} missed hours';
+        return '$label · $planned planned · cap ${portion.limit} · $count';
+      }
       return hours == null
           ? '$label · class count unavailable'
           : '$label · ${_compactNumber(hours)} missed hours · no class count';

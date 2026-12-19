@@ -732,6 +732,9 @@ void main() {
 
   test('reads every enrolled personal week and keeps TP/PL separate', () async {
     final prior = <String>[];
+    var aggregatesOnly = false;
+    var defaultRoute = false;
+    var ownIdentity = '42';
     var weekMode = 'ordinary';
     final dio = Dio(
       BaseOptions(baseUrl: 'https://portal.isep.ipp.pt/intranet/'),
@@ -747,7 +750,7 @@ void main() {
                 '<a id="UcYearEdition1_lnkYearEdition">Ano Letivo : 2026/2027</a>'
                 '<a href="/intranet/areapessoal/estudante.aspx">Ficha do aluno</a>'
                 '<a href="/intranet/ver_horario/ver_horario.aspx?class=123">Course timetable</a>'
-                '<a href="/intranet/ver_horario/ver_horario.aspx?user=42">Horario</a>';
+                '<a href="/intranet/ver_horario/ver_horario.aspx${defaultRoute ? '' : '?user=42'}">Horario</a>';
           } else if (path.endsWith('/estudante.aspx')) {
             body = '<script>var learner = {cst: 42};</script>';
           } else if (path.endsWith('GetStudentYearEditions')) {
@@ -776,14 +779,14 @@ void main() {
                           'FaltasEmHoras': false,
                           'TiposAula': [
                             {
-                              'Sigla': 'TP',
+                              if (!aggregatesOnly) 'TipoAula': {'Nome': 'TP'},
                               'ResumoFaltas': {
                                 'Numero': 0,
                                 'TotalPresencas': 1,
                               },
                             },
                             {
-                              'Sigla': 'PL',
+                              if (!aggregatesOnly) 'Nome': 'PL',
                               'ResumoFaltas': {
                                 'Numero': 1,
                                 'TotalPresencas': 1,
@@ -799,16 +802,19 @@ void main() {
             });
           } else if (path.endsWith('ver_calendario_escolar.aspx')) {
             body =
-                '<table><tr><th>Atividade</th><th>Data início</th><th>Data fim</th></tr>'
-                '<tr><td>Aulas 1.º Semestre</td><td>07/09/2026</td><td>25/09/2026</td></tr>'
+                '<h3>Primeiro semestre</h3><table><tr><th>Atividade</th><th>Data início</th><th>Data fim</th></tr>'
+                '<tr><td>Aulas</td><td>07/09/2026</td><td>25/09/2026</td></tr>'
                 '<tr><td>Exames 1.º Semestre</td><td>28/09/2026</td><td>16/10/2026</td></tr>'
                 '</table>';
           } else if (path.endsWith('ver_horario.aspx')) {
-            expect(options.uri.queryParameters, {'user': '42'});
+            expect(
+              options.uri.queryParameters,
+              defaultRoute ? <String, String>{} : {'user': '42'},
+            );
             body =
-                '<input id="ContentPlaceHolderMain_hf_code_user" value="42">'
+                '<input id="ContentPlaceHolderMain_hf_code_user" value="$ownIdentity">'
                 '<input id="ContentPlaceHolderMain_hf_tipo_user" value="student">'
-                '<input id="ContentPlaceHolderMain_hf_code_user_code" value="42">';
+                '<input id="ContentPlaceHolderMain_hf_code_user_code" value="$ownIdentity">';
           } else if (path.endsWith('getCodeWeekByData')) {
             final data = jsonDecode(options.data as String)['data'] as String;
             prior.add(data);
@@ -871,6 +877,15 @@ void main() {
       absence.byType.every((item) => item.fromTimetable && !item.isEstimate),
       isTrue,
     );
+    prior.clear();
+    aggregatesOnly = true;
+    final aggregate = (await client.getAbsences(estimateTotals: true)).single;
+    expect(aggregate.absences, 1);
+    expect(aggregate.byType.map((row) => row.plannedClasses), [3, 3]);
+    expect(aggregate.byType.map((row) => row.limit), [1, 1]);
+    expect(aggregate.byType.map((row) => row.missedClasses), [null, null]);
+    expect(aggregate.byType.map((row) => row.overLimit), [null, null]);
+    aggregatesOnly = false;
     for (final mode in ['stale', 'bad', 'empty']) {
       prior.clear();
       weekMode = mode;
@@ -880,6 +895,24 @@ void main() {
         mode == 'empty' ? [2, 2] : [null, null],
         reason: mode,
       );
+    }
+    defaultRoute = true;
+    weekMode = 'ordinary';
+    for (final identity in ['42', '17']) {
+      ownIdentity = identity;
+      prior.clear();
+      final otherClient = IsepPortalClient(dio: dio);
+      await otherClient.authenticate(
+        const PortalCredentials(username: 'fixture', password: 'fixture'),
+      );
+      final result = (await otherClient.getAbsences(
+        estimateTotals: true,
+      )).single;
+      expect(
+        result.byType.map((v) => v.plannedClasses),
+        identity == '42' ? [3, 3] : [null, null],
+      );
+      expect(prior, identity == '42' ? hasLength(3) : isEmpty);
     }
   });
 
@@ -1414,6 +1447,49 @@ void main() {
         'calendario.aspx',
         'inscricao.aspx',
       ]);
+    },
+  );
+
+  test(
+    'a changed calendar layout still verifies dated personal timetable exams',
+    () async {
+      final dio = Dio(
+        BaseOptions(baseUrl: 'https://portal.isep.ipp.pt/intranet/'),
+      );
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) {
+            final path = request.uri.path;
+            final body = request.method == 'POST'
+                ? '<span id="CurrentUser">Synthetic learner</span>'
+                      '<a href="areapessoal/estudante.aspx">Ficha do aluno</a>'
+                      '<a href="calendario.aspx">Calendario de exames do aluno</a>'
+                      '<a href="ver_horario/ver_horario.aspx?user=42">Horario</a>'
+                : path.endsWith('calendario.aspx')
+                ? '<article>Unrecognized layout</article>'
+                : path.endsWith('ver_horario.aspx')
+                ? _fixture(
+                    'timetable_script',
+                  ).replaceFirst('>PL&nbsp;', '>Exame&nbsp;')
+                : '<input id="ContentPlaceHolderMain_txtLoginISEP">';
+            handler.resolve(_htmlResponse(request, body));
+          },
+        ),
+      );
+      final client = IsepPortalClient(
+        dio: dio,
+        parser: const StrictIsepPortalParser(),
+      );
+      await client.authenticate(
+        const PortalCredentials(username: 'fixture', password: 'fixture'),
+      );
+      final exams = await client.getExams();
+      expect(exams.single.subjectCode, 'PENGEL');
+      expect(exams.single.registrationState.name, 'unknown');
+      expect(
+        Uri.parse(exams.single.provenance.single.url!).path,
+        '/intranet/ver_horario/ver_horario.aspx',
+      );
     },
   );
 
