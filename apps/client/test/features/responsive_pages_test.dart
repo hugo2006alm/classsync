@@ -541,10 +541,21 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Current project'), findsOneWidget);
-    expect(find.text('Official history'), findsOneWidget);
-    expect(find.text('2025/2026 · Final result'), findsOneWidget);
     expect(find.textContaining('6.0 ECTS in saved history'), findsOneWidget);
+    expect(find.text('Current project'), findsNothing);
+    await tester.tap(find.text('Operating Systems'));
+    await tester.pumpAndSettle();
+    expect(find.text('Current project'), findsOneWidget);
+    await tester.tap(find.byTooltip('Grade options'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Official history'));
+    await tester.pumpAndSettle();
+    final year = find.text('2025/2026 · 1 result');
+    expect(year, findsOneWidget);
+    await tester.tap(year);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Final result'), findsOneWidget);
+    expect(find.text('14.0'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await _disposeApp(tester);
   });
@@ -588,8 +599,14 @@ void main() {
     expect(find.text('Calendar -1'), findsNothing);
     final past = find.text('Past dates · 4');
     expect(past, findsOneWidget);
-    await tester.ensureVisible(past);
-    await tester.tap(past);
+    await tester.dragUntilVisible(
+      past.hitTestable(),
+      find.byType(CustomScrollView).first,
+      const Offset(0, -180),
+      maxIteration: 12,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(past.hitTestable());
     await tester.pumpAndSettle();
     expect(find.text('Calendar -1'), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -647,7 +664,7 @@ void main() {
       expect(find.text('Official history'), findsOneWidget);
       await tester.tap(find.text('Official history'));
       await tester.pumpAndSettle();
-      expect(find.text('2026/2027 · 1 results'), findsOneWidget);
+      expect(find.text('2026/2027 · 1 result'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await _disposeApp(tester);
     },

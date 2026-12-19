@@ -2803,18 +2803,21 @@ class _GradesSection extends ConsumerWidget {
                                       ..sort((a, b) => b.compareTo(a))))
                                   ExpansionTile(
                                     title: Text(
-                                      '$year · ${history[year]!.length} results',
+                                      '$year · ${history[year]!.length} ${history[year]!.length == 1 ? 'result' : 'results'}',
                                     ),
                                     children: [
                                       for (final item in history[year]!)
                                         ListTile(
                                           dense: true,
                                           title: Text(item.subjectName),
-                                          subtitle: item.ects == null
-                                              ? null
-                                              : Text(
-                                                  '${_compactNumber(item.ects!)} ECTS',
-                                                ),
+                                          subtitle: Text(
+                                            [
+                                              if (item.name != item.subjectName)
+                                                item.name,
+                                              if (item.ects != null)
+                                                '${_compactNumber(item.ects!)} ECTS',
+                                            ].join(' · '),
+                                          ),
                                           trailing: Text(
                                             item.value?.toStringAsFixed(1) ??
                                                 '—',
