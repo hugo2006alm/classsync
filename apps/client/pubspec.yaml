@@ -48,14 +48,14 @@ dependencies:
   launch_at_startup: ^0.6.0
   path_provider: ^2.1.6
   intl: ^0.20.3
-  uuid: ^4.6.0
+  uuid: ^4.7.0
   collection: ^1.19.1
   file_picker: ^13.6.1
-  url_launcher: ^6.3.2
+  url_launcher: ^6.3.3
   package_info_plus: ^10.2.2
   connectivity_plus: ^7.3.1
   path: ^1.9.1
-  html: ^0.15.6
+  html: ^0.15.8
   timezone: ^0.11.1
   firebase_core: ^4.14.0
   firebase_messaging: ^16.7.1
@@ -75,7 +75,7 @@ dev_dependencies:
   flutter_lints: ^6.0.0
   # The generated table managers must match the pinned Drift runtime.
   drift_dev: 2.36.0
-  build_runner: ^2.17.1
+  build_runner: ^2.17.2
   mocktail: ^1.0.5
   flutter_launcher_icons: ^0.14.4
 
