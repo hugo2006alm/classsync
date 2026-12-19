@@ -168,13 +168,19 @@ void main() {
       dio.interceptors.add(
         InterceptorsWrapper(
           onRequest: (options, handler) {
-            final function = options.queryParameters['wsfunction'];
+            final function = (options.data as Map)['wsfunction'];
+            expect(options.method, 'POST');
+            expect(options.queryParameters, isEmpty);
             final data = switch (function) {
               'core_webservice_get_site_info' => {'userid': 1},
               'core_enrol_get_users_courses' => [
                 {'id': 42, 'fullname': 'Bases de Dados', 'shortname': 'BDAD'},
               ],
-              'mod_assign_get_assignments' => {'courses': <Object>[]},
+              'mod_assign_get_assignments' => {
+                'courses': [
+                  {'id': 42, 'assignments': <Object>[]},
+                ],
+              },
               'mod_forum_get_forums_by_courses' => [
                 {'id': 7, 'type': 'news', 'course': 42},
               ],
@@ -212,7 +218,7 @@ void main() {
     dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (request, handler) {
-          final function = request.queryParameters['wsfunction'] as String;
+          final function = (request.data as Map)['wsfunction'] as String;
           calls.add(function);
           final data = switch (function) {
             'core_webservice_get_site_info' => {'userid': 1},
@@ -259,6 +265,87 @@ void main() {
       hasLength(12),
     );
   });
+
+  test(
+    'Moodle reads verified course batches and distinguishes missing courses',
+    () async {
+      final dio = Dio(BaseOptions(baseUrl: 'https://moodle.isep.ipp.pt'));
+      final requested = <List<int>>[];
+      final deadline =
+          DateTime.now().add(const Duration(days: 3)).millisecondsSinceEpoch ~/
+          1000;
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            expect(options.uri.query, isEmpty);
+            expect(options.followRedirects, isFalse);
+            final params = options.data as Map;
+            final function = params['wsfunction'];
+            final Object data;
+            switch (function) {
+              case 'core_webservice_get_site_info':
+                data = {'userid': 1};
+              case 'core_enrol_get_users_courses':
+                data = [
+                  for (var index = 1; index <= 11; index++)
+                    {'id': index, 'fullname': 'Course $index'},
+                ];
+              case 'mod_assign_get_assignments':
+                requested.add(
+                  params.entries
+                      .where(
+                        (entry) =>
+                            (entry.key as String).startsWith('courseids'),
+                      )
+                      .map((entry) => entry.value as int)
+                      .toList(),
+                );
+                if (requested.length == 1) {
+                  data = {
+                    'courses': [
+                      for (var index = 1; index <= 10; index++)
+                        {
+                          'id': index,
+                          'assignments': index == 1
+                              ? [
+                                  {
+                                    'id': 42,
+                                    'name': 'Project',
+                                    'duedate': deadline,
+                                  },
+                                ]
+                              : <Object>[],
+                        },
+                    ],
+                  };
+                } else {
+                  data = {
+                    'courses': <Object>[],
+                    'warnings': [
+                      {'warningcode': '2', 'message': 'Untrusted diagnostic'},
+                    ],
+                  };
+                }
+              case 'mod_assign_get_submission_status':
+                data = {};
+              case 'mod_forum_get_forums_by_courses':
+                data = [];
+              default:
+                throw StateError('Unexpected fixture function: $function');
+            }
+            handler.resolve(
+              Response(requestOptions: options, statusCode: 200, data: data),
+            );
+          },
+        ),
+      );
+      final bundle = await MoodleClient(dio: dio).synchronize('synthetic');
+      expect(requested.map((items) => items.length), [10, 1]);
+      expect(bundle.assignments.single.externalId, '42');
+      expect(bundle.assignmentsVerified, isFalse);
+      expect(bundle.announcementsVerified, isTrue);
+    },
+  );
 
   test('bounds Moodle response bodies', () async {
     final dio = Dio(BaseOptions(baseUrl: 'https://moodle.isep.ipp.pt'));

@@ -271,7 +271,11 @@ void main() {
 
       expect(values.single.subjectCode, '85433');
       expect(values.single.absences, 7);
-      expect(values.single.tpPlAbsences, 3);
+      expect(values.single.byType.map((item) => item.missedClasses), [2, 1]);
+      expect(values.single.byType.map((item) => item.plannedClasses), [
+        null,
+        null,
+      ]);
       expect(values.single.totalPlannedClasses, isNull);
       expect(values.single.percentage, isNull);
     },

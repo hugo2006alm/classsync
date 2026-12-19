@@ -43,16 +43,25 @@ class MoodleSyncBundle {
     required this.assignments,
     required this.announcements,
     this.announcementsVerified = true,
+    this.assignmentsVerified = true,
   });
 
   final List<MoodleCourse> courses;
   final List<MoodleAssignment> assignments;
   final List<MoodleAnnouncement> announcements;
   final bool announcementsVerified;
+  final bool assignmentsVerified;
 }
 
 class MoodleClient {
   static const mobileService = 'moodle_mobile_app';
+  static const _invalidAssignmentSnapshot = IntegrationException(
+    integration: 'Moodle',
+    code: 'invalid_assignments_response',
+    userMessage:
+        'Moodle did not confirm the assignment list. Your saved deadlines were kept.',
+    retryable: false,
+  );
 
   MoodleClient({Dio? dio})
     : _dio =
@@ -95,6 +104,7 @@ class MoodleClient {
         options: Options(
           contentType: Headers.formUrlEncodedContentType,
           responseType: ResponseType.stream,
+          followRedirects: false,
         ),
       );
       final bytes = await readBoundedResponse(response.data, response.headers);
@@ -172,31 +182,87 @@ class MoodleClient {
         .map((course) => int.tryParse(course.externalId))
         .whereType<int>()
         .toList();
-    final assignmentsJson = await _call(
-      token,
-      'mod_assign_get_assignments',
-      parameters: {
-        for (var index = 0; index < ids.length; index++)
-          'courseids[$index]': ids[index],
-      },
-    );
-    if (assignmentsJson is! Map || assignmentsJson['courses'] is! List) {
-      throw const IntegrationException(
-        integration: 'Moodle',
-        code: 'invalid_assignments_response',
-        userMessage:
-            'Moodle did not confirm the assignment list. Your saved deadlines were kept.',
-        retryable: false,
-      );
+    final byId = <String, MoodleAssignment>{};
+    IntegrationException? firstAssignmentError;
+    var assignmentReadSucceeded = false;
+    var assignmentsVerified = true;
+    final batches = [
+      for (var start = 0; start < ids.length; start += 10)
+        ids.skip(start).take(10).toList(),
+    ];
+    for (final batch in batches) {
+      try {
+        final response = await _call(
+          token,
+          'mod_assign_get_assignments',
+          parameters: {
+            for (var index = 0; index < batch.length; index++)
+              'courseids[$index]': batch[index],
+          },
+          maxAttempts: 1,
+          timeout: const Duration(seconds: 9),
+        );
+        if (response is! Map || response['courses'] is! List) {
+          throw _invalidAssignmentSnapshot;
+        }
+        final courseRows = response['courses'] as List;
+        if (courseRows.length > batch.length ||
+            courseRows.any(
+              (item) =>
+                  item is! Map ||
+                  item['id'] is! int ||
+                  !batch.contains(item['id']) ||
+                  item['assignments'] is! List,
+            )) {
+          throw _invalidAssignmentSnapshot;
+        }
+        final returnedIds = courseRows
+            .map((course) => (course as Map)['id'])
+            .toSet();
+        final warnings = response['warnings'];
+        if (returnedIds.length != batch.length ||
+            (warnings != null && (warnings is! List || warnings.isNotEmpty))) {
+          assignmentsVerified = false;
+        }
+        for (final item in decodeAssignments(
+          response,
+          baseUrl: _dio.options.baseUrl,
+          since: since,
+        )) {
+          byId[item.externalId] = item;
+        }
+        assignmentReadSucceeded = true;
+      } on IntegrationException catch (error) {
+        if (error.code == 'invalidtoken' ||
+            error.code == 'invalid_credentials' ||
+            error.code == 'invaliduser' ||
+            error.code == 'accessexception' ||
+            error.code == 'rate_limited') {
+          if (!assignmentReadSucceeded) rethrow;
+          firstAssignmentError ??= error;
+          assignmentsVerified = false;
+          break;
+        }
+        firstAssignmentError ??= error;
+        assignmentsVerified = false;
+      }
     }
-    final assignments = decodeAssignments(
-      assignmentsJson,
-      baseUrl: _dio.options.baseUrl,
-      since: since,
-    ).take(300).toList();
+    if (!assignmentReadSucceeded) {
+      throw firstAssignmentError ?? _invalidAssignmentSnapshot;
+    }
+    // Keep nearest deadlines when Moodle has more than the local cache budget.
+    // Taking the first rows across arbitrary course order hid current tasks.
+    final now = DateTime.now();
+    final ordered = byId.values.toList()
+      ..sort((a, b) {
+        final aPast = a.dueAt.isBefore(now);
+        final bPast = b.dueAt.isBefore(now);
+        if (aPast != bPast) return aPast ? 1 : -1;
+        return aPast ? b.dueAt.compareTo(a.dueAt) : a.dueAt.compareTo(b.dueAt);
+      });
+    final assignments = ordered.take(300).toList();
     // A due date is primary; optional per-assignment reads must not spend
     // minutes hydrating every deadline from past semesters.
-    final now = DateTime.now();
     final close =
         assignments
             .where(
@@ -208,6 +274,7 @@ class MoodleClient {
           ..sort((a, b) => a.dueAt.compareTo(b.dueAt));
     final statusEntries = close.take(12).toList();
     final statuses = <String, MoodleAssignment>{};
+    var stopOptionalReads = false;
     Future<void> readStatus(MoodleAssignment assignment) async {
       try {
         final status = await _call(
@@ -221,19 +288,35 @@ class MoodleClient {
           submissionState: decodeSubmissionState(status),
         );
       } on IntegrationException catch (error) {
-        if (error.code == 'invalidtoken' ||
-            error.code == 'invalid_credentials') {
-          rethrow;
+        if (const {
+          'invalidtoken',
+          'invaliduser',
+          'invalid_credentials',
+        }.contains(error.code)) {
+          stopOptionalReads = true;
         }
       }
     }
 
-    for (var start = 0; start < statusEntries.length; start += 3) {
+    for (
+      var start = 0;
+      start < statusEntries.length && !stopOptionalReads;
+      start += 3
+    ) {
       await Future.wait(statusEntries.skip(start).take(3).map(readStatus));
     }
     final assignmentsWithStatus = [
       for (final entry in assignments) statuses[entry.externalId] ?? entry,
     ];
+    if (stopOptionalReads) {
+      return MoodleSyncBundle(
+        courses: courses,
+        assignments: assignmentsWithStatus,
+        announcements: const [],
+        announcementsVerified: false,
+        assignmentsVerified: assignmentsVerified,
+      );
+    }
     dynamic forumsJson;
     try {
       forumsJson = await _call(
@@ -246,15 +329,13 @@ class MoodleClient {
         maxAttempts: 1,
         timeout: const Duration(seconds: 8),
       );
-    } on IntegrationException catch (error) {
-      if (error.code == 'invalidtoken' || error.code == 'invalid_credentials') {
-        rethrow;
-      }
+    } on IntegrationException {
       return MoodleSyncBundle(
         courses: courses,
         assignments: assignmentsWithStatus,
         announcements: const [],
         announcementsVerified: false,
+        assignmentsVerified: assignmentsVerified,
       );
     }
     final newsForums = _asList(
@@ -277,11 +358,13 @@ class MoodleClient {
           },
         );
       } on IntegrationException catch (error) {
-        if (error.code == 'invalidtoken' ||
-            error.code == 'invalid_credentials') {
-          rethrow;
-        }
         announcementsVerified = false;
+        if (const {
+          'invalidtoken',
+          'invaliduser',
+          'invalid_credentials',
+        }.contains(error.code))
+          break;
         // A deleted or inaccessible news forum must not invalidate courses and
         // assignment deadlines that were already fetched successfully.
         continue;
@@ -300,6 +383,7 @@ class MoodleClient {
       assignments: assignmentsWithStatus,
       announcements: announcements.take(300).toList(),
       announcementsVerified: announcementsVerified,
+      assignmentsVerified: assignmentsVerified,
     );
   }
 
@@ -313,9 +397,13 @@ class MoodleClient {
     final endpoint = _trustedEndpoint('/webservice/rest/server.php');
     for (var attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
-        final response = await _dio.get<dynamic>(
+        // Moodle's official REST implementation supports form parameters on
+        // read-only POSTs. Keep the token out of URLs and avoid query length
+        // limits on accounts enrolled in many courses. Do not follow redirects
+        // that could forward credentials to a different host.
+        final response = await _dio.post<dynamic>(
           endpoint.toString(),
-          queryParameters: {
+          data: {
             'wstoken': token,
             'wsfunction': function,
             'moodlewsrestformat': 'json',
@@ -324,6 +412,8 @@ class MoodleClient {
           options: Options(
             responseType: ResponseType.stream,
             receiveTimeout: timeout,
+            contentType: Headers.formUrlEncodedContentType,
+            followRedirects: false,
           ),
         );
         final bytes = await readBoundedResponse(
@@ -336,9 +426,15 @@ class MoodleClient {
           throw IntegrationException(
             integration: 'Moodle',
             code: code,
-            userMessage: code == 'invalidtoken'
-                ? 'Moodle access expired or was revoked. Connect again.'
-                : 'Moodle rejected $function: ${data['message'] ?? code}',
+            userMessage: switch (code) {
+              'invalidtoken' || 'invaliduser' =>
+                'Moodle access expired or was revoked. Reconnect in Settings.',
+              'accessexception' ||
+              'requireloginerror' ||
+              'servicenotavailable' =>
+                'Moodle does not allow this app to read that feature for this account.',
+              _ => 'Moodle could not verify the requested data.',
+            },
             retryable: false,
           );
         }
@@ -352,10 +448,15 @@ class MoodleClient {
           retryable: false,
         );
       } on DioException catch (error) {
-        if (attempt == maxAttempts) {
-          throw IntegrationException.fromDio('Moodle', error);
+        final failure = IntegrationException.fromDio('Moodle', error);
+        final wait =
+            failure.retryAfter ?? Duration(milliseconds: 250 * attempt);
+        if (!failure.retryable ||
+            attempt == maxAttempts ||
+            wait > const Duration(seconds: 2)) {
+          throw failure;
         }
-        await Future<void>.delayed(Duration(milliseconds: 250 * attempt));
+        await Future<void>.delayed(wait);
       } on FormatException {
         throw const IntegrationException(
           integration: 'Moodle',

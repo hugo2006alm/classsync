@@ -218,10 +218,7 @@ class IsepPortalClient implements PortalAdapter {
     int weeks = 1,
   }) async {
     if (weeks < 1 || weeks > 5) throw ArgumentError.value(weeks, 'weeks');
-    final page = await _featurePage(const [
-      'horario',
-      'ver horario',
-    ], preferredHrefContains: 'ver_horario/ver_horario.aspx');
+    final page = await _personalTimetablePage();
     if (from != null) {
       final start = DateTime(
         from.year,
@@ -249,7 +246,8 @@ class IsepPortalClient implements PortalAdapter {
       final page = await _featurePage(const [
         'calendário de exames',
         'horário de exames',
-        'exames',
+        'mapa de exames',
+        'calendario das provas de avaliacao',
       ], exactOnly: true);
       return _parser.parseExams(page.html, sourceUrl: page.url);
     } on IntegrationException catch (error) {
@@ -258,7 +256,40 @@ class IsepPortalClient implements PortalAdapter {
       if (error.code != 'portal_route_missing' || !_hasStudentPage) rethrow;
     }
     {
-      final slots = await getTimetable();
+      final slots = <TimetableSlot>[...await getTimetable()];
+      if (!slots.any((entry) => entry.exceptional)) {
+        // The dashboard lands on the current week, often outside exams. Use
+        // the official school calendar to anchor a bounded next-season read.
+        try {
+          final now = DateTime.now();
+          final seasons =
+              (await getSchoolCalendar())
+                  .where(
+                    (entry) =>
+                        !entry.end.isBefore(now) &&
+                        entry.start.isBefore(
+                          now.add(const Duration(days: 85)),
+                        ) &&
+                        RegExp(r'\b(exames|exam)\b').hasMatch(
+                          _normalize('${entry.title} ${entry.category ?? ''}'),
+                        ),
+                  )
+                  .toList()
+                ..sort((a, b) => a.start.compareTo(b.start));
+          if (seasons.firstOrNull case final window?) {
+            final first = window.start.isBefore(now) ? now : window.start;
+            final days = window.end.difference(first).inDays;
+            slots.addAll(
+              await getTimetable(
+                from: first,
+                weeks: (days ~/ 7 + 2).clamp(1, 5),
+              ),
+            );
+          }
+        } on IntegrationException {
+          // No invented exam, enrolment or absence when the timetable fails.
+        }
+      }
       final exams = slots
           .where((slot) => slot.exceptional)
           .map(
@@ -297,16 +328,101 @@ class IsepPortalClient implements PortalAdapter {
 
   @override
   Future<List<ExamRegistration>> getExamRegistrations() async {
-    final page = await _featurePage(const [
-      'minhas inscrições em exames',
-      'consulta de inscrições em exames',
-      'inscrição em exames',
-      'inscrições em exames',
-      'inscrição para exames',
-      'inscrições para exames',
-    ]);
-    return _parser.parseExamRegistrations(page.html, sourceUrl: page.url);
+    const path = '/intranet/exames/inscricao.aspx';
+    final page = await _samePortalPage(path);
+    if (Uri.parse(page.url).path.toLowerCase() != path) {
+      throw _examRegistrationUnverified;
+    }
+    const yearName = r'ctl00$ContentPlaceHolderMain$ddAnoLectivo';
+    const seasonName = r'ctl00$ContentPlaceHolderMain$ddTipoCalendario';
+    final doc = html_parser.parse(page.html);
+    final yearField = doc.querySelector('select[name="$yearName"]');
+    final seasonField = doc.querySelector('select[name="$seasonName"]');
+    if (yearField == null || seasonField == null) {
+      return _parser.parseExamRegistrations(page.html, sourceUrl: page.url);
+    }
+    final yearValue =
+        (yearField.querySelector('option[selected]') ??
+                yearField.querySelector('option'))
+            ?.attributes['value'] ??
+        '';
+    final seasons = <String>[];
+    for (final option in seasonField.querySelectorAll('option')) {
+      final label = _normalize(option.text);
+      final value = option.attributes['value'] ?? '';
+      if (RegExp(
+            r'^epoca (normal|(?:de )?recurso|especial)$',
+          ).hasMatch(label) &&
+          RegExp(r'^[-a-zA-Z0-9_]{1,24}$').hasMatch(value)) {
+        seasons.add(value);
+      }
+    }
+    // Only the two confirmed menu filters are posted. No write buttons,
+    // command controls, other inputs or arbitrary form destinations are sent.
+    if (!RegExp(r'^[-a-zA-Z0-9_]{1,24}$').hasMatch(yearValue) ||
+        seasons.isEmpty ||
+        seasons.length > 3 ||
+        !RegExp(
+          r'__doPostBack\([\s\S]*ddTipoCalendario',
+        ).hasMatch(seasonField.attributes['onchange'] ?? '')) {
+      throw _examRegistrationUnverified;
+    }
+    var state = doc;
+    final found = <String, ExamRegistration>{};
+    for (final season in seasons.toSet()) {
+      try {
+        final response = await _request(
+          path,
+          method: 'POST',
+          data: {
+            for (final entry in _hiddenFields(state).entries)
+              if (RegExp(
+                r'^__(VIEWSTATE\d*|VIEWSTATEFIELDCOUNT|VIEWSTATEGENERATOR|EVENTVALIDATION|VIEWSTATEENCRYPTED)$',
+              ).hasMatch(entry.key))
+                entry.key: entry.value,
+            '__EVENTTARGET': seasonName,
+            '__EVENTARGUMENT': '',
+            yearName: yearValue,
+            seasonName: season,
+          },
+        );
+        if (_isLoginPage(response.document)) {
+          throw const IntegrationException(
+            integration: 'ISEP Portal',
+            code: 'session_expired',
+            userMessage: 'ISEP Portal session expired. Reconnect it.',
+            retryable: false,
+          );
+        }
+        if (response.url.path.toLowerCase() != path) {
+          throw _examRegistrationUnverified;
+        }
+        state = response.document;
+        final selected = state
+            .querySelector('select[name="$seasonName"] option[selected]')
+            ?.attributes['value'];
+        if (selected != season) throw _examRegistrationUnverified;
+        final registrations = _parser.parseExamRegistrations(
+          state.outerHtml,
+          sourceUrl: page.url,
+        );
+        for (final item in registrations) {
+          found['$season:${item.externalId}'] = item;
+        }
+      } on DioException catch (error) {
+        throw IntegrationException.fromDio('ISEP Portal', error);
+      }
+    }
+    return found.values.toList();
   }
+
+  static const _examRegistrationUnverified = IntegrationException(
+    integration: 'ISEP Portal',
+    code: 'exam_registration_unverified',
+    userMessage:
+        'Portal did not confirm the registration list for this academic year and exam season. Previously verified registrations were kept.',
+    retryable: false,
+  );
 
   @override
   Future<List<GradeComponent>> getGrades() async {
@@ -346,22 +462,145 @@ class IsepPortalClient implements PortalAdapter {
 
   @override
   Future<List<AssessmentFormula>> getFucFormulas() async {
-    final page = await _featurePage(const [
-      'ficha de unidade curricular',
-      'fuc',
-      'metodo de avaliacao',
-      'método de avaliação',
-    ]);
-    return _parser.parseFucFormulas(page.html, sourceUrl: page.url);
+    final courses = await _fucEditions();
+    if (courses.isEmpty) {
+      final page = await _featurePage(const [
+        'ficha de unidade curricular',
+        'fuc',
+        'método de avaliação',
+      ], exactOnly: true);
+      return _parser.parseFucFormulas(page.html, sourceUrl: page.url);
+    }
+    final formulas = <AssessmentFormula>[];
+    for (final (course, page) in courses) {
+      formulas.addAll(
+        _parser.parseEditionFormulas(
+          page.html,
+          sourceUrl: page.url,
+          course: course,
+        ),
+      );
+    }
+    if (formulas.isEmpty) {
+      throw const IntegrationException(
+        integration: 'ISEP Portal',
+        code: 'fuc_formula_not_structured',
+        userMessage:
+            'The current course fiches do not expose a complete, unambiguous set of weights. The official text is available in course details where published.',
+        retryable: false,
+      );
+    }
+    return formulas;
   }
 
   @override
   Future<List<FucProfile>> getFucProfiles() async {
-    final page = await _featurePage(const [
-      'ficha de unidade curricular',
-      'fuc',
-    ]);
-    return _parser.parseFucProfiles(page.html, sourceUrl: page.url);
+    final courses = await _fucEditions();
+    if (courses.isEmpty) {
+      final page = await _featurePage(const [
+        'ficha de unidade curricular',
+        'fuc',
+      ], exactOnly: true);
+      return _parser.parseFucProfiles(page.html, sourceUrl: page.url);
+    }
+    final profiles = <FucProfile>[];
+    for (final (course, page) in courses) {
+      final profile = _parser.parseEditionProfile(
+        page.html,
+        sourceUrl: page.url,
+        course: course,
+      );
+      if (profile != null) profiles.add(profile);
+    }
+    if (profiles.isEmpty) {
+      throw const IntegrationException(
+        integration: 'ISEP Portal',
+        code: 'fuc_not_published',
+        userMessage:
+            'ISEP did not confirm the fiche for the current enrolled edition.',
+        retryable: false,
+      );
+    }
+    return profiles;
+  }
+
+  Future<List<(EnrollmentSubject, PortalDocument)>> _fucEditions() async {
+    if (!_hasStudentPage) return const [];
+    final enrolled = await getEnrollment();
+    final explicitYear = _academicYear(
+      _dashboard?.querySelector('#UcYearEdition1_lnkYearEdition')?.text,
+    );
+    final years =
+        enrolled
+            .map((item) => _academicYear(item.academicYear))
+            .whereType<int>()
+            .toList()
+          ..sort();
+    final activeYear = explicitYear ?? years.lastOrNull;
+    if (activeYear == null) return const [];
+    final seen = <String>{};
+    final courses = enrolled
+        .where(
+          (item) =>
+              item.editionUrl != null &&
+              _academicYear(item.academicYear) == activeYear &&
+              seen.add(item.externalId),
+        )
+        .take(20);
+    final results = <(EnrollmentSubject, PortalDocument)>[];
+    IntegrationException? firstFailure;
+    for (final course in courses) {
+      try {
+        final page = await _samePortalPage(course.editionUrl!);
+        final requested = Uri.parse(course.editionUrl!);
+        final finalUrl = Uri.parse(page.url);
+        if (requested.path != finalUrl.path ||
+            finalUrl.queryParameters['id'] != course.externalId) {
+          continue;
+        }
+        final ficheLinks = html_parser
+            .parse(page.html)
+            .querySelectorAll('a[href]')
+            .where(
+              (link) => const {
+                'ficha',
+                'ficha de unidade curricular',
+                'fuc',
+              }.contains(_normalize(link.text)),
+            );
+        final candidates = <Uri>{};
+        for (final link in ficheLinks) {
+          final uri = finalUrl.resolve(link.attributes['href']!);
+          if (uri.scheme == 'https' &&
+              uri.host == 'portal.isep.ipp.pt' &&
+              !uri.hasPort &&
+              uri.userInfo.isEmpty &&
+              uri.path.toLowerCase() ==
+                  '/intranet/education/visualiza_ficha_uc_v10.aspx' &&
+              uri.queryParametersAll.length == 1 &&
+              uri.queryParametersAll['cde']?.length == 1 &&
+              uri.queryParameters['cde'] == course.externalId) {
+            candidates.add(uri.removeFragment());
+          }
+        }
+        if (candidates.length != 1) continue;
+        final fiche = await _samePortalPage(candidates.single.toString());
+        final actual = Uri.parse(fiche.url);
+        if (actual.path != candidates.single.path ||
+            actual.queryParameters['cde'] != course.externalId) {
+          continue;
+        }
+        results.add((course, fiche));
+      } on IntegrationException catch (error) {
+        if (error.code == 'session_expired' ||
+            error.code == 'invalid_credentials') {
+          rethrow;
+        }
+        firstFailure ??= error;
+      }
+    }
+    if (results.isEmpty && firstFailure != null) throw firstFailure;
+    return results;
   }
 
   @override
@@ -423,7 +662,30 @@ class IsepPortalClient implements PortalAdapter {
       }
       return const [];
     }
-    final currentYear = years.last;
+    // Endpoints are not ordered by contract. Select the verified Portal year,
+    // or the latest explicitly dated edition when no year banner is published.
+    final activeYear = _academicYear(
+      _dashboard?.querySelector('#UcYearEdition1_lnkYearEdition')?.text,
+    );
+    final datedYears =
+        years
+            .where((year) => _academicYear(year['name']?.toString()) != null)
+            .toList()
+          ..sort(
+            (left, right) => _academicYear(
+              right['name']?.toString(),
+            )!.compareTo(_academicYear(left['name']?.toString())!),
+          );
+    final year =
+        activeYear ??
+        _academicYear(datedYears.firstOrNull?['name']?.toString());
+    final editions = datedYears
+        .where(
+          (candidate) => _academicYear(candidate['name']?.toString()) == year,
+        )
+        .toList();
+    if (editions.length != 1) throw _unverifiedAttendance;
+    final currentYear = editions.single;
     final yearCode = currentYear['code'];
     if (yearCode is! String && yearCode is! num) {
       throw const FormatException();
@@ -446,9 +708,9 @@ class IsepPortalClient implements PortalAdapter {
     if (!estimateTotals ||
         values.isEmpty ||
         values.every(
-          (item) =>
-              item.totalPlannedClasses != null &&
-              (item.tpPlAbsences == null || item.tpPlPlannedClasses != null),
+          (item) => item.byType.every(
+            (type) => type.missedClasses == null || type.plannedClasses != null,
+          ),
         )) {
       return values;
     }
@@ -482,115 +744,129 @@ class IsepPortalClient implements PortalAdapter {
     List<AbsenceSummary> values,
   ) async {
     final calendar = await getSchoolCalendar();
-    final now = DateTime.now();
-    final activePeriods =
-        calendar.where((item) {
-          final days = item.end.difference(item.start).inDays;
-          final label = SubjectMapper.normalize(
-            '${item.title} ${item.category ?? ""}',
-          );
-          final teaching = RegExp(
-            r'(aulas|letivo|letivas|lectivo|lectivas|teaching|classes)',
-          ).hasMatch(label);
-          final excluded = RegExp(
-            r'(exames|exam|exams|ferias|holiday|festivo|interrupcao)',
-          ).hasMatch(label);
-          return teaching &&
-              !excluded &&
-              days >= 14 &&
-              days <= 180 &&
-              !now.isBefore(item.start) &&
-              !now.isAfter(item.end.add(const Duration(days: 1)));
-        }).toList()..sort(
-          (a, b) =>
-              b.end.difference(b.start).compareTo(a.end.difference(a.start)),
-        );
-    final teaching = activePeriods.firstOrNull;
-    if (teaching == null) return values;
-    final start = teaching.start;
-    final end = teaching.end;
-    if (end.difference(start) > const Duration(days: 180)) return values;
-    final timetablePage = await _featurePage(const [
-      'horario',
-      'ver horario',
-    ], preferredHrefContains: 'ver_horario/ver_horario.aspx');
-    final slots = <String, TimetableSlot>{};
-    var week = DateTime(
-      start.year,
-      start.month,
-      start.day,
-    ).subtract(Duration(days: start.weekday - DateTime.monday));
-    for (var count = 0; !week.isAfter(end) && count < 27; count++) {
-      for (final slot in await _timetableWeek(timetablePage, week)) {
-        if (!slot.start.isBefore(start) &&
-            !slot.start.isAfter(end.add(const Duration(days: 1)))) {
-          slots[slot.externalId] = slot;
-        }
+    final pending = values.where(
+      (item) => item.byType.any(
+        (type) => type.missedClasses != null && type.plannedClasses == null,
+      ),
+    );
+    final periods = <String, (DateTime, DateTime)>{};
+    for (final item in pending) {
+      final year = _academicYear(item.academicYear);
+      final term = _teachingTerm(item.teachingPeriod);
+      if (year == null || term == null) continue;
+      final matches = calendar.where((entry) {
+        final days = entry.end.difference(entry.start).inDays;
+        final label = _normalize('${entry.title} ${entry.category ?? ''}');
+        final calendarYear =
+            _academicYear(entry.academicYear) ??
+            (entry.start.month >= 8 ? entry.start.year : entry.start.year - 1);
+        return calendarYear == year &&
+            _teachingTerm(label) == term &&
+            RegExp(
+              r'\b(aulas|periodo letivo|periodo lectivo)\b',
+            ).hasMatch(label) &&
+            !RegExp(
+              r'\b(exames|ferias|festivo|interrupcao|extra|reposicao)\b',
+            ).hasMatch(label) &&
+            days >= 14 &&
+            days <= 180;
+      }).toList();
+      // A generic school-wide range, ambiguous timetable variants and another
+      // cohort's dates must never become this student's teaching denominator.
+      if (matches.length == 1) {
+        final match = matches.single;
+        periods['$year:$term'] = (match.start, match.end);
       }
-      week = week.add(const Duration(days: 7));
+    }
+    if (periods.isEmpty) return values;
+    final timetablePage = await _personalTimetablePage();
+    final timetableUri = Uri.parse(timetablePage.url);
+    // This is the account's own "Horário" route. Room, teacher, course,
+    // group and guest timetables are not valid personal denominators.
+    if (!RegExp(
+          r'^\d{1,12}$',
+        ).hasMatch(timetableUri.queryParameters['user'] ?? '') ||
+        timetableUri.queryParameters.keys.any(
+          (key) => const {'class', 'room', 'teacher', 'course'}.contains(key),
+        )) {
+      return values;
+    }
+    final slots = <String, List<TimetableSlot>>{};
+    final weekReads = <DateTime, List<TimetableSlot>>{};
+    final scan = Stopwatch()..start();
+    for (final entry in periods.entries.take(2)) {
+      final (start, end) = entry.value;
+      final dayStart = DateTime(start.year, start.month, start.day);
+      final endExclusive = DateTime(end.year, end.month, end.day + 1);
+      var week = DateTime(
+        start.year,
+        start.month,
+        start.day - start.weekday + 1,
+      );
+      final matches = <TimetableSlot>[];
+      for (var count = 0; week.isBefore(endExclusive) && count < 27; count++) {
+        if (scan.elapsed > const Duration(seconds: 45)) return values;
+        final weekSlots = weekReads[week] ??= await _timetableWeek(
+          timetablePage,
+          week,
+          timeout: const Duration(seconds: 8),
+        );
+        matches.addAll(
+          weekSlots.where(
+            (slot) =>
+                !slot.exceptional &&
+                !slot.start.isBefore(dayStart) &&
+                slot.start.isBefore(endExclusive),
+          ),
+        );
+        week = DateTime(week.year, week.month, week.day + 7);
+      }
+      slots[entry.key] = matches;
     }
     return values.map((item) {
-      final names = [item.subjectCode, item.subjectName]
-          .whereType<String>()
-          .map(SubjectMapper.normalize)
-          .where((value) => value.isNotEmpty)
-          .toSet();
-      final matching = slots.values.where((slot) {
-        final slotNames =
-            [slot.portalSubjectId, slot.subjectCode, slot.subjectName]
-                .whereType<String>()
-                .map(SubjectMapper.normalize)
-                .where((value) => value.isNotEmpty);
-        // Never join different UCs merely because their names partly overlap.
-        if (slot.exceptional) return false;
-        final code = SubjectMapper.normalize(item.subjectCode ?? '');
-        final displayCode = SubjectMapper.normalize(slot.subjectCode);
-        final portalId = SubjectMapper.normalize(slot.portalSubjectId ?? '');
-        if (code.isNotEmpty && (code == displayCode || code == portalId)) {
-          return true;
+      final key =
+          '${_academicYear(item.academicYear)}:${_teachingTerm(item.teachingPeriod)}';
+      final possible = slots[key];
+      if (possible == null) return item;
+      final byType = item.byType.map((portion) {
+        if (portion.plannedClasses != null || portion.missedClasses == null) {
+          return portion;
         }
-        // ISEP may use a numeric internal course ID in one source and an
-        // abbreviation in the other. Only an exact full title may bridge
-        // these formats, never a partial name or a conflicting comparable code.
-        if (code.isNotEmpty &&
-            displayCode.isNotEmpty &&
-            RegExp(r'^\d+$').hasMatch(code) ==
-                RegExp(r'^\d+$').hasMatch(displayCode)) {
-          return false;
+        final starts = <DateTime>{};
+        final cancellations = <DateTime>{};
+        for (final slot in possible) {
+          if (_attendanceType(slot.lessonType) != portion.type) continue;
+          final id = _normalize(item.subjectCode ?? '');
+          final slotId = _normalize(slot.portalSubjectId ?? '');
+          final code = _normalize(slot.subjectCode);
+          final title = _normalize(item.subjectName);
+          final exact = id.isNotEmpty && (id == slotId || id == code);
+          final distinctId =
+              id.isNotEmpty &&
+              [slotId, code]
+                  .where((candidate) => candidate.isNotEmpty)
+                  .any(
+                    (candidate) =>
+                        RegExp(r'^\d+$').hasMatch(id) ==
+                        RegExp(r'^\d+$').hasMatch(candidate),
+                  );
+          if (exact ||
+              (!distinctId &&
+                  title.isNotEmpty &&
+                  title == _normalize(slot.subjectName))) {
+            if (slot.cancelled) {
+              cancellations.add(slot.start);
+            } else {
+              starts.add(slot.start);
+            }
+          }
         }
-        final title = SubjectMapper.normalize(item.subjectName);
-        return title.isNotEmpty &&
-            title == SubjectMapper.normalize(slot.subjectName) &&
-            slotNames.any(names.contains);
+        final planned = starts.difference(cancellations).length;
+        return planned > 0 && planned >= portion.missedClasses!
+            ? portion.withPlan(planned, estimated: false, fromTimetable: true)
+            : portion;
       }).toList();
-      final total = item.measuredInHours
-          ? matching.fold<double>(
-              0,
-              (sum, slot) =>
-                  sum + slot.end.difference(slot.start).inMinutes / 60,
-            )
-          : matching.length.toDouble();
-      final tpPl = matching
-          .where((slot) => _isTpPlLessonType(slot.lessonType))
-          .toList();
-      final tpPlTotal = item.measuredInHours
-          ? tpPl.fold<double>(
-              0,
-              (sum, slot) =>
-                  sum + slot.end.difference(slot.start).inMinutes / 60,
-            )
-          : tpPl.length.toDouble();
-      return item.copyWith(
-        totalPlannedClasses:
-            item.totalPlannedClasses ?? (total > 0 ? total : null),
-        tpPlPlannedClasses:
-            item.tpPlPlannedClasses ?? (tpPlTotal > 0 ? tpPlTotal : null),
-        totalSource:
-            (item.totalPlannedClasses == null && total > 0) ||
-                (item.tpPlPlannedClasses == null && tpPlTotal > 0)
-            ? 'timetable'
-            : item.totalSource,
-      );
+      return item.copyWith(byType: byType);
     }).toList();
   }
 
@@ -654,13 +930,15 @@ class IsepPortalClient implements PortalAdapter {
           .toList();
 
   bool get _hasStudentPage =>
-      _dashboard
-          ?.querySelectorAll('a[href]')
-          .any(
-            (a) => (a.attributes['href'] ?? '').contains(
-              '/areapessoal/estudante.aspx',
-            ),
-          ) ??
+      _dashboard?.querySelectorAll('a[href]').any((link) {
+        final path =
+            Uri.tryParse(link.attributes['href'] ?? '')?.path.toLowerCase() ??
+            '';
+        return path.endsWith('/areapessoal/estudante.aspx') ||
+            path.endsWith('/areapessoal/ficha_do_aluno.aspx') ||
+            path == 'areapessoal/estudante.aspx' ||
+            path == 'areapessoal/ficha_do_aluno.aspx';
+      }) ??
       false;
 
   Future<PortalDocument> _studentData(String method) async {
@@ -673,7 +951,13 @@ class IsepPortalClient implements PortalAdapter {
     if (!allowed.contains(method)) throw ArgumentError.value(method);
     final cached = _pageCache[method];
     if (cached != null) return cached;
-    final page = await _featurePage(const ['ficha aluno', 'dados do aluno']);
+    final page = await _featurePage(const [
+      'ficha aluno',
+      'ficha do aluno',
+      'ficha notas parciais aluno',
+      'dados do aluno',
+      'notas parciais',
+    ]);
     final match = RegExp(r'''cuser:\s*["'](\d+)["']''').firstMatch(page.html);
     if (match == null) {
       throw const IntegrationException(
@@ -731,8 +1015,9 @@ class IsepPortalClient implements PortalAdapter {
 
   Future<List<TimetableSlot>> _timetableWeek(
     PortalDocument page,
-    DateTime weekStart,
-  ) async {
+    DateTime weekStart, {
+    Duration? timeout,
+  }) async {
     final document = html_parser.parse(page.html);
     String hidden(String id) =>
         document.querySelector('#$id')?.attributes['value'] ?? '';
@@ -750,7 +1035,7 @@ class IsepPortalClient implements PortalAdapter {
     }
     final codeWeek = await _portalJsonMethod(page, 'getCodeWeekByData', {
       'data': _javascriptDateString(weekStart),
-    });
+    }, timeout: timeout);
     if (codeWeek is! String && codeWeek is! num) {
       throw const FormatException();
     }
@@ -759,7 +1044,7 @@ class IsepPortalClient implements PortalAdapter {
       'code_user': codeUser,
       'entidade': entity,
       'code_user_code': codeUserCode,
-    });
+    }, timeout: timeout);
     if (payload is! String) throw const FormatException();
     return _parser.parseTimetable(payload, sourceUrl: page.url);
   }
@@ -767,8 +1052,9 @@ class IsepPortalClient implements PortalAdapter {
   Future<dynamic> _portalJsonMethod(
     PortalDocument page,
     String method,
-    Map<String, String> body,
-  ) async {
+    Map<String, String> body, {
+    Duration? timeout,
+  }) async {
     const allowed = {'getCodeWeekByData', 'mudar_semana'};
     if (!allowed.contains(method)) throw ArgumentError.value(method);
     final pageUri = Uri.parse(page.url);
@@ -780,6 +1066,7 @@ class IsepPortalClient implements PortalAdapter {
         options: Options(
           contentType: Headers.jsonContentType,
           responseType: ResponseType.stream,
+          receiveTimeout: timeout,
           followRedirects: false,
           headers: {
             'cookie': _cookies.entries
@@ -833,6 +1120,37 @@ class IsepPortalClient implements PortalAdapter {
         '${date.day.toString().padLeft(2, '0')} ${date.year}';
   }
 
+  Future<PortalDocument> _personalTimetablePage() async {
+    final dashboard = _dashboard;
+    final base = _dashboardUrl;
+    if (dashboard != null && base != null) {
+      final candidates = <Uri>{};
+      for (final link in dashboard.querySelectorAll('a[href]')) {
+        final href = Uri.tryParse(link.attributes['href'] ?? '');
+        if (href == null) continue;
+        final uri = base.resolveUri(href);
+        if (uri.scheme == 'https' &&
+            uri.host == 'portal.isep.ipp.pt' &&
+            uri.userInfo.isEmpty &&
+            !uri.hasPort &&
+            uri.path.toLowerCase() ==
+                '/intranet/ver_horario/ver_horario.aspx' &&
+            uri.queryParametersAll.length == 1 &&
+            RegExp(r'^\d{1,12}$').hasMatch(uri.queryParameters['user'] ?? '') &&
+            uri.queryParametersAll['user']?.length == 1) {
+          candidates.add(uri.removeFragment());
+        }
+      }
+      if (candidates.length == 1) {
+        return _samePortalPage(candidates.single.toString());
+      }
+    }
+    return _featurePage(const [
+      'horario',
+      'ver horario',
+    ], preferredHrefContains: 'ver_horario/ver_horario.aspx');
+  }
+
   Future<PortalDocument> _featurePage(
     List<String> labels, {
     String? preferredPath,
@@ -849,7 +1167,12 @@ class IsepPortalClient implements PortalAdapter {
       );
     }
     final normalizedLabels = labels.map(_normalize).toList();
-    final links = dashboard.querySelectorAll('a[href]');
+    final links = dashboard.querySelectorAll('a[href]').where((element) {
+      final href = element.attributes['href']!.trim();
+      return href.isNotEmpty &&
+          !href.startsWith('#') &&
+          !href.toLowerCase().startsWith('javascript:');
+    });
     Element? chosen;
     if (preferredHrefContains != null) {
       chosen = links.firstWhere(
@@ -900,17 +1223,30 @@ class IsepPortalClient implements PortalAdapter {
         retryable: false,
       );
     }
-    try {
-      final resolved = _portalUri(
-        preferredPath != null
-            ? href
-            : (_dashboardUrl ?? Uri.parse(_dio.options.baseUrl))
-                  .resolve(href)
-                  .toString(),
+    return _samePortalPage(
+      preferredPath != null
+          ? href
+          : (_dashboardUrl ?? Uri.parse(_dio.options.baseUrl))
+                .resolve(href)
+                .toString(),
+    );
+  }
+
+  Future<PortalDocument> _samePortalPage(String path) async {
+    if (_dashboard == null) {
+      throw const IntegrationException(
+        integration: 'ISEP Portal',
+        code: 'session_missing',
+        userMessage: 'Connect ISEP Portal before synchronizing academic data.',
+        retryable: false,
       );
+    }
+    final resolved = _portalUri(path);
+    try {
       if (_pageCache[resolved.toString()] case final cached?) return cached;
       final response = await _request(resolved.toString());
-      if (_isLoginPage(response.document)) {
+      if (_isLoginPage(response.document) ||
+          response.url.path.toLowerCase().endsWith('/guest.aspx')) {
         throw const IntegrationException(
           integration: 'ISEP Portal',
           code: 'session_expired',
@@ -1025,6 +1361,7 @@ class IsepPortalClient implements PortalAdapter {
     final uri = base.resolve(path);
     if (uri.scheme != 'https' ||
         uri.host.toLowerCase() != 'portal.isep.ipp.pt' ||
+        uri.userInfo.isNotEmpty ||
         (uri.hasPort && uri.port != 443)) {
       throw const IntegrationException(
         integration: 'ISEP Portal',
@@ -1314,7 +1651,12 @@ class IsepPortalParser {
             portalSubjectId: portalSubjectId,
             start: start,
             end: end,
-            lessonType: [?type, ?season].join(' · '),
+            lessonType: type == 'Exame' ? [?type, ?season].join(' · ') : type,
+            cancelled:
+                value.contains(
+                  RegExp(r'''(?:['"])?cancelled(?:['"])?\s*:\s*true\b'''),
+                ) ||
+                [type, season].whereType<String>().any(_cancelledLesson),
             className: _nullable(_compactText(classLink?.text ?? '')),
             room: rooms.isEmpty ? null : rooms.join(' · '),
             lecturer: _nullable(lecturer),
@@ -1346,6 +1688,7 @@ class IsepPortalParser {
           lecturer: element.attributes['data-lecturer'],
           sourceUrl: sourceUrl,
           exceptional: element.attributes['data-exceptional'] == 'true',
+          cancelled: element.attributes['data-cancelled'] == 'true',
         ),
       );
     }
@@ -1392,10 +1735,14 @@ class IsepPortalParser {
       );
     }
     if (result.isEmpty && confirmedEmptyWeek) return const [];
-    return _requireParsed(
-      _dedupe(result, (item) => item.externalId),
-      'timetable',
-    );
+    final distinct = <String, TimetableSlot>{};
+    for (final item in result) {
+      final original = distinct[item.externalId];
+      if (original == null || (!original.cancelled && item.cancelled)) {
+        distinct[item.externalId] = item;
+      }
+    }
+    return _requireParsed(distinct.values.toList(), 'timetable');
   }
 
   static Element? _firstTitledLink(
@@ -1568,7 +1915,12 @@ class IsepPortalParser {
             _value(row, const ['hora fecho']),
           ),
           examAt: _dateTime(
-            _value(row, const ['data exame', 'data do exame', 'data']),
+            _value(row, const [
+              'data exame',
+              'data do exame',
+              'data de exame',
+              'data',
+            ]),
             _value(row, const ['hora exame', 'hora']),
           ),
           fee: _nullable(
@@ -1962,6 +2314,256 @@ class IsepPortalParser {
     return _requireParsed(result, 'FUC evaluation formula');
   }
 
+  /// Parses the evaluated section of one specifically enrolled edition, not
+  /// unrelated percentages in its syllabus, ECTS, or marketing description.
+  List<AssessmentFormula> parseEditionFormulas(
+    String html, {
+    required String sourceUrl,
+    required EnrollmentSubject course,
+  }) {
+    final section = _editionEvaluation(html, course);
+    if (section == null) return const [];
+    final liveTable =
+        section.querySelector(
+          '#ContentPlaceHolderMain_tbComponentesAvaliacao',
+        ) ??
+        (section.id == 'ContentPlaceHolderMain_tbComponentesAvaliacao'
+            ? section
+            : null);
+    final rows = liveTable == null
+        ? _tableRows(section.outerHtml)
+        : _readFucWeightGrid(liveTable);
+    final grouped = <String, List<GradeComponent>>{};
+    final invalid = <String>{};
+    final minimumFinal = <String, double>{};
+    for (final row in rows) {
+      final label = _value(row, const [
+        'formula',
+        'alternativa',
+        'regime',
+        'epoca',
+      ]).ifEmpty('Official FUC weights');
+      final title = _value(row, const [
+        'elemento avaliacao',
+        'elemento de avaliacao',
+        'componente',
+        'momento de avaliacao',
+        'avaliacao',
+        'elemento',
+      ]);
+      final raw = _value(row, const [
+        'peso',
+        'ponderacao',
+        'percentagem',
+        'peso final',
+      ]);
+      if (title.isEmpty ||
+          raw.isEmpty ||
+          const {'total', 'classificacao final'}.contains(_normalize(title))) {
+        continue;
+      }
+      final weight = _percent(raw);
+      final minText = _value(row, const ['minimo', 'nota minima']);
+      final minimum = _number(minText);
+      if (weight == null ||
+          weight <= 0 ||
+          weight > 1 ||
+          (minText.isNotEmpty &&
+              (minimum == null || minimum < 0 || minimum > 20))) {
+        invalid.add(label);
+        continue;
+      }
+      final overall = _number(
+        _value(row, const ['minimo final', 'nota minima final']),
+      );
+      if (overall != null && overall >= 0 && overall <= 20) {
+        final previous = minimumFinal[label];
+        if (previous != null && previous != overall) invalid.add(label);
+        minimumFinal[label] = overall;
+      }
+      (grouped[label] ??= []).add(
+        GradeComponent(
+          externalId:
+              'edition:${course.externalId}:${_normalize(label)}:${_normalize(title)}',
+          subjectCode: course.code.isEmpty ? course.externalId : course.code,
+          subjectName: course.name,
+          name: title,
+          weight: weight,
+          minimum: minimum,
+          academicYear: course.academicYear,
+          source: GradeValueSource.fuc,
+          sourceUrl: sourceUrl,
+          confirmed: true,
+        ),
+      );
+    }
+    return [
+      for (final entry in grouped.entries)
+        if (!invalid.contains(entry.key) &&
+            entry.value.length <= 20 &&
+            entry.value.map((grade) => _normalize(grade.name)).toSet().length ==
+                entry.value.length &&
+            (entry.value.fold<double>(0, (sum, grade) => sum + grade.weight!) -
+                        1)
+                    .abs() <
+                0.0001)
+          AssessmentFormula(
+            id: 'edition:${course.externalId}:${_normalize(entry.key)}',
+            label: entry.key,
+            subjectCode: course.code.isEmpty ? course.externalId : course.code,
+            subjectName: course.name,
+            components: entry.value,
+            minimumFinalGrade: minimumFinal[entry.key] ?? 9.5,
+            confirmed: true,
+            source: GradeValueSource.fuc,
+          ),
+    ];
+  }
+
+  FucProfile? parseEditionProfile(
+    String html, {
+    required String sourceUrl,
+    required EnrollmentSubject course,
+  }) {
+    final section = _editionEvaluation(html, course);
+    if (section == null) return null;
+    final rules = _compactText(section.text);
+    if (rules.isEmpty || rules.length > 20000) return null;
+    return FucProfile(
+      id: 'edition:${course.externalId}',
+      subjectCode: course.code.isEmpty ? course.externalId : course.code,
+      subjectName: course.name,
+      academicYear: course.academicYear,
+      sourceUrl: sourceUrl,
+      evaluationRules: [rules],
+    );
+  }
+
+  List<Map<String, String>> _readFucWeightGrid(Element table) {
+    final result = <Map<String, String>>[];
+    final seen = <String>{};
+    final headers = _directRows(table)
+        .take(4)
+        .map(
+          (row) =>
+              _directCells(row).map((cell) => _normalize(cell.text)).toList(),
+        );
+    final header = headers
+        .where(
+          (labels) =>
+              labels.any(
+                (cell) =>
+                    cell.contains('componentes') || cell.contains('components'),
+              ) &&
+              labels.any(
+                (cell) => cell.contains('peso') || cell.contains('weight'),
+              ),
+        )
+        .firstOrNull;
+    if (header == null) return const [];
+    final titleIndex = header.indexWhere(
+      (cell) => cell.contains('componentes') || cell.contains('components'),
+    );
+    for (final row in _directRows(table).take(50)) {
+      final cells = _directCells(row).toList();
+      final fields = row.querySelectorAll('input.tbPeso');
+      if (fields.isEmpty || titleIndex >= cells.length) continue;
+      if (fields.length != 1) {
+        return const []; // More than one scheme in this row.
+      }
+      if (row.querySelector(r'[id$="lbPesoExameGlobal"]') != null) continue;
+      final field = fields.single;
+      final cell = cells[titleIndex];
+      final title = _compactText(cell.querySelector('span')?.text ?? cell.text);
+      final raw = field.attributes['value']?.trim() ?? '';
+      if (title.isEmpty ||
+          raw.isEmpty ||
+          !RegExp(r'^\d{1,3}([.,]\d{1,4})?$').hasMatch(raw)) {
+        return const [];
+      }
+      final value = double.tryParse(raw.replaceAll(',', '.'));
+      if (value == null || value < 0 || value > 100) return const [];
+      if (value == 0) continue;
+      final key = _normalize(title);
+      if (key.isEmpty || !seen.add(key)) return const [];
+      final minimum =
+          row.querySelector('input.tbmin2')?.attributes['value'] ??
+          row.querySelector('span.tbmin2')?.text ??
+          '';
+      result.add({
+        'componente': title,
+        'peso': '${value.toString()}%',
+        if (minimum.trim().isNotEmpty) 'minimo': minimum.trim(),
+        'formula': 'Official FUC weights',
+      });
+    }
+    return result;
+  }
+
+  Element? _editionEvaluation(String html, EnrollmentSubject course) {
+    final document = html_parser.parse(html);
+    // Edition identity comes from the authenticated enrolment link; an
+    // explicitly different year in the fiche is grounds to refuse the result.
+    final requiredYear = _academicYear(course.academicYear);
+    if (requiredYear == null) return null;
+    final localYear = _academicYear(
+      document.querySelector('#UcYearEdition1_lnkYearEdition')?.text,
+    );
+    if (localYear != null && localYear != requiredYear) return null;
+    const labels = {
+      'avaliacao',
+      'metodo de avaliacao',
+      'metodos de avaliacao',
+      'tecnicas de avaliacao',
+      'metodologia de avaliacao',
+      'criterios de avaliacao',
+      'elementos de avaliacao',
+      'avaliacao da unidade curricular',
+    };
+    final table = document.querySelector(
+      '#ContentPlaceHolderMain_tbComponentesAvaliacao',
+    );
+    if (table != null && _directRows(table).length <= 50) {
+      // The exact authenticated fiche's versioned table identity is stronger
+      // than localized heading text or unrelated percentages elsewhere.
+      return table;
+    }
+    final panels = <Element>{};
+    for (final section in document.querySelectorAll(
+      'h2, h3, h4, h5, legend, th, dt, strong, a[href^="#"]',
+    )) {
+      if (!labels.contains(_normalize(section.text))) continue;
+      final href = section.attributes['href'] ?? '';
+      if (RegExp(r'^#[a-zA-Z0-9_-]+$').hasMatch(href)) {
+        final target = document.querySelector(href);
+        if (target != null) panels.add(target);
+        continue;
+      }
+      // Only a named local section, sibling body, or its own table row
+      // belongs to the evaluated section. Never use document.body fallback.
+      final parent = section.parent;
+      if (parent == null) continue;
+      if (const {'section', 'fieldset', 'details'}.contains(parent.localName)) {
+        panels.add(parent);
+      } else if (section.localName == 'th' && parent.localName == 'tr') {
+        panels.add(parent);
+      } else if (section.nextElementSibling case final next?) {
+        if (const {
+          'div',
+          'p',
+          'table',
+          'ul',
+          'ol',
+          'dd',
+        }.contains(next.localName)) {
+          panels.add(next);
+        }
+      }
+    }
+    if (panels.length != 1) return null;
+    return panels.single;
+  }
+
   List<FucProfile> parseFucProfiles(String html, {required String sourceUrl}) {
     final result = <FucProfile>[];
     for (final row in _tableRows(html)) {
@@ -2139,13 +2741,10 @@ class IsepPortalParser {
                   'NumeroAulasPrevistas',
                 ]);
         }
-        var tpPlAbsences = 0.0;
-        var tpPlPlanned = 0.0;
-        var hasTpPl = false;
-        var hasTpPlPlanned = true;
-        var completeTpPlCounts = true;
+        final portions = <AttendanceLessonType, AttendanceByType>{};
+        final duplicates = <AttendanceLessonType>{};
         for (final type in lessonTypes) {
-          final typeLabel =
+          final labels =
               const [
                     'Sigla',
                     'Tipo',
@@ -2155,36 +2754,39 @@ class IsepPortalParser {
                     'Designacao',
                     'Abreviatura',
                   ]
-                  .map((key) => type[key]?.toString())
-                  .whereType<String>()
-                  .firstWhere(_isTpPlLessonType, orElse: () => '');
-          if (typeLabel.isEmpty) continue;
-          hasTpPl = true;
+                  .map((key) => _attendanceType(type[key]?.toString()))
+                  .whereType<AttendanceLessonType>()
+                  .toSet();
+          if (labels.length != 1) continue;
+          final lessonType = labels.single;
+          if (portions.containsKey(lessonType)) {
+            // Different or duplicate Portal rows must not accidentally add
+            // two counts or use a denominator from another class group.
+            duplicates.add(lessonType);
+            continue;
+          }
           final summary = object(type['ResumoFaltas']);
-          final reported = numeric(
-            summary,
-            measuredInHours ? const ['Horas'] : const ['Numero'],
+          final missed = numeric(summary, const ['Numero']);
+          final planned = numeric(type, const [
+            'AulasPrevistas',
+            'NumeroAulasPrevistas',
+          ]);
+          portions[lessonType] = AttendanceByType(
+            type: lessonType,
+            missedClasses: missed != null && missed == missed.roundToDouble()
+                ? missed.toInt()
+                : null,
+            plannedClasses:
+                planned != null &&
+                    planned > 0 &&
+                    planned == planned.roundToDouble()
+                ? planned.toInt()
+                : null,
+            missedHours: numeric(summary, const ['Horas']),
           );
-          if (reported == null) {
-            completeTpPlCounts = false;
-          } else {
-            tpPlAbsences += reported;
-          }
-          final planned = numeric(
-            type,
-            measuredInHours
-                ? const ['HorasPrevistas', 'TotalHoras', 'CargaHoraria']
-                : const [
-                    'AulasPrevistas',
-                    'TotalAulas',
-                    'NumeroAulasPrevistas',
-                  ],
-          );
-          if (planned != null) {
-            tpPlPlanned += planned;
-          } else {
-            hasTpPlPlanned = false;
-          }
+        }
+        for (final duplicate in duplicates) {
+          portions.remove(duplicate);
         }
         result.add(
           AbsenceSummary(
@@ -2197,9 +2799,11 @@ class IsepPortalParser {
             subjectCode: subject['CDE']?.toString(),
             absences: absences,
             totalPlannedClasses: total,
-            tpPlAbsences: hasTpPl && completeTpPlCounts ? tpPlAbsences : null,
-            tpPlPlannedClasses: hasTpPl && hasTpPlPlanned ? tpPlPlanned : null,
             academicYear: academicYear,
+            teachingPeriod: periodName,
+            byType: [
+              for (final type in AttendanceLessonType.values) ?portions[type],
+            ],
             measuredInHours: measuredInHours,
             sourceUrl: sourceUrl,
           ),
@@ -2870,7 +3474,7 @@ class IsepPortalParser {
   static double? _percent(String value) {
     final parsed = _number(value);
     if (parsed == null) return null;
-    return parsed > 1 ? parsed / 100 : parsed;
+    return value.contains('%') || parsed > 1 ? parsed / 100 : parsed;
   }
 
   static ExamRegistrationState _registrationState(String value) {
@@ -2925,16 +3529,58 @@ class IsepPortalParser {
 String _normalize(String value) => SubjectMapper.normalize(value);
 String? _nullable(String value) => value.trim().isEmpty ? null : value.trim();
 
-bool _isTpPlLessonType(String? value) {
-  final normalized = _normalize(value ?? '');
-  final tokens = normalized
-      .split(RegExp(r'[^a-z0-9]+'))
-      .where((token) => token.isNotEmpty)
-      .toSet();
-  return tokens.contains('tp') ||
-      tokens.contains('pl') ||
-      normalized.contains('teorico pratica') ||
-      normalized.contains('pratica laboratorial');
+AttendanceLessonType? _attendanceType(String? value) {
+  final text = _normalize(value ?? '')
+      .replaceAll(
+        RegExp(r'\b(cancelada|cancelado|cancelled|anulada|anulado)\b'),
+        '',
+      )
+      .trim();
+  return switch (text) {
+    'tp' ||
+    'teorico pratica' ||
+    'teorico praticas' ||
+    'teorica pratica' ||
+    'teoricas praticas' => AttendanceLessonType.theoreticalPractical,
+    'pl' ||
+    'pratica laboratorial' ||
+    'praticas laboratoriais' ||
+    'laboratorial' ||
+    'laboratoriais' => AttendanceLessonType.laboratory,
+    'tc' ||
+    'campo' ||
+    'aula de campo' ||
+    'aulas de campo' ||
+    'trabalho de campo' => AttendanceLessonType.field,
+    _ => null,
+  };
+}
+
+bool _cancelledLesson(String label) => RegExp(
+  r'\b(cancelada|cancelado|cancelled|anulada|anulado)\b',
+).hasMatch(_normalize(label));
+
+int? _academicYear(String? value) {
+  final match = RegExp(
+    r'\b(20\d{2})\s*[/–-]\s*(20\d{2}|\d{2})\b',
+  ).firstMatch(value ?? '');
+  if (match == null) return null;
+  final first = int.parse(match.group(1)!);
+  final last = int.parse(match.group(2)!);
+  return last == first + 1 || last == (first + 1) % 100 ? first : null;
+}
+
+int? _teachingTerm(String? value) {
+  final text = _normalize(value ?? '');
+  final forward = RegExp(r'\b([12])\s*(?:o\s*)?semestre\b').firstMatch(text);
+  final reverse = RegExp(r'\bsemestre\s*([12])\b').firstMatch(text);
+  final ordinal = forward?.group(1) ?? reverse?.group(1);
+  if (ordinal != null) return int.tryParse(ordinal);
+  return switch (text) {
+    'first semester' || 'primeiro semestre' || '1' => 1,
+    'second semester' || 'segundo semestre' || '2' => 2,
+    _ => null,
+  };
 }
 
 extension on String {

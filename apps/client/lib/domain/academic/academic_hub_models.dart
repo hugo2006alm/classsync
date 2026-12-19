@@ -154,6 +154,99 @@ class PortalNotification {
   };
 }
 
+enum AttendanceLessonType {
+  theoreticalPractical,
+  laboratory,
+  field;
+
+  String get label => switch (this) {
+    theoreticalPractical => 'TP',
+    laboratory => 'PL',
+    field => 'Field',
+  };
+}
+
+/// Regulation 1024/2021, article 10(2)(b): the rule is per lesson type
+/// and is expressed in classes, not an interchangeable sum of contact hours.
+class AttendanceByType {
+  const AttendanceByType({
+    required this.type,
+    this.missedClasses,
+    this.plannedClasses,
+    this.missedHours,
+    this.isEstimate = false,
+    this.fromTimetable = false,
+  });
+
+  final AttendanceLessonType type;
+  final int? missedClasses;
+  final int? plannedClasses;
+  final double? missedHours;
+  final bool isEstimate;
+  final bool fromTimetable;
+
+  int? get limit => (plannedClasses ?? 0) > 0 ? plannedClasses! ~/ 3 : null;
+
+  int? get remaining {
+    final cap = limit;
+    final missed = missedClasses;
+    return cap == null || missed == null ? null : max(0, cap - missed);
+  }
+
+  /// Positive only when strictly more than one third was missed.
+  int? get overLimit {
+    final cap = limit;
+    final missed = missedClasses;
+    return cap == null || missed == null ? null : max(0, missed - cap);
+  }
+
+  AttendanceByType withPlan(
+    int count, {
+    required bool estimated,
+    bool fromTimetable = false,
+  }) => AttendanceByType(
+    type: type,
+    missedClasses: missedClasses,
+    plannedClasses: count,
+    missedHours: missedHours,
+    isEstimate: estimated,
+    fromTimetable: fromTimetable,
+  );
+
+  Map<String, Object?> toJson() => {
+    'type': type.name,
+    'missedClasses': missedClasses,
+    'plannedClasses': plannedClasses,
+    'missedHours': missedHours,
+    'isEstimate': isEstimate,
+    'fromTimetable': fromTimetable,
+  };
+
+  static AttendanceByType? tryFromJson(Object? value) {
+    if (value is! Map) return null;
+    final type = AttendanceLessonType.values
+        .where((type) => type.name == value['type'])
+        .firstOrNull;
+    if (type == null) return null;
+    int? count(String key) {
+      final number = value[key];
+      return number is int && number >= 0 ? number : null;
+    }
+
+    final hours = value['missedHours'];
+    return AttendanceByType(
+      type: type,
+      missedClasses: count('missedClasses'),
+      plannedClasses: count('plannedClasses'),
+      missedHours: hours is num && hours.isFinite && hours >= 0
+          ? hours.toDouble()
+          : null,
+      isEstimate: value['isEstimate'] == true,
+      fromTimetable: value['fromTimetable'] == true,
+    );
+  }
+}
+
 class AbsenceSummary {
   const AbsenceSummary({
     required this.id,
@@ -169,6 +262,8 @@ class AbsenceSummary {
     this.academicYear,
     this.measuredInHours = false,
     this.totalSource = 'portal',
+    this.teachingPeriod,
+    this.byType = const [],
   });
 
   final String id;
@@ -184,6 +279,8 @@ class AbsenceSummary {
   final bool measuredInHours;
   final String totalSource;
   final String sourceUrl;
+  final String? teachingPeriod;
+  final List<AttendanceByType> byType;
 
   double? get percentage =>
       totalPlannedClasses == null || totalPlannedClasses! <= 0
@@ -225,6 +322,8 @@ class AbsenceSummary {
     'measuredInHours': measuredInHours,
     'totalSource': totalSource,
     'sourceUrl': sourceUrl,
+    'teachingPeriod': teachingPeriod,
+    'byType': byType.map((item) => item.toJson()).toList(),
   };
 
   factory AbsenceSummary.fromJson(Map<String, dynamic> json) => AbsenceSummary(
@@ -245,6 +344,11 @@ class AbsenceSummary {
         ? 'timetable'
         : 'legacy',
     sourceUrl: json['sourceUrl'] as String? ?? '',
+    teachingPeriod: json['teachingPeriod'] as String?,
+    byType: (json['byType'] is List ? json['byType'] as List : const [])
+        .map(AttendanceByType.tryFromJson)
+        .whereType<AttendanceByType>()
+        .toList(),
   );
 
   AbsenceSummary copyWith({
@@ -252,6 +356,7 @@ class AbsenceSummary {
     double? totalPlannedClasses,
     double? tpPlPlannedClasses,
     String? totalSource,
+    List<AttendanceByType>? byType,
   }) => AbsenceSummary(
     id: id,
     subjectName: subjectName,
@@ -266,6 +371,8 @@ class AbsenceSummary {
     measuredInHours: measuredInHours,
     totalSource: totalSource ?? this.totalSource,
     sourceUrl: sourceUrl,
+    teachingPeriod: teachingPeriod,
+    byType: byType ?? this.byType,
   );
 }
 
@@ -638,6 +745,7 @@ class EnrollmentSubject {
     this.status = 'current',
     this.ects,
     this.courseContext,
+    this.editionUrl,
   });
 
   final String externalId;
@@ -650,6 +758,7 @@ class EnrollmentSubject {
   final String status;
   final double? ects;
   final String? courseContext;
+  final String? editionUrl;
 
   Map<String, dynamic> toJson() => {
     'externalId': externalId,
@@ -662,6 +771,7 @@ class EnrollmentSubject {
     'status': status,
     'ects': ects,
     'courseContext': courseContext,
+    'editionUrl': editionUrl,
   };
 
   EnrollmentSubject copyWith({String? subjectId}) => EnrollmentSubject(
@@ -675,6 +785,7 @@ class EnrollmentSubject {
     status: status,
     ects: ects,
     courseContext: courseContext,
+    editionUrl: editionUrl,
   );
 }
 
@@ -693,6 +804,7 @@ class TimetableSlot {
     this.lecturer,
     this.sourceUrl,
     this.exceptional = false,
+    this.cancelled = false,
   });
 
   final String externalId;
@@ -708,6 +820,7 @@ class TimetableSlot {
   final String? lecturer;
   final String? sourceUrl;
   final bool exceptional;
+  final bool cancelled;
 
   Map<String, dynamic> toJson() => {
     'externalId': externalId,
@@ -723,6 +836,7 @@ class TimetableSlot {
     'lecturer': lecturer,
     'sourceUrl': sourceUrl,
     'exceptional': exceptional,
+    'cancelled': cancelled,
   };
 
   factory TimetableSlot.fromJson(Map<String, dynamic> json) => TimetableSlot(
@@ -739,6 +853,7 @@ class TimetableSlot {
     lecturer: json['lecturer'] as String?,
     sourceUrl: json['sourceUrl'] as String?,
     exceptional: json['exceptional'] as bool? ?? false,
+    cancelled: json['cancelled'] == true,
   );
 
   TimetableSlot copyWith({String? subjectId}) => TimetableSlot(
@@ -755,6 +870,7 @@ class TimetableSlot {
     lecturer: lecturer,
     sourceUrl: sourceUrl,
     exceptional: exceptional,
+    cancelled: cancelled,
   );
 }
 

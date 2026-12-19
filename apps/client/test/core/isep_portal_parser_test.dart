@@ -730,6 +730,290 @@ void main() {
     },
   );
 
+  test('reads every enrolled personal week and keeps TP/PL separate', () async {
+    final prior = <String>[];
+    final dio = Dio(
+      BaseOptions(baseUrl: 'https://portal.isep.ipp.pt/intranet/'),
+    );
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          final path = options.uri.path;
+          var body = '';
+          if (options.method == 'POST' && path == '/intranet/') {
+            body =
+                '<span id="CurrentUser">Synthetic learner</span>'
+                '<a id="UcYearEdition1_lnkYearEdition">Ano Letivo : 2026/2027</a>'
+                '<a href="/intranet/areapessoal/estudante.aspx">Ficha do aluno</a>'
+                '<a href="/intranet/ver_horario/ver_horario.aspx?class=123">Course timetable</a>'
+                '<a href="/intranet/ver_horario/ver_horario.aspx?user=42">Horario</a>';
+          } else if (path.endsWith('/estudante.aspx')) {
+            body = '<script>var learner = {cst: 42};</script>';
+          } else if (path.endsWith('GetStudentYearEditions')) {
+            body = jsonEncode({
+              'd': jsonEncode({
+                'ok': true,
+                'years': [
+                  {'code': 26, 'name': '2026/2027'},
+                  {'code': 25, 'name': '2025/2026'},
+                ],
+              }),
+            });
+          } else if (path.endsWith('GetStudentAttendance')) {
+            expect(jsonDecode(options.data as String)['cye'], 26);
+            body = jsonEncode({
+              'd': jsonEncode({
+                'ok': true,
+                'faltas': {
+                  'PeriodosLetivos': [
+                    {
+                      'Name': '1.º Semestre',
+                      'UCs': [
+                        {
+                          'CDE': 99,
+                          'Name': 'Synthetic class',
+                          'FaltasEmHoras': false,
+                          'TiposAula': [
+                            {
+                              'Sigla': 'TP',
+                              'ResumoFaltas': {
+                                'Numero': 0,
+                                'TotalPresencas': 1,
+                              },
+                            },
+                            {
+                              'Sigla': 'PL',
+                              'ResumoFaltas': {
+                                'Numero': 1,
+                                'TotalPresencas': 1,
+                              },
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+                },
+              }),
+            });
+          } else if (path.endsWith('ver_calendario_escolar.aspx')) {
+            body =
+                '<table><tr><th>Atividade</th><th>Data início</th><th>Data fim</th></tr>'
+                '<tr><td>Aulas 1.º Semestre</td><td>07/09/2026</td><td>25/09/2026</td></tr>'
+                '<tr><td>Exames 1.º Semestre</td><td>28/09/2026</td><td>16/10/2026</td></tr>'
+                '</table>';
+          } else if (path.endsWith('ver_horario.aspx')) {
+            expect(options.uri.queryParameters, {'user': '42'});
+            body =
+                '<input id="ContentPlaceHolderMain_hf_code_user" value="42">'
+                '<input id="ContentPlaceHolderMain_hf_tipo_user" value="student">'
+                '<input id="ContentPlaceHolderMain_hf_code_user_code" value="42">';
+          } else if (path.endsWith('getCodeWeekByData')) {
+            final data = jsonDecode(options.data as String)['data'] as String;
+            prior.add(data);
+            body = jsonEncode({'d': prior.length});
+          } else if (path.endsWith('mudar_semana')) {
+            final index = int.parse(
+              jsonDecode(options.data as String)['code_week'] as String,
+            );
+            final day = 7 + (index - 1) * 7;
+            String slot(
+              String tag,
+              int delta,
+              String type, [
+              bool cancelled = false,
+              int id = 99,
+            ]) =>
+                '<div data-id="$tag" data-start="2026-09-${(day + delta).toString().padLeft(2, '0')}T10:00:00" '
+                'data-end="2026-09-${(day + delta).toString().padLeft(2, '0')}T11:00:00" '
+                'data-subject-code="$id" data-subject="Synthetic class" '
+                'data-type="$type" data-cancelled="$cancelled"></div>';
+            body = jsonEncode({
+              'd': [
+                slot('TP$index', 0, 'TP'),
+                slot('PL$index', 1, 'PL'),
+                if (index == 2) slot('copy', 1, 'PL'),
+                if (index == 2) slot('wrong-edition', 2, 'PL', false, 100),
+                if (index == 3) slot('cancelled', 1, 'PL', true),
+                if (index == 3) slot('make-up', 2, 'PL'),
+              ].join(),
+            });
+          } else {
+            body = '<input id="ContentPlaceHolderMain_txtLoginISEP">';
+          }
+          handler.resolve(_htmlResponse(options, body));
+        },
+      ),
+    );
+    final client = IsepPortalClient(dio: dio);
+    await client.authenticate(
+      const PortalCredentials(username: 'fixture', password: 'fixture'),
+    );
+    final absence = (await client.getAbsences(estimateTotals: true)).single;
+
+    expect(prior, ['Mon Sep 07 2026', 'Mon Sep 14 2026', 'Mon Sep 21 2026']);
+    expect(absence.byType.map((item) => item.type), [
+      AttendanceLessonType.theoreticalPractical,
+      AttendanceLessonType.laboratory,
+    ]);
+    expect(absence.byType.map((item) => item.plannedClasses), [3, 3]);
+    expect(absence.byType.map((item) => item.remaining), [1, 0]);
+    expect(
+      absence.byType.every((item) => item.fromTimetable && !item.isEstimate),
+      isTrue,
+    );
+  });
+
+  test('visits the enrolled edition and imports the official fiche weights', () async {
+    final requested = <String>[];
+    final dio = Dio(
+      BaseOptions(baseUrl: 'https://portal.isep.ipp.pt/intranet/'),
+    );
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          final path = options.uri.path;
+          requested.add(path);
+          final html = switch (path) {
+            '/intranet/' when options.method == 'POST' =>
+              '<span id="CurrentUser">Synthetic learner</span>'
+                  '<a id="UcYearEdition1_lnkYearEdition">2026/2027</a>'
+                  '<a href="/intranet/areapessoal/estudante.aspx">Ficha do aluno</a>',
+            '/intranet/areapessoal/estudante.aspx' =>
+              '<script>const flags = {cuser:"42"};</script>',
+            '/intranet/areapessoal/estudante.aspx/getDisciplinesEvent' => jsonEncode({
+              'd':
+                  '<a href="#tabDiscNew">2026/2027</a><div id="tabDiscNew">'
+                  '<a href="/intranet/educacao/ver_edicoes_disciplina.aspx?id=12">Test course</a>'
+                  '</div><a href="#tabDiscOld">2025/2026</a><div id="tabDiscOld">'
+                  '<a href="/intranet/educacao/ver_edicoes_disciplina.aspx?id=11">Old course</a>'
+                  '</div>',
+            }),
+            '/intranet/educacao/ver_edicoes_disciplina.aspx' =>
+              '<a href="/intranet/education/visualiza_ficha_uc_v10.aspx?cde=12">Ficha</a>'
+                  '<a href="https://elsewhere.invalid/visualiza_ficha_uc_v10.aspx?cde=12">Ficha</a>',
+            '/intranet/education/visualiza_ficha_uc_v10.aspx' =>
+              '''
+           <table id="ContentPlaceHolderMain_tbComponentesAvaliacao">
+           <tr><td>Componentes / Components</td><td>Tipo / Type</td><td>Peso / Weight (%)</td><td>Min</td></tr>
+           <tr><td><span class="textlabel thbold">Report</span></td><td></td><td><input class="tbPeso tbPesoNaoRep" value="1"></td><td></td></tr>
+           <tr><td><span class="textlabel thbold">Project</span></td><td></td><td><input class="tbPeso tbPesoNaoRep" value="99"></td><td><input class="tbmin2" value="8,5"></td></tr>
+           <tr><td>Exame global</td><td></td><td><span id="x_lbPesoExameGlobal">100</span></td><td></td></tr>
+           </table>
+        ''',
+            _ => '<input id="ContentPlaceHolderMain_txtLoginISEP">',
+          };
+          handler.resolve(_htmlResponse(options, html));
+        },
+      ),
+    );
+    final client = IsepPortalClient(
+      dio: dio,
+      parser: const StrictIsepPortalParser(),
+    );
+    await client.authenticate(
+      const PortalCredentials(username: 'fixture', password: 'fixture'),
+    );
+    final formula = (await client.getFucFormulas()).single;
+    expect(formula.confirmed, isTrue);
+    expect(formula.components.map((item) => item.weight), [0.01, 0.99]);
+    expect(formula.components.last.minimum, 8.5);
+    expect(
+      formula.components.every(
+        (item) =>
+            item.academicYear == '2026/2027' &&
+            item.sourceUrl!.endsWith('cde=12'),
+      ),
+      isTrue,
+    );
+    expect(
+      requested.where((path) => path.endsWith('ver_edicoes_disciplina.aspx')),
+      hasLength(1),
+    );
+    expect(
+      requested.where((path) => path.endsWith('visualiza_ficha_uc_v10.aspx')),
+      hasLength(1),
+    );
+  });
+
+  test('only posts the authenticated read-only exam filters', () async {
+    const year = r'ctl00$ContentPlaceHolderMain$ddAnoLectivo';
+    const season = r'ctl00$ContentPlaceHolderMain$ddTipoCalendario';
+    final filters = <String>[];
+    var hasGrid = true;
+    String page(String selected) =>
+        '''
+      <input type="hidden" name="__VIEWSTATE" value="state">
+      <input type="hidden" name="unsafeWidget" value="must not resend">
+      <select name="$year"><option value="2026" selected>2026/2027</option></select>
+      <select name="$season" onchange="__doPostBack('$season','')">
+        <option value="n" ${selected == 'n' ? 'selected' : ''}>Época Normal</option>
+        <option value="r" ${selected == 'r' ? 'selected' : ''}>Época de Recurso</option>
+      </select>
+      <button name="register">Inscrever</button>
+      ${selected == 'n' && hasGrid ? '''
+      <table><tr><th></th><th>Ano</th><th>Período</th><th>Disciplina</th><th>Data de exame</th>
+      <th>Tipo de Exame</th><th>Valor</th><th>Multa</th><th>Obs</th></tr>
+      <tr><td></td><td>2026/2027</td><td>1</td><td>Synthetic module</td>
+          <td>15/01/2027</td><td>Normal</td><td></td><td></td><td></td></tr></table>
+      ''' : ''}
+      ${selected == 'r' ? '<p>Não existem inscrições em exames</p>' : ''}
+    ''';
+    final dio = Dio(
+      BaseOptions(baseUrl: 'https://portal.isep.ipp.pt/intranet/'),
+    );
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          final path = options.uri.path;
+          var body = '';
+          if (options.method == 'POST' && path == '/intranet/') {
+            body = '<span id="CurrentUser">Synthetic learner</span>';
+          } else if (path == '/intranet/exames/inscricao.aspx') {
+            if (options.method == 'GET') {
+              body = page('');
+            } else {
+              final data = Uri.splitQueryString(
+                options.data as String,
+                encoding: latin1,
+              );
+              expect(data.keys.toSet(), {
+                '__VIEWSTATE',
+                '__EVENTTARGET',
+                '__EVENTARGUMENT',
+                year,
+                season,
+              });
+              expect(data['__EVENTTARGET'], season);
+              expect(data[year], '2026');
+              filters.add(data[season]!);
+              body = page(data[season]!);
+            }
+          } else {
+            body = '<input id="ContentPlaceHolderMain_txtLoginISEP">';
+          }
+          handler.resolve(_htmlResponse(options, body));
+        },
+      ),
+    );
+    final client = IsepPortalClient(
+      dio: dio,
+      parser: const StrictIsepPortalParser(),
+    );
+    await client.authenticate(
+      const PortalCredentials(username: 'fixture', password: 'fixture'),
+    );
+    final registration = (await client.getExamRegistrations()).single;
+    expect(filters, ['n', 'r']);
+    expect(registration.examAt, DateTime(2027, 1, 15));
+    expect(registration.state, ExamRegistrationState.unknown);
+    hasGrid = false;
+    await expectLater(
+      client.getExamRegistrations(),
+      throwsA(isA<IntegrationException>()),
+    );
+  });
+
   test('loads the requested timetable week and four weeks forward', () async {
     var authenticated = false;
     var weekIndex = 0;
@@ -1010,7 +1294,7 @@ void main() {
         '''),
               );
             } else {
-              expect(request.path, endsWith('registo.aspx'));
+              expect(request.uri.path, '/intranet/exames/inscricao.aspx');
               handler.resolve(
                 _htmlResponse(
                   request,
@@ -1031,7 +1315,7 @@ void main() {
       expect(await client.getExamRegistrations(), isEmpty);
       expect(paths.map((path) => path.split('/').last), [
         'calendario.aspx',
-        'registo.aspx',
+        'inscricao.aspx',
       ]);
     },
   );

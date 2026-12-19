@@ -1009,19 +1009,28 @@ class AcademicSyncService implements AcademicHubActions {
       'absences': () async {
         try {
           final explicitTotals = force && onlyStages?.length == 1;
-          final prior = explicitTotals
-              ? <String, AcademicRecord>{}
-              : {
-                  for (final record in await _database.readAcademicRecords(
-                    source: AcademicSource.portal,
-                    kind: AcademicRecordKind.absence,
-                  ))
-                    record.externalId: record,
-                };
+          final prior = {
+            for (final record in await _database.readAcademicRecords(
+              source: AcademicSource.portal,
+              kind: AcademicRecordKind.absence,
+            ))
+              record.externalId: record,
+          };
           final now = DateTime.now().toUtc();
+          final triedPlans = await _database.readCursor(
+            'academic_attempt_attendancePlan',
+          );
+          final refreshPlans =
+              explicitTotals ||
+              (focusedSection == 3 &&
+                  (triedPlans == null ||
+                      now.difference(triedPlans) >= const Duration(hours: 24)));
+          if (refreshPlans) {
+            await _database.saveCursor('academic_attempt_attendancePlan', now);
+          }
           final values =
               (await _read(
-                () => _portal.getAbsences(estimateTotals: explicitTotals),
+                () => _portal.getAbsences(estimateTotals: refreshPlans),
               )).map((item) {
                 return item.copyWith(
                   subjectId: _mapSubject(
@@ -1058,13 +1067,51 @@ class AcademicSyncService implements AcademicHubActions {
                 item.sourceUrl == saved.sourceUrl &&
                 checked != null &&
                 now.difference(checked) < const Duration(days: 7);
-            final summary = preserve
-                ? item.copyWith(
-                    totalPlannedClasses: saved.totalPlannedClasses,
-                    tpPlPlannedClasses: saved.tpPlPlannedClasses,
-                    totalSource: saved.totalSource,
-                  )
-                : item;
+            final planChecked = old == null
+                ? null
+                : DateTime.tryParse(
+                    old.payload['attendancePlanCheckedAt'] as String? ?? '',
+                  );
+            final sameEdition =
+                saved != null &&
+                item.academicYear?.isNotEmpty == true &&
+                item.academicYear == saved.academicYear &&
+                item.teachingPeriod?.isNotEmpty == true &&
+                item.teachingPeriod == saved.teachingPeriod &&
+                item.subjectCode?.isNotEmpty == true &&
+                item.subjectCode == saved.subjectCode &&
+                item.sourceUrl == saved.sourceUrl;
+            final freshPlan =
+                sameEdition &&
+                planChecked != null &&
+                now.difference(planChecked) < const Duration(days: 7);
+            var retainedPlan = false;
+            final byType = item.byType.map((portion) {
+              if (!freshPlan ||
+                  portion.plannedClasses != null ||
+                  portion.missedClasses == null) {
+                return portion;
+              }
+              final previous = saved.byType
+                  .where((type) => type.type == portion.type)
+                  .firstOrNull;
+              final planned = previous?.plannedClasses;
+              if (planned == null || planned < portion.missedClasses!) {
+                return portion;
+              }
+              retainedPlan = true;
+              return portion.withPlan(
+                planned,
+                estimated: previous!.isEstimate,
+                fromTimetable: previous.fromTimetable,
+              );
+            }).toList();
+            final summary = item.copyWith(
+              totalPlannedClasses: preserve ? saved.totalPlannedClasses : null,
+              tpPlPlannedClasses: preserve ? saved.tpPlPlannedClasses : null,
+              totalSource: preserve ? saved.totalSource : null,
+              byType: byType,
+            );
             return AcademicRecord(
               key: AcademicRecord.keyFor(
                 AcademicSource.portal,
@@ -1078,6 +1125,9 @@ class AcademicSyncService implements AcademicHubActions {
               subjectId: item.subjectId,
               payload: {
                 ...summary.toJson(),
+                if (summary.byType.any((type) => type.plannedClasses != null))
+                  'attendancePlanCheckedAt': (retainedPlan ? planChecked! : now)
+                      .toIso8601String(),
                 if (summary.totalPlannedClasses != null ||
                     summary.tpPlPlannedClasses != null)
                   'totalCheckedAt': (preserve ? checked : now)
@@ -1465,7 +1515,7 @@ class AcademicSyncService implements AcademicHubActions {
       };
       return _evaluationRecord(event, AcademicSource.moodle, payload: payload);
     }).toList();
-    if (since == null) {
+    if (since == null && bundle.assignmentsVerified) {
       await _replaceEvaluations(AcademicSource.moodle, evaluationRecords);
     } else {
       final old = await _database.readAcademicRecords(
@@ -1551,6 +1601,15 @@ class AcademicSyncService implements AcademicHubActions {
       await _database.saveCursor(
         'academic_problem_moodleAnnouncements',
         DateTime.now().toUtc(),
+      );
+    }
+    if (!bundle.assignmentsVerified) {
+      throw const IntegrationException(
+        integration: 'Moodle',
+        code: 'partial_assignment_snapshot',
+        userMessage:
+            'Some courses did not confirm their assignment lists. Verified changes were saved and the other deadlines were kept.',
+        retryable: false,
       );
     }
     await _database.saveCursor('moodle_academic', syncStarted);
@@ -2126,7 +2185,7 @@ List<String> academicStagePriority(int section) {
     1 => ['moodle'],
     2 => ['exams'],
     3 => ['absences'],
-    4 => ['grades', 'history', 'enrollment', 'formulas'],
+    4 => ['grades', 'formulas', 'context', 'enrollment', 'history'],
     5 => ['finance'],
     6 => ['schoolCalendar'],
     _ => ['timetable', 'exams'],
@@ -2139,7 +2198,7 @@ Set<String> academicStagesForSection(int section) => switch (section) {
   1 => {'moodle'},
   2 => {'exams', 'moodle'},
   3 => {'absences'},
-  4 => {'grades', 'history', 'enrollment', 'formulas', 'exams'},
+  4 => {'grades', 'history', 'enrollment', 'formulas', 'context'},
   5 => {'finance'},
   6 => {'schoolCalendar'},
   _ => <String>{},

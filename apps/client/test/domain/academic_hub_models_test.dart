@@ -4,6 +4,32 @@ import 'package:classsync/domain/sync/sync_models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test(
+    'ISEP one-third allowance is per modality and exact equality is allowed',
+    () {
+      for (final (missed, remaining, over) in [
+        (3, 1, 0),
+        (4, 0, 0),
+        (5, 0, 1),
+      ]) {
+        final portion = AttendanceByType(
+          type: AttendanceLessonType.laboratory,
+          missedClasses: missed,
+          plannedClasses: 14,
+        );
+        expect(portion.limit, 4);
+        expect(portion.remaining, remaining);
+        expect(portion.overLimit, over);
+      }
+      const hoursOnly = AttendanceByType(
+        type: AttendanceLessonType.theoreticalPractical,
+        missedHours: 3,
+      );
+      expect(hoursOnly.limit, isNull);
+      expect(hoursOnly.remaining, isNull);
+    },
+  );
+
   group('subject mapping', () {
     test(
       'maps deterministic alias and leaves ambiguous matches for review',
