@@ -91,10 +91,13 @@ retained as provenance:
 - legacy tuition fallback: `situação financeira`, `propinas`, `pagamentos`,
   `emolumentos`.
 
-FUC tables are parsed into alternative weighted formulas and minimum-component
-rules, plus versioned objectives, syllabus, bibliography, workload, teaching
-methods, and lecturer context. Imported formulas remain disabled until the user
-reviews and confirms them. Official lesson summaries are matched to local
+For the current academic year, ClassSync follows each exact enrolled course
+edition to its official Ficha. It reads the published Pesos e Mínimos grid
+directly, including decimal percentages and component minimums. A complete
+unambiguous set of weights can be used without manual entry; a missing or
+unrecognized grid is not a zero-weight scheme. Academic year, edition identity
+and source link are retained. The separate global exam row is not merged into
+the continuous weights. Older generic FUC tables still require confirmation. Official lesson summaries are matched to local
 lectures only when subject and time corroborate; a low lexical coverage score is
 shown for review and never overwrites generated notes. Publicly verified Portal routes include `/intranet/`,
 `/intranet/home/Guest.aspx`, and `/intranet/ver_horario/ver_horario.aspx`; the
@@ -163,15 +166,22 @@ missing week requests only that week; successful empty weeks are cached too.
 The section shows its own saved verification time, not another week's time. Portal's JavaScript date rollover at month
 boundaries is parsed with bounded JavaScript-compatible semantics.
 
-Attendance summaries are validated against the Portal JSON schema. To show the
-requested full-term percentage rather than a percentage of classes elapsed so
-far, automatic refresh uses the official denominator when provided. Explicitly
-refreshing Absences can also count the complete teaching interval against
-matching UC editions in the official timetable. This slower calculation is
-labelled as an estimate; ambiguous mappings are not guessed. Previous
-versions' totals with no provenance are marked as such until refreshed.
+Attendance keeps TP, PL and field classes separate. Under article 10(2)(b) of
+the [ISEP Assessment Regulation](https://www.isep.ipp.pt/files/Regulamentos_DAC/Regulamento_1024-2021_Regulamento_Avaliacao_ISEP.pdf#page=5),
+the standard limit is floor(full semester classes / 3) **for each** type, not a
+pooled total or a percentage of classes elapsed. A student at exactly one third
+has reached but not exceeded the limit. Special statutes can differ. The app
+uses explicit class plans when available; otherwise it reads every week of the
+matching academic year and semester in the enrolled student's personal
+timetable. Exact edition/type matching, duplicate slots, explicit
+cancellations and make-up sessions are treated separately. Weeks and subject
+mappings that cannot be confirmed do not produce an allowance, nor do hours
+without a verifiable number of classes. The larger scan runs on explicit
+Absences refresh or at most once per foreground day when needed.
 
-Exam registration integration is deliberately read-only. ClassSync records the
+Exam registration is read-only. The known Portal page is
+/intranet/exames/inscricao.aspx. ClassSync may submit only its verified year and
+season filter controls, never an enrollment action. ClassSync records the
 Portal-reported state, opening/closing window, exam date, and fee when present,
 but never interprets a timetable row as proof of registration and exposes no
 generic Portal write action. Registration reminders point the student back to

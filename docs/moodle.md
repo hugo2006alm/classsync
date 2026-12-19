@@ -37,15 +37,18 @@ Sync is bounded to 100 courses, 300 assignments, 100 news forums, 20 recent
 discussions per forum, and 300 cached announcements per refresh. Stable Moodle
 IDs prevent duplicates. Expired or revoked tokens return an actionable
 reconnect message while the last complete cache remains available offline.
-Responses are streamed with a 2 MiB ceiling and transport calls retry twice.
-After the initial full import, assignment `timemodified` and discussion
+Responses are streamed with a 2 MiB ceiling. Read-only calls use same-host
+form POST (without redirects), so tokens are not in URLs. Assignment lists
+are fetched in batches of up to ten enrolled courses. A batch that Moodle
+does not confirm cannot erase saved deadlines or mark the source current,
+even when other courses refreshed successfully. After the initial full import, assignment `timemodified` and discussion
 timestamps drive incremental merges; the cursor is advanced only after the
 local cache succeeds.
 
 The enrolled-course list is committed as soon as Moodle returns it, before the
 slower assignment-status and forum requests complete. Automatic Moodle refresh
-runs when its 30-minute cache age expires; opening Academic alone causes no
-request. Manual Refresh bypasses the age check.
+runs when its 30-minute cache age expires in the relevant foreground view.
+Manual section refresh bypasses the age check.
 
 Course mapping uses exact normalized course names, short names, and Notion
 aliases. One exact match is linked automatically. Zero or multiple matches stay

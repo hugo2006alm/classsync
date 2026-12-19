@@ -106,19 +106,38 @@ class StrictIsepPortalParser extends IsepPortalParser {
         'a[href*="ver_edicoes_disciplina.aspx"]',
       );
       if (subjects.isNotEmpty) {
-        return subjects.map((a) {
-          final uri = Uri.parse(sourceUrl).resolve(a.attributes['href']!);
-          final id = uri.queryParameters['id']!;
-          final semester = a.parent?.querySelector('strong')?.text ?? '';
-          return EnrollmentSubject(
-            externalId: id,
-            code: '',
-            name: a.text.trim(),
-            academicYear: yearLink!.text.trim(),
-            semester: semester,
-            sourceUrl: sourceUrl,
-          );
-        }).toList();
+        return subjects
+            .map((a) {
+              final uri = Uri.parse(sourceUrl).resolve(a.attributes['href']!);
+              final id = uri.queryParameters['id'] ?? '';
+              final semester = a.parent?.querySelector('strong')?.text ?? '';
+              return EnrollmentSubject(
+                externalId: id,
+                code: '',
+                name: a.text.trim(),
+                academicYear: yearLink!.text.trim(),
+                semester: semester,
+                sourceUrl: sourceUrl,
+                editionUrl:
+                    uri.scheme == 'https' &&
+                        uri.host == 'portal.isep.ipp.pt' &&
+                        !uri.hasPort &&
+                        uri.userInfo.isEmpty &&
+                        uri.path.toLowerCase() ==
+                            '/intranet/educacao/ver_edicoes_disciplina.aspx' &&
+                        uri.queryParametersAll.length == 1 &&
+                        RegExp(r'^\d{1,12}$').hasMatch(id)
+                    ? uri.removeFragment().toString()
+                    : null,
+              );
+            })
+            .where(
+              (item) =>
+                  item.externalId.isNotEmpty &&
+                  item.editionUrl != null &&
+                  item.name.isNotEmpty,
+            )
+            .toList();
       }
     }
     final values = super.parseEnrollment(

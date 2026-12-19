@@ -469,8 +469,9 @@ void main() {
       'history',
       'enrollment',
       'formulas',
-      'exams',
+      'context',
     });
+    expect(academicStagesForSection(2), {'exams', 'moodle'});
     expect(academicStagesForSection(5), {'finance'});
   });
 

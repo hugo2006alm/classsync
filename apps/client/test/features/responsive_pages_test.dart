@@ -541,17 +541,136 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Current project'), findsOneWidget);
-    expect(find.text('Official history'), findsOneWidget);
-    expect(find.text('2025/2026 · Final result'), findsOneWidget);
     expect(find.textContaining('6.0 ECTS in saved history'), findsOneWidget);
+    expect(find.text('Current project'), findsNothing);
+    await tester.tap(find.text('Operating Systems'));
+    await tester.pumpAndSettle();
+    expect(find.text('Current project'), findsOneWidget);
+    await tester.tap(find.byTooltip('Grade options'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Official history'));
+    await tester.pumpAndSettle();
+    final year = find.text('2025/2026 · 1 result');
+    expect(year, findsOneWidget);
+    await tester.tap(year);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Final result'), findsOneWidget);
+    expect(find.text('14.0'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await _disposeApp(tester);
   });
 
-  testWidgets('absences show the full-term planned-class percentage', (
+  testWidgets('phone calendar shows a short agenda and keeps old dates folded', (
     tester,
   ) async {
+    _usePhoneViewport(tester);
+    final now = DateTime.now();
+    for (var index = -4; index <= 8; index++) {
+      final day = now.add(Duration(days: index * 2));
+      await database.upsertAcademicRecord(
+        AcademicRecord(
+          key: 'portal:schoolCalendar:fixture-$index',
+          source: AcademicSource.portal,
+          kind: AcademicRecordKind.schoolCalendar,
+          externalId: 'fixture-$index',
+          title: 'Calendar $index',
+          payload: SchoolCalendarEntry(
+            id: 'fixture-$index',
+            title: 'Calendar $index',
+            start: day,
+            end: day,
+            sourceUrl:
+                'https://portal.isep.ipp.pt/intranet/educacao/ver_calendario_escolar.aspx',
+          ).toJson(),
+          syncedAt: now,
+        ),
+      );
+    }
+    await tester.pumpWidget(
+      _app(
+        database,
+        const AcademicScreen(initialSection: 6),
+        credentialStore: _PortalCredentialStore(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Calendar 0'), findsOneWidget);
+    expect(find.text('Calendar 8'), findsNothing);
+    expect(find.text('Calendar -1'), findsNothing);
+    final past = find.text('Past dates · 4');
+    expect(past, findsOneWidget);
+    await tester.dragUntilVisible(
+      past.hitTestable(),
+      find.byType(CustomScrollView).first,
+      const Offset(0, -180),
+      maxIteration: 12,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(past.hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.text('Calendar -1'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await _disposeApp(tester);
+  });
+
+  testWidgets(
+    'grade overview folds assessment and history details separately',
+    (tester) async {
+      _usePhoneViewport(tester);
+      for (final (id, name, historical) in [
+        ('a', 'Historical outcome', true),
+        ('b', 'Current report', false),
+      ]) {
+        final kind = historical
+            ? AcademicRecordKind.academicHistory
+            : AcademicRecordKind.grade;
+        await database.upsertAcademicRecord(
+          AcademicRecord(
+            key: AcademicRecord.keyFor(AcademicSource.portal, kind, id),
+            source: AcademicSource.portal,
+            kind: kind,
+            externalId: id,
+            title: name,
+            payload: GradeComponent(
+              externalId: id,
+              subjectCode: 'TEST',
+              subjectName: 'Synthetic class',
+              name: name,
+              value: 15,
+              source: GradeValueSource.officialPortal,
+              academicYear: '2026/2027',
+              isHistorical: historical,
+              confirmed: true,
+            ).toJson(),
+            syncedAt: DateTime.now(),
+          ),
+        );
+      }
+      await tester.pumpWidget(
+        _app(
+          database,
+          const AcademicScreen(initialSection: 4),
+          credentialStore: _PortalCredentialStore(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Current report'), findsNothing);
+      expect(find.text('Historical outcome'), findsNothing);
+      await tester.tap(find.text('Synthetic class'));
+      await tester.pumpAndSettle();
+      expect(find.text('Current report'), findsOneWidget);
+      await tester.tap(find.byTooltip('Grade options'));
+      await tester.pumpAndSettle();
+      expect(find.text('Official history'), findsOneWidget);
+      await tester.tap(find.text('Official history'));
+      await tester.pumpAndSettle();
+      expect(find.text('2026/2027 · 1 result'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await _disposeApp(tester);
+    },
+  );
+
+  testWidgets('absences display independent PL/TP term limits', (tester) async {
     _useDesktopViewport(tester);
     const absence = AbsenceSummary(
       id: 'so:2026',
@@ -559,8 +678,19 @@ void main() {
       subjectId: 'subject-1',
       absences: 3,
       totalPlannedClasses: 40,
-      tpPlAbsences: 3,
-      tpPlPlannedClasses: 40,
+      byType: [
+        AttendanceByType(
+          type: AttendanceLessonType.laboratory,
+          missedClasses: 3,
+          plannedClasses: 14,
+          fromTimetable: true,
+        ),
+        AttendanceByType(
+          type: AttendanceLessonType.theoreticalPractical,
+          missedClasses: 4,
+          plannedClasses: 12,
+        ),
+      ],
       sourceUrl:
           'https://portal.isep.ipp.pt/intranet/areapessoal/estudante.aspx',
     );
@@ -591,18 +721,14 @@ void main() {
 
     expect(find.text('1 subject checked'), findsOneWidget);
     expect(
-      find.text(
-        'Each percentage uses all planned classes through the end of term.',
-      ),
+      find.textContaining('PL · 3 missed / 14 planned · cap 4 · 1 left'),
       findsOneWidget,
     );
-    expect(find.textContaining('3 of 40 planned classes'), findsOneWidget);
     expect(
-      find.textContaining(
-        'You can still miss 10 TP + PL classes (one-third limit).',
-      ),
+      find.textContaining('TP · 4 missed / 12 planned · cap 4 · at the limit'),
       findsOneWidget,
     );
+    expect(find.textContaining('TP + PL'), findsNothing);
     expect(tester.takeException(), isNull);
     await _disposeApp(tester);
   });

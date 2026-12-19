@@ -914,16 +914,11 @@ class _AbsencesSection extends ConsumerWidget {
             'Refresh to check Portal. An empty cache does not mean you have zero absences.',
       );
     }
-    final withTotals = values
-        .where(
-          (item) => item.percentage != null && item.totalSource == 'portal',
-        )
+    final plans = values.expand((item) => item.byType);
+    final verified = plans
+        .where((type) => type.plannedClasses != null && !type.isEstimate)
         .length;
-    final estimates = values
-        .where(
-          (item) => item.percentage != null && item.totalSource == 'timetable',
-        )
-        .length;
+    final estimates = plans.where((type) => type.isEstimate).length;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -943,11 +938,10 @@ class _AbsencesSection extends ConsumerWidget {
                         style: Theme.of(context).textTheme.titleLarge,
                       ),
                       Text(
-                        withTotals == values.length
-                            ? 'Each percentage uses all planned classes through the end of term.'
-                            : estimates > 0
-                            ? '$withTotals Portal totals • $estimates timetable estimates.'
-                            : 'Portal has not provided a full-term total for every subject.',
+                        'One-third limit, separately for TP, PL and field classes. '
+                        '${verified > 0 ? '$verified Portal plans. ' : ''}'
+                        '${estimates > 0 ? '$estimates timetable estimates. ' : ''}'
+                        'Special statuses can have different rules.',
                       ),
                     ],
                   ),
@@ -987,95 +981,56 @@ class _AbsenceTile extends StatelessWidget {
   final AbsenceSummary value;
 
   @override
-  Widget build(BuildContext context) {
-    final percentage = value.percentage;
-    final unit = value.measuredInHours ? 'class hours' : 'classes';
-    final verified = value.totalSource == 'portal';
-    final remaining = verified ? value.remainingTpPlAbsences : null;
-    final exceeded = verified ? value.exceededTpPlAbsences : null;
-    final percentageText = percentage == null
-        ? ''
-        : '${verified ? '' : '≈'}${percentage.toStringAsFixed(1)}%';
-    final atLimit = exceeded == null && remaining == 0;
-    final closeToLimit =
-        exceeded == null &&
-        remaining != null &&
-        remaining > 0 &&
-        remaining <= 2;
-    final details = percentage == null
-        ? '${_compactNumber(value.absences)} absences · full-term total unavailable'
-        : '${_compactNumber(value.absences)} of ${_compactNumber(value.totalPlannedClasses!)} planned $unit · $percentageText';
-    final allowance = exceeded != null
-        ? 'TP + PL absence limit exceeded by ${_compactNumber(exceeded)} $unit.'
-        : atLimit
-        ? 'TP + PL one-third absence limit reached. The next absence exceeds it.'
-        : remaining != null
-        ? '${closeToLimit ? 'Warning: only' : 'You can still miss'} ${_compactNumber(remaining)} TP + PL $unit${closeToLimit ? ' before reaching the one-third limit.' : ' (one-third limit).'}'
-        : null;
-    return Semantics(
-      label: '${value.subjectName}. $details',
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    value.subjectName,
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                ),
-                if (percentage != null)
-                  Text(
-                    percentageText,
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Text(details, style: Theme.of(context).textTheme.bodySmall),
-            if (value.totalSource != 'portal' &&
-                (value.totalPlannedClasses != null ||
-                    value.tpPlPlannedClasses != null))
-              Text(
-                value.totalSource == 'timetable'
-                    ? 'Schedule-derived estimate, not a Portal-reported total.'
-                    : 'Older saved total; refresh to verify its source.',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            if (allowance != null) ...[
-              const SizedBox(height: 4),
-              Text(
-                allowance,
-                style: TextStyle(
-                  color: exceeded == null
-                      ? atLimit || closeToLimit
-                            ? Theme.of(context).colorScheme.tertiary
-                            : Theme.of(context).colorScheme.primary
-                      : Theme.of(context).colorScheme.error,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-            if (percentage != null) ...[
-              const SizedBox(height: 10),
-              LinearProgressIndicator(
-                value: (percentage / 100).clamp(0.0, 1.0),
-                minHeight: 6,
-                borderRadius: BorderRadius.circular(999),
-                color: exceeded != null
+  Widget build(BuildContext context) => ListTile(
+    dense: true,
+    title: Text(value.subjectName),
+    subtitle: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '${_compactNumber(value.absences)} missed '
+          '${value.measuredInHours ? 'class hours' : 'classes'} in total',
+        ),
+        if (value.byType.isEmpty)
+          const Text('A separate TP or PL count is not available in this copy.')
+        else
+          for (final portion in value.byType)
+            Text(
+              _line(portion),
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: !portion.isEstimate && (portion.overLimit ?? 0) > 0
                     ? Theme.of(context).colorScheme.error
-                    : atLimit || closeToLimit
-                    ? Theme.of(context).colorScheme.tertiary
                     : null,
               ),
-            ],
-          ],
-        ),
-      ),
-    );
+            ),
+      ],
+    ),
+  );
+
+  String _line(AttendanceByType portion) {
+    final missed = portion.missedClasses;
+    final planned = portion.plannedClasses;
+    final label = portion.type.label;
+    if (missed == null) {
+      final hours = portion.missedHours;
+      return hours == null
+          ? '$label · class count unavailable'
+          : '$label · ${_compactNumber(hours)} missed hours · no class count';
+    }
+    if (planned == null) return '$label · $missed missed · plan unavailable';
+    final limit = portion.limit!;
+    if (portion.isEstimate) {
+      return '$label · $missed missed / ≈$planned planned · estimated cap $limit';
+    }
+    final over = portion.overLimit ?? 0;
+    final remaining = portion.remaining ?? 0;
+    final status = over > 0
+        ? '$over over standard limit'
+        : remaining == 0
+        ? 'at the limit'
+        : '$remaining left';
+    final source = portion.fromTimetable ? ' · full Portal timetable' : '';
+    return '$label · $missed missed / $planned planned · cap $limit · $status$source';
   }
 }
 
@@ -1091,99 +1046,112 @@ class _SchoolCalendarSection extends ConsumerWidget {
             .map((item) => SchoolCalendarEntry.fromJson(item.payload))
             .toList()
           ..sort((a, b) => a.start.compareTo(b.start));
-    final today = DateTime.now();
-    final day = DateTime(today.year, today.month, today.day);
-    final next = entries.where((item) => !item.end.isBefore(day)).firstOrNull;
+    if (entries.isEmpty) {
+      return const EmptyState(
+        icon: Icons.date_range_outlined,
+        title: 'No school calendar cached',
+        message:
+            'Reload to import teaching periods, breaks and exam seasons from Portal.',
+      );
+    }
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final upcoming = entries
+        .where((item) => !item.end.isBefore(today))
+        .toList();
+    final visible = upcoming.take(6).toList();
+    final later = upcoming.skip(visible.length).toList();
+    final past = entries.where((item) => item.end.isBefore(today)).toList()
+      ..sort((a, b) => b.start.compareTo(a.start));
+    final url = entries.first.sourceUrl;
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (next != null) ...[
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(18),
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: 62,
-                    child: Column(
-                      children: [
-                        Text(DateFormat.MMM().format(next.start).toUpperCase()),
-                        Text(
-                          '${next.start.day}',
-                          style: Theme.of(context).textTheme.headlineMedium,
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          next.title,
-                          style: Theme.of(context).textTheme.titleLarge,
-                        ),
-                        Text(_schoolCalendarDateLabel(next)),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Open school calendar in Portal',
-                    onPressed: () => unawaited(
-                      ref
-                          .read(academicHubActionsProvider)
-                          .openSource(next.sourceUrl),
-                    ),
-                    icon: const Icon(Icons.open_in_new_rounded),
-                  ),
-                ],
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                upcoming.isEmpty
+                    ? 'No dates ahead'
+                    : 'Coming up · ${upcoming.length}',
+                style: Theme.of(context).textTheme.titleMedium,
               ),
             ),
-          ),
-          const SizedBox(height: 12),
-        ],
-        if (entries.isEmpty)
-          const EmptyState(
-            icon: Icons.date_range_outlined,
-            title: 'No school calendar cached',
-            message:
-                'Reload to import teaching periods, breaks and exam seasons from Portal.',
-          )
-        else
+            if (url.isNotEmpty)
+              IconButton(
+                tooltip: 'Open school calendar in Portal',
+                onPressed: () => unawaited(
+                  ref.read(academicHubActionsProvider).openSource(url),
+                ),
+                icon: const Icon(Icons.open_in_new_rounded),
+              ),
+          ],
+        ),
+        if (visible.isNotEmpty)
           Card(
             child: Column(
               children: [
-                for (var index = 0; index < entries.length; index++) ...[
-                  ListTile(
-                    leading: Icon(
-                      entries[index].end.isBefore(day)
-                          ? Icons.check_circle_outline_rounded
-                          : Icons.calendar_today_outlined,
-                    ),
-                    title: Text(entries[index].title),
-                    subtitle: Text(
-                      [
-                        _schoolCalendarDateLabel(entries[index]),
-                        if (entries[index].category != null)
-                          entries[index].category!,
-                      ].join(' · '),
-                    ),
-                  ),
-                  if (index < entries.length - 1) const Divider(height: 1),
+                for (final (index, item) in visible.indexed) ...[
+                  if (index > 0) const Divider(height: 1),
+                  _SchoolCalendarRow(item: item, today: today),
                 ],
               ],
             ),
+          ),
+        if (later.isNotEmpty)
+          ExpansionTile(
+            key: const PageStorageKey('school-calendar-later'),
+            title: Text('Later dates · ${later.length}'),
+            children: [
+              for (final item in later)
+                _SchoolCalendarRow(item: item, today: today),
+            ],
+          ),
+        if (past.isNotEmpty)
+          ExpansionTile(
+            key: const PageStorageKey('school-calendar-past'),
+            title: Text('Past dates · ${past.length}'),
+            children: [
+              for (final item in past)
+                _SchoolCalendarRow(item: item, today: today),
+            ],
           ),
       ],
     );
   }
 }
 
-String _schoolCalendarDateLabel(SchoolCalendarEntry entry) =>
-    _sameDay(entry.start, entry.end)
-    ? DateFormat.yMMMd().format(entry.start)
-    : '${DateFormat.yMMMd().format(entry.start)} – ${DateFormat.yMMMd().format(entry.end)}';
+class _SchoolCalendarRow extends StatelessWidget {
+  const _SchoolCalendarRow({required this.item, required this.today});
+  final SchoolCalendarEntry item;
+  final DateTime today;
+
+  @override
+  Widget build(BuildContext context) => ListTile(
+    dense: true,
+    visualDensity: VisualDensity.compact,
+    title: Text(item.title),
+    subtitle: Text(
+      [
+        _schoolCalendarDateLabel(item),
+        if (item.category?.isNotEmpty == true) item.category!,
+      ].join(' · '),
+    ),
+    trailing: !item.start.isAfter(today) && !item.end.isBefore(today)
+        ? const Tooltip(
+            message: 'In progress',
+            child: Icon(Icons.today_rounded, size: 18),
+          )
+        : null,
+  );
+}
+
+String _schoolCalendarDateLabel(SchoolCalendarEntry entry) {
+  final sameYear = entry.start.year == entry.end.year;
+  return _sameDay(entry.start, entry.end)
+      ? DateFormat.yMMMd().format(entry.start)
+      : '${sameYear ? DateFormat.MMMd().format(entry.start) : DateFormat.yMMMd().format(entry.start)} – ${DateFormat.yMMMd().format(entry.end)}';
+}
 
 String _compactNumber(double value) => value == value.roundToDouble()
     ? value.toInt().toString()
@@ -2744,8 +2712,13 @@ class _GradesSection extends ConsumerWidget {
       );
     }).toList();
     final grouped = <String, List<GradeComponent>>{};
+    final history = <String, List<GradeComponent>>{};
     for (final grade in grades) {
-      (grouped[grade.subjectId ?? grade.subjectName] ??= []).add(grade);
+      if (grade.isHistorical) {
+        (history[grade.academicYear ?? 'Year unavailable'] ??= []).add(grade);
+      } else {
+        (grouped[grade.subjectId ?? grade.subjectName] ??= []).add(grade);
+      }
     }
     final formulaRecords = records
         .where((item) => item.kind == AcademicRecordKind.gradeFormula)
@@ -2756,9 +2729,22 @@ class _GradesSection extends ConsumerWidget {
       (formulas[record.subjectId ?? formula.subjectName ?? 'Unknown'] ??= [])
           .add(record);
     }
-    final subjectKeys = {...grouped.keys, ...formulas.keys}.toList();
+    final subjectKeys = {...grouped.keys, ...formulas.keys}.toList()
+      ..sort((a, b) {
+        String name(String key) =>
+            grouped[key]?.firstOrNull?.subjectName ??
+            AssessmentFormula.fromJson(
+              formulas[key]!.first.payload,
+            ).subjectName ??
+            key;
+        return name(a).compareTo(name(b));
+      });
     final officialCount = grades
-        .where((item) => item.source == GradeValueSource.officialPortal)
+        .where(
+          (item) =>
+              !item.isHistorical &&
+              item.source == GradeValueSource.officialPortal,
+        )
         .length;
     final manualCount = grades
         .where((item) => item.source == GradeValueSource.manual)
@@ -2777,71 +2763,119 @@ class _GradesSection extends ConsumerWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Align(
-          alignment: Alignment.centerRight,
-          child: OutlinedButton.icon(
-            onPressed: subjects.isEmpty ? null : () => _addGrade(context, ref),
-            icon: const Icon(Icons.percent_rounded),
-            label: const Text('Add assessment weight'),
-          ),
-        ),
-        const SizedBox(height: 12),
-        Card.outlined(
-          child: const ListTile(
-            leading: Icon(Icons.info_outline_rounded),
-            title: Text('What is a weight?'),
-            subtitle: Text(
-              'It is the percentage an assessment contributes to the final grade. Add the weight now; the grade itself can stay blank until it is published.',
-            ),
-          ),
-        ),
-        const SizedBox(height: 12),
-        if (subjectKeys.isNotEmpty) ...[
-          Card(
-            child: ListTile(
-              leading: const Icon(Icons.school_rounded),
-              title: const Text('Semester overview'),
-              subtitle: Text(
-                '${subjectKeys.length} subjects · $officialCount official values · '
-                '$manualCount provisional values · ${earnedEcts.toStringAsFixed(1)} earned ECTS',
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '${subjectKeys.length} current subjects · $officialCount official',
+                style: Theme.of(context).textTheme.titleMedium,
               ),
             ),
-          ),
-          const SizedBox(height: 12),
-        ],
-        if (changes.isNotEmpty) ...[
-          Card(
-            child: ExpansionTile(
-              leading: const Icon(Icons.history_rounded),
-              title: Text(
-                '${changes.length} official grade change${changes.length == 1 ? '' : 's'} retained',
+            if (subjects.isNotEmpty || history.isNotEmpty || changes.isNotEmpty)
+              PopupMenuButton<String>(
+                tooltip: 'Grade options',
+                onSelected: (choice) {
+                  if (choice == 'manual') {
+                    unawaited(_addGrade(context, ref));
+                  } else {
+                    unawaited(
+                      showModalBottomSheet<void>(
+                        context: context,
+                        isScrollControlled: true,
+                        useSafeArea: true,
+                        showDragHandle: true,
+                        builder: (context) => FractionallySizedBox(
+                          heightFactor: 0.8,
+                          child: ListView(
+                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                            children: [
+                              SectionHeader(
+                                choice == 'history'
+                                    ? 'Official history'
+                                    : 'Official grade changes',
+                              ),
+                              if (choice == 'history') ...[
+                                Text(
+                                  '${_compactNumber(earnedEcts)} earned ECTS',
+                                ),
+                                for (final year
+                                    in (history.keys.toList()
+                                      ..sort((a, b) => b.compareTo(a))))
+                                  ExpansionTile(
+                                    title: Text(
+                                      '$year · ${history[year]!.length} ${history[year]!.length == 1 ? 'result' : 'results'}',
+                                    ),
+                                    children: [
+                                      for (final item in history[year]!)
+                                        ListTile(
+                                          dense: true,
+                                          title: Text(item.subjectName),
+                                          subtitle: Text(
+                                            [
+                                              if (item.name != item.subjectName)
+                                                item.name,
+                                              if (item.ects != null)
+                                                '${_compactNumber(item.ects!)} ECTS',
+                                            ].join(' · '),
+                                          ),
+                                          trailing: Text(
+                                            item.value?.toStringAsFixed(1) ??
+                                                '—',
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                              ] else
+                                for (final change in changes)
+                                  Builder(
+                                    builder: (context) {
+                                      final previous = GradeComponent.fromJson(
+                                        jsonDecode(change.previousPayloadJson)
+                                            as Map<String, dynamic>,
+                                      );
+                                      return ListTile(
+                                        dense: true,
+                                        title: Text(
+                                          '${previous.subjectName} · ${previous.name}',
+                                        ),
+                                        subtitle: Text(
+                                          'Previous official value · ${DateFormat.yMMMd().add_Hm().format(change.changedAt.toLocal())}',
+                                        ),
+                                        trailing: Text(
+                                          previous.value?.toStringAsFixed(2) ??
+                                              '—',
+                                        ),
+                                      );
+                                    },
+                                  ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  }
+                },
+                itemBuilder: (context) => [
+                  if (history.isNotEmpty)
+                    const PopupMenuItem(
+                      value: 'history',
+                      child: Text('Official history'),
+                    ),
+                  if (changes.isNotEmpty)
+                    const PopupMenuItem(
+                      value: 'changes',
+                      child: Text('Official grade changes'),
+                    ),
+                  if (subjects.isNotEmpty)
+                    const PopupMenuItem(
+                      value: 'manual',
+                      child: Text('Add assessment weight'),
+                    ),
+                ],
               ),
-              children: [
-                for (final change in changes)
-                  Builder(
-                    builder: (context) {
-                      final previous = GradeComponent.fromJson(
-                        jsonDecode(change.previousPayloadJson)
-                            as Map<String, dynamic>,
-                      );
-                      return ListTile(
-                        title: Text(
-                          '${previous.subjectName} · ${previous.name}',
-                        ),
-                        subtitle: Text(
-                          'Previous official value · ${DateFormat.yMMMd().add_Hm().format(change.changedAt.toLocal())}',
-                        ),
-                        trailing: Text(
-                          previous.value?.toStringAsFixed(2) ?? '—',
-                        ),
-                      );
-                    },
-                  ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-        ],
+          ],
+        ),
+        if (manualCount > 0) Text('$manualCount manual values · not official'),
         if (subjectKeys.isEmpty)
           const EmptyState(
             icon: Icons.calculate_outlined,
@@ -2852,6 +2886,7 @@ class _GradesSection extends ConsumerWidget {
         else
           for (final key in subjectKeys) ...[
             _SubjectGrades(
+              key: PageStorageKey('grade-subject-$key'),
               title:
                   grouped[key]?.firstOrNull?.subjectName ??
                   AssessmentFormula.fromJson(
@@ -2997,6 +3032,7 @@ class _GradesSection extends ConsumerWidget {
 
 class _SubjectGrades extends StatelessWidget {
   const _SubjectGrades({
+    super.key,
     required this.title,
     required this.grades,
     required this.formulaRecords,
@@ -3010,7 +3046,6 @@ class _SubjectGrades extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final current = grades.where((item) => !item.isHistorical).toList();
-    final historical = grades.where((item) => item.isHistorical).toList();
     final weighted = current
         .where((item) => item.weight != null && item.confirmed)
         .toList();
@@ -3025,89 +3060,84 @@ class _SubjectGrades extends StatelessWidget {
             for (final target in [9.5, 14.0, 16.0, 18.0])
               target: GradeCalculator.calculate(formula, target: target),
           };
+    final confirmedFucs = formulaRecords
+        .where((item) => AssessmentFormula.fromJson(item.payload).confirmed)
+        .length;
+    final published = current
+        .where(
+          (item) =>
+              item.source == GradeValueSource.officialPortal &&
+              item.value != null,
+        )
+        .length;
     return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(18),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(title, style: Theme.of(context).textTheme.titleLarge),
-            const SizedBox(height: 12),
-            for (final item in current)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(item.name),
-                subtitle: Text(
-                  [
-                    _gradeSourceLabel(item.source),
-                    if (item.weight != null)
-                      '${(item.weight! * 100).toStringAsFixed(0)}%',
-                    if (item.minimum != null) 'minimum ${item.minimum}',
-                    if (!item.confirmed) 'formula requires confirmation',
-                  ].join(' · '),
-                ),
-                trailing: Text(item.value?.toStringAsFixed(2) ?? 'Remaining'),
-              ),
-            if (targets.isNotEmpty) ...[
-              const Divider(),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final entry in targets.entries)
-                    Chip(
-                      label: Text(
-                        entry.value.possible
-                            ? 'Target ${entry.key}: ${entry.value.requiredAverage?.toStringAsFixed(2) ?? 'done'} needed'
-                            : 'Target ${entry.key}: impossible',
-                      ),
-                    ),
-                ],
-              ),
-            ] else if (current.isNotEmpty)
-              const Text('Add confirmed weights to calculate targets.'),
-            if (formulaRecords.isNotEmpty) ...[
-              const Divider(),
-              Text(
-                'FUC evaluation formulas',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              for (final record in formulaRecords)
-                _FormulaSummary(
-                  record: record,
-                  grades: current,
-                  onConfirm: () => onConfirmFormula(record),
-                ),
-            ],
-            if (historical.isNotEmpty) ...[
-              const Divider(),
-              Text(
-                'Official history',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              for (final item in historical)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(
-                    '${item.academicYear ?? 'Historical'} · ${item.name}',
-                  ),
-                  subtitle: Text(
-                    [
-                      'Official Portal result',
-                      if (item.ects != null) '${item.ects} ECTS',
-                    ].join(' · '),
-                  ),
-                  trailing: Text(item.value?.toStringAsFixed(1) ?? '—'),
-                ),
-            ],
-          ],
+      child: ExpansionTile(
+        dense: true,
+        title: Text(title),
+        subtitle: Text(
+          [
+            if (current.isNotEmpty)
+              '$published/${current.length} official marks',
+            if (confirmedFucs > 0)
+              '$confirmedFucs verified weight sets'
+            else if (formulaRecords.isNotEmpty)
+              'FUC rules available',
+          ].join(' · '),
         ),
+        childrenPadding: const EdgeInsets.fromLTRB(13, 0, 13, 10),
+        children: [
+          for (final item in current)
+            ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: Text(item.name),
+              subtitle: Text(
+                [
+                  _gradeSourceLabel(item.source),
+                  if (item.weight != null)
+                    '${(item.weight! * 100).toStringAsFixed(0)}%',
+                  if (item.minimum != null) 'minimum ${item.minimum}',
+                ].join(' · '),
+              ),
+              trailing: Text(item.value?.toStringAsFixed(2) ?? '—'),
+            ),
+          if (targets.isNotEmpty)
+            ExpansionTile(
+              title: const Text('Grade targets'),
+              dense: true,
+              children: [
+                for (final entry in targets.entries)
+                  ListTile(
+                    dense: true,
+                    title: Text('Target ${entry.key}'),
+                    trailing: Text(
+                      entry.value.possible
+                          ? '${entry.value.requiredAverage?.toStringAsFixed(2) ?? 'done'} needed'
+                          : 'Not reachable',
+                    ),
+                  ),
+              ],
+            ),
+          if (formulaRecords.isNotEmpty)
+            ExpansionTile(
+              dense: true,
+              title: const Text('FUC weights and rules'),
+              children: [
+                for (final record in formulaRecords)
+                  _FormulaSummary(
+                    record: record,
+                    grades: current,
+                    onConfirm: () => onConfirmFormula(record),
+                  ),
+              ],
+            ),
+        ],
       ),
     );
   }
 }
 
-class _FormulaSummary extends StatelessWidget {
+class _FormulaSummary extends ConsumerWidget {
   const _FormulaSummary({
     required this.record,
     required this.grades,
@@ -3119,19 +3149,29 @@ class _FormulaSummary extends StatelessWidget {
   final VoidCallback onConfirm;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final formula = AssessmentFormula.fromJson(record.payload);
+    final source = formula.components.firstOrNull?.sourceUrl;
+    final year = formula.components.firstOrNull?.academicYear;
+    final official = formula.id.startsWith('edition:') && formula.confirmed;
     final components = formula.components.map((component) {
-      final value = grades
+      final candidates = grades
           .where(
             (grade) =>
+                grade.source == GradeValueSource.officialPortal &&
+                !grade.isHistorical &&
                 SubjectMapper.normalize(grade.name) ==
-                SubjectMapper.normalize(component.name),
+                    SubjectMapper.normalize(component.name) &&
+                (component.academicYear == null ||
+                    component.academicYear == grade.academicYear),
           )
           .map((item) => item.value)
           .whereType<double>()
-          .firstOrNull;
-      return component.copyWith(value: value, keepValue: false);
+          .toList();
+      return component.copyWith(
+        value: candidates.length == 1 ? candidates.single : null,
+        keepValue: false,
+      );
     }).toList();
     final effective = formula.copyWith(components: components);
     final weight = components.fold<double>(
@@ -3159,9 +3199,22 @@ class _FormulaSummary extends StatelessWidget {
                     child: const Text('Review and confirm'),
                   )
                 else
-                  const Chip(label: Text('Confirmed')),
+                  Text(
+                    official ? 'Portal verified' : 'Confirmed',
+                    style: Theme.of(context).textTheme.labelSmall,
+                  ),
+                if (source != null)
+                  IconButton(
+                    tooltip: 'Open official course fiche',
+                    icon: const Icon(Icons.open_in_new_rounded),
+                    onPressed: () => unawaited(
+                      ref.read(academicHubActionsProvider).openSource(source),
+                    ),
+                  ),
               ],
             ),
+            if (year != null)
+              Text(year, style: Theme.of(context).textTheme.labelSmall),
             for (final component in components)
               Text(
                 '${component.name}: ${((component.weight ?? 0) * 100).toStringAsFixed(0)}%'

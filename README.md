@@ -44,7 +44,9 @@ from the current timetable. Sync and retention rules are unchanged.
   pages and a direct Open in Notion action.
 - Read-only ISEP Portal integration for enrolment, timetable, official exams,
   published grades, academic history, absences, and the school calendar, with
-  fail-closed WebForms/JSON parsing.
+  fail-closed WebForms/JSON parsing. Grades imports weights and minimums from the
+  enrolled course edition. Absences counts TP and PL independently from the
+  personal timetable and shows how many absences remain before the limit.
 - Moodle Web Services integration for enrolled courses, assignments, and
   announcements; ambiguous subject mappings stay reviewable.
 - Focused offline Academic hub with a responsive weekly timetable: desktop and

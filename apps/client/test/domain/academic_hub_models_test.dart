@@ -4,6 +4,58 @@ import 'package:classsync/domain/sync/sync_models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test(
+    'ISEP one-third allowance is per modality and exact equality is allowed',
+    () {
+      for (final (missed, remaining, over) in [
+        (3, 1, 0),
+        (4, 0, 0),
+        (5, 0, 1),
+      ]) {
+        final portion = AttendanceByType(
+          type: AttendanceLessonType.laboratory,
+          missedClasses: missed,
+          plannedClasses: 14,
+        );
+        expect(portion.limit, 4);
+        expect(portion.remaining, remaining);
+        expect(portion.overLimit, over);
+      }
+      const hoursOnly = AttendanceByType(
+        type: AttendanceLessonType.theoreticalPractical,
+        missedHours: 3,
+      );
+      expect(hoursOnly.limit, isNull);
+      expect(hoursOnly.remaining, isNull);
+    },
+  );
+
+  test('refreshing modalities retains definitive per-course totals', () {
+    const official = AbsenceSummary(
+      id: 'sample',
+      subjectName: 'Sample course',
+      absences: 3,
+      totalPlannedClasses: 36,
+      tpPlPlannedClasses: 30,
+      sourceUrl: 'https://portal.isep.ipp.pt/intranet/',
+    );
+    final refreshed = official.copyWith(
+      totalPlannedClasses: null,
+      tpPlPlannedClasses: null,
+      totalSource: null,
+      byType: const [
+        AttendanceByType(
+          type: AttendanceLessonType.laboratory,
+          missedClasses: 1,
+          plannedClasses: 14,
+        ),
+      ],
+    );
+    expect(refreshed.totalPlannedClasses, 36);
+    expect(refreshed.tpPlPlannedClasses, 30);
+    expect(refreshed.totalSource, 'portal');
+    expect(refreshed.byType.single.remaining, 3);
+  });
   group('subject mapping', () {
     test(
       'maps deterministic alias and leaves ambiguous matches for review',
