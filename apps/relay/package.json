@@ -15,10 +15,10 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "latest",
-    "@types/node": "^26.5.0",
-    "miniflare": "5.20261207.1",
+    "@types/node": "^26.6.12",
+    "miniflare": "5.20261210.0",
     "typescript": "latest",
-    "vite": "8.4.2",
+    "vite": "8.4.4",
     "vitest": "^5.1.2",
     "wrangler": "latest"
   }
