@@ -579,6 +579,7 @@ class IsepPortalClient implements PortalAdapter {
         ),
       );
     }
+    portalQaTrace('fuc_formulas_parsed', {'count': formulas.length});
     if (formulas.isEmpty) {
       throw const IntegrationException(
         integration: 'ISEP Portal',
@@ -610,6 +611,7 @@ class IsepPortalClient implements PortalAdapter {
       );
       if (profile != null) profiles.add(profile);
     }
+    portalQaTrace('fuc_profiles_parsed', {'count': profiles.length});
     if (profiles.isEmpty) {
       throw const IntegrationException(
         integration: 'ISEP Portal',
@@ -623,7 +625,10 @@ class IsepPortalClient implements PortalAdapter {
   }
 
   Future<List<(EnrollmentSubject, PortalDocument)>> _fucEditions() async {
-    if (!_hasStudentPage) return const [];
+    if (!_hasStudentPage) {
+      portalQaTrace('fuc_no_student_page', const {});
+      return const [];
+    }
     List<EnrollmentSubject> enrolled;
     try {
       enrolled = await getEnrollment();
@@ -656,6 +661,12 @@ class IsepPortalClient implements PortalAdapter {
         )
         .take(20)
         .toList();
+    portalQaTrace('fuc_enrolment', {
+      'enrolled': enrolled.length,
+      'selected_editions': courses.length,
+      'banner_has_year': explicitYear != null,
+      'banner_agrees_with_enrolment': explicitYear == years.lastOrNull,
+    });
     // A personal timetable can supply the other currently taught editions
     // even when a partial enrolment page contains one or two valid links.
     PortalDocument? timetable;
@@ -740,22 +751,28 @@ class IsepPortalClient implements PortalAdapter {
         }
       }
     }
+    portalQaTrace('fuc_candidates', {'count': courses.length});
     final results = <(EnrollmentSubject, PortalDocument)>[];
     IntegrationException? firstFailure;
     for (final course in courses) {
+      var phase = 'edition';
       try {
         final page = await _samePortalPage(course.editionUrl!);
         final requested = Uri.parse(course.editionUrl!);
         final finalUrl = Uri.parse(page.url);
         if (portalCoursePage(requested, page.url) != requested) {
+          portalQaTrace('fuc_edition_other_page', {
+            'same_path':
+                requested.path.toLowerCase() == finalUrl.path.toLowerCase(),
+            'has_id': finalUrl.queryParameters.containsKey('id'),
+          });
           continue;
         }
         // A ficha link may be localized or icon-only. Bind it to the
         // exact authenticated edition, host, read-only path and query ID,
         // not to one Portuguese caption.
-        final ficheLinks = html_parser
-            .parse(page.html)
-            .querySelectorAll('a[href]');
+        final editionDoc = html_parser.parse(page.html);
+        final ficheLinks = editionDoc.querySelectorAll('a[href]');
         final candidates = <Uri>{};
         for (final link in ficheLinks) {
           final uri = portalCoursePage(
@@ -767,14 +784,74 @@ class IsepPortalClient implements PortalAdapter {
             candidates.add(uri);
           }
         }
+        if (portalQaEnabled && portalQaTraceActive) {
+          final linkCandidates = ficheLinks.where((link) {
+            final text = link.attributes['href']!.toLowerCase();
+            return text.contains('ficha_uc') || text.contains('fichauc');
+          });
+          final scripts = editionDoc
+              .querySelectorAll('[onclick]')
+              .where(
+                (node) =>
+                    _normalize(node.attributes['onclick']!).contains('ficha'),
+              );
+          final byCde = linkCandidates.where(
+            (link) =>
+                Uri.tryParse(
+                  link.attributes['href']!,
+                )?.queryParameters['cde'] ==
+                course.externalId,
+          );
+          portalQaTrace('fuc_edition_shape', {
+            'href_candidates': linkCandidates.length,
+            'href_matching_cde': byCde.length,
+            'onclick_candidates': scripts.length,
+            'accepted': candidates.length,
+            'edition_has_grid':
+                editionDoc.querySelector(
+                  '#ContentPlaceHolderMain_tbComponentesAvaliacao',
+                ) !=
+                null,
+          });
+        }
         if (candidates.length != 1) continue;
+        phase = 'fiche';
         final fiche = await _samePortalPage(candidates.single.toString());
         if (portalCoursePage(candidates.single, fiche.url, fiche: true) !=
             candidates.single) {
+          final actual = Uri.parse(fiche.url);
+          portalQaTrace('fuc_fiche_other_page', {
+            'same_path':
+                candidates.single.path.toLowerCase() ==
+                actual.path.toLowerCase(),
+            'has_cde': actual.queryParameters.containsKey('cde'),
+          });
           continue;
+        }
+        if (portalQaEnabled && portalQaTraceActive) {
+          final doc = html_parser.parse(fiche.html);
+          final grid = doc.querySelector(
+            '#ContentPlaceHolderMain_tbComponentesAvaliacao',
+          );
+          final ficheYear = _academicYear(
+            doc.querySelector('#UcYearEdition1_lnkYearEdition')?.text,
+          );
+          portalQaTrace('fuc_fiche_shape', {
+            'known_grid': grid != null,
+            'weight_fields': grid?.querySelectorAll('input.tbPeso').length ?? 0,
+            'minimum_fields':
+                grid?.querySelectorAll('input.tbmin2').length ?? 0,
+            'fiche_has_year': ficheYear != null,
+            'year_matches': ficheYear == _academicYear(course.academicYear),
+          });
         }
         results.add((course, fiche));
       } on IntegrationException catch (error) {
+        portalQaTrace('fuc_course_read_error', {
+          'phase': phase,
+          'code': error.code,
+          'status': error.statusCode,
+        });
         if (error.code == 'session_expired' ||
             error.code == 'invalid_credentials') {
           rethrow;
@@ -784,6 +861,7 @@ class IsepPortalClient implements PortalAdapter {
     }
     // A failed edition read is not evidence that the earlier weights for it
     // vanished. Leave the last successful batch intact and let sync retry.
+    portalQaTrace('fuc_pages', {'count': results.length});
     if (firstFailure != null) throw firstFailure;
     return results;
   }
