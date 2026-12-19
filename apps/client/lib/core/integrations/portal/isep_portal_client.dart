@@ -1304,8 +1304,10 @@ class IsepPortalClient implements PortalAdapter {
             uri.host != 'portal.isep.ipp.pt' ||
             uri.userInfo.isNotEmpty ||
             uri.hasPort ||
-            uri.path.toLowerCase() != '/intranet/ver_horario/ver_horario.aspx')
+            uri.path.toLowerCase() !=
+                '/intranet/ver_horario/ver_horario.aspx') {
           continue;
+        }
         if (uri.query.isEmpty) {
           defaultPage = uri.removeFragment();
         } else if (uri.queryParametersAll.length == 1 &&
@@ -1316,11 +1318,13 @@ class IsepPortalClient implements PortalAdapter {
           scopedTimetableSeen = true;
         }
       }
-      if (candidates.length == 1)
+      if (candidates.length == 1) {
         return _samePortalPage(candidates.single.toString());
+      }
       if (defaultPage != null) return _samePortalPage(defaultPage.toString());
-      if (scopedTimetableSeen || candidates.length > 1)
+      if (scopedTimetableSeen || candidates.length > 1) {
         throw _unverifiedTimetableWeek;
+      }
     }
     return _featurePage(const [
       'horario',
