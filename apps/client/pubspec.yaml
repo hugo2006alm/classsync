@@ -48,7 +48,7 @@ dependencies:
   launch_at_startup: ^0.6.0
   path_provider: ^2.1.6
   intl: ^0.20.3
-  uuid: ^4.6.0
+  uuid: ^4.7.0
   collection: ^1.19.1
   file_picker: ^13.6.1
   url_launcher: ^6.3.2
