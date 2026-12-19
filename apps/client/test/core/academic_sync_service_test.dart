@@ -876,6 +876,43 @@ void main() {
   );
 
   test(
+    'Moodle partial receipt retains deadlines without certifying a full list',
+    () async {
+      moodle.assignmentsVerified = false;
+      final result = await service.synchronize(onlyStages: {'moodle'});
+      final saved = await database.readCursor('academic_partial_moodle');
+      expect(saved, isNotNull);
+      expect(await database.readCursor('academic_success_moodle'), isNull);
+      expect(result.errors.single, contains('Verified changes were saved'));
+      final records = await database.readAcademicRecords(
+        source: AcademicSource.moodle,
+        kind: AcademicRecordKind.evaluation,
+      );
+      expect(records.single.externalId, 'assignment-1');
+      String health(DateTime now) => AcademicSectionHealth(
+        updated: null,
+        failed: now,
+        moodlePartial: saved,
+        maxAge: const Duration(hours: 24),
+      ).at(now);
+      expect(
+        health(saved!),
+        'Some assignments checked · full list unconfirmed',
+      );
+      expect(
+        health(saved.add(const Duration(hours: 24))),
+        'Partial assignment copy · refresh due',
+      );
+      moodle.assignmentsVerified = true;
+      final recovered = await service.synchronize(onlyStages: {'moodle'});
+      expect(recovered.errors, isEmpty);
+      expect(await database.readCursor('academic_partial_moodle'), isNull);
+      expect(await database.readCursor('academic_problem_moodle'), isNull);
+      expect(await database.readCursor('academic_success_moodle'), isNotNull);
+    },
+  );
+
+  test(
     'section provenance separates never verified, stale, failed and verified',
     () {
       final now = DateTime.utc(2026, 12, 18, 12);
@@ -1287,6 +1324,7 @@ class _FakePortal implements PortalAdapter {
 }
 
 class _FakeMoodle extends MoodleClient {
+  bool assignmentsVerified = true;
   bool incremental = false;
   int synchronizationCount = 0;
   DateTime? lastSince;
@@ -1329,6 +1367,7 @@ class _FakeMoodle extends MoodleClient {
     await onCourses?.call(courses);
     return MoodleSyncBundle(
       courses: courses,
+      assignmentsVerified: assignmentsVerified,
       assignments: [
         MoodleAssignment(
           externalId: incremental ? 'assignment-2' : 'assignment-1',

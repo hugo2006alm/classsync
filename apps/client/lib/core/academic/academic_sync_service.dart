@@ -395,6 +395,7 @@ class AcademicSyncService implements AcademicHubActions {
           saved += count;
           await _database.clearCursor('academic_authrefused_moodle');
           await _database.clearCursor('academic_problem_moodle');
+          await _database.clearCursor('academic_partial_moodle');
           await _database.saveCursor(
             'academic_success_moodle',
             DateTime.now().toUtc(),
@@ -1707,6 +1708,12 @@ class AcademicSyncService implements AcademicHubActions {
       );
     }
     if (!bundle.assignmentsVerified) {
+      if (evaluationRecords.isNotEmpty) {
+        await _database.saveCursor(
+          'academic_partial_moodle',
+          DateTime.now().toUtc(),
+        );
+      }
       throw const IntegrationException(
         integration: 'Moodle',
         code: 'partial_assignment_snapshot',
@@ -2291,13 +2298,20 @@ class AcademicSectionHealth {
     required this.failed,
     required this.maxAge,
     this.timetableChecked,
+    this.moodlePartial,
   });
   final DateTime? timetableChecked;
-  DateTime? get evidenceDate =>
-      timetableChecked != null &&
-          (updated == null || timetableChecked!.isAfter(updated!))
-      ? timetableChecked
-      : updated;
+  final DateTime? moodlePartial;
+  DateTime? get evidenceDate {
+    var evidence = updated;
+    for (final checked in [timetableChecked, moodlePartial]) {
+      if (checked != null && (evidence == null || checked.isAfter(evidence))) {
+        evidence = checked;
+      }
+    }
+    return evidence;
+  }
+
   final DateTime? updated;
   final DateTime? failed;
   final Duration maxAge;
@@ -2310,6 +2324,13 @@ class AcademicSectionHealth {
         return 'Saved timetable exams · full calendar unconfirmed';
       }
       return 'Timetable exams checked · full calendar unconfirmed';
+    }
+    final assignments = moodlePartial;
+    if (assignments != null &&
+        (updated == null || !assignments.isBefore(updated!))) {
+      return now.toUtc().difference(assignments.toUtc()) >= maxAge
+          ? 'Partial assignment copy · refresh due'
+          : 'Some assignments checked · full list unconfirmed';
     }
     if (failed != null && (updated == null || !failed!.isBefore(updated!))) {
       return updated == null

@@ -347,6 +347,68 @@ void main() {
     },
   );
 
+  test(
+    'only official visibility exclusions leave complete Moodle assignments verified',
+    () async {
+      final dio = Dio(BaseOptions(baseUrl: 'https://moodle.isep.ipp.pt'));
+      var warnings = <Object>[];
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            final function = (options.data as Map)['wsfunction'];
+            final response = switch (function) {
+              'core_webservice_get_site_info' => {'userid': 1},
+              'core_enrol_get_users_courses' => [
+                {'id': 42, 'fullname': 'Course'},
+              ],
+              'mod_assign_get_assignments' => {
+                'courses': [
+                  {
+                    'id': 42,
+                    'assignments': [
+                      {
+                        'id': 7,
+                        'cmid': 84,
+                        'name': 'Published project',
+                        'duedate': 1700000000,
+                      },
+                    ],
+                  },
+                ],
+                'warnings': warnings,
+              },
+              'mod_forum_get_forums_by_courses' => [],
+              _ => throw StateError('Unexpected fixture function: $function'),
+            };
+            handler.resolve(
+              Response(
+                requestOptions: options,
+                statusCode: 200,
+                data: response,
+              ),
+            );
+          },
+        ),
+      );
+      final client = MoodleClient(dio: dio);
+      for (final (item, code, id, verified) in [
+        ('module', '1', 85, true),
+        ('module', '1', 84, false), // Contradicts a visible assignment.
+        ('module', '2', 85, false),
+        ('module', '1', 0, false),
+        ('course', '1', 42, false),
+        ('course', '2', 42, false),
+      ]) {
+        warnings = [
+          {'item': item, 'warningcode': code, 'itemid': id},
+        ];
+        final result = await client.synchronize('fixture');
+        expect(result.assignments.single.externalId, '7');
+        expect(result.assignmentsVerified, verified, reason: '$item/$code/$id');
+      }
+    },
+  );
+
   test('bounds Moodle response bodies', () async {
     final dio = Dio(BaseOptions(baseUrl: 'https://moodle.isep.ipp.pt'));
     dio.interceptors.add(
