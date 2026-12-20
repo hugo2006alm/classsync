@@ -1,0 +1,208 @@
+import 'dart:convert';
+
+import 'package:classsync/core/integrations/portal/isep_portal_client.dart';
+import 'package:classsync/core/integrations/portal/strict_isep_portal_parser.dart';
+import 'package:dio/dio.dart';
+import 'package:classsync/core/integrations/portal/portal_edition_exam_calendar.dart';
+import 'package:classsync/domain/academic/academic_hub_models.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+const _normal = '''
+<td><div><span class="titlelabel">Época Normal</span><br><br>
+<span class="textlabel">Data</span><br><span class="textlabel2">21/01/2027</span><br>
+<span class="textlabel">Hora Início</span><br><span class="textlabel2">09:30</span><br>
+<span class="textlabel">Vigilantes</span><br><span class="textlabel2">Ignorado</span><br>
+<span class="textlabel">Salas</span><br><span class="textlabel2">
+<a href="../infra_estruturas/ver_salas.aspx?id=1">B102</a>, <a href="../infra_estruturas/ver_salas.aspx?id=2">B104</a></span>
+</div><div></div></td>
+''';
+final _recurso = _normal
+    .replaceFirst('Época Normal', 'Época de Recurso')
+    .replaceFirst('21/01/2027', '03/02/2027')
+    .replaceFirst('09:30', '14:30');
+final _url = Uri.parse(
+  'https://portal.isep.ipp.pt/intranet/educacao/ver_edicoes_disciplina.aspx?id=42',
+);
+
+List<EvaluationEvent>? _parse(
+  String contents, {
+  Uri? url,
+  int academicYear = 2026,
+}) => parsePortalEditionExamCalendar(
+  '<table><tr>$contents</tr></table>',
+  editionUrl: url ?? _url,
+  subjectName: 'Cadeira de teste',
+  subjectCode: 'TEST',
+  academicYear: academicYear,
+);
+
+AcademicRecord _record(EvaluationEvent event) => AcademicRecord(
+  key: AcademicRecord.keyFor(
+    AcademicSource.portal,
+    AcademicRecordKind.evaluation,
+    event.externalId,
+  ),
+  source: AcademicSource.portal,
+  kind: AcademicRecordKind.evaluation,
+  externalId: event.externalId,
+  title: event.title,
+  startsAt: event.start,
+  payload: event.toJson(),
+  syncedAt: DateTime(2026, 12, 20),
+);
+
+void main() {
+  test('reads both authenticated edition calendar cards, not registration', () {
+    final rows = _parse('$_recurso$_normal')!;
+    expect(rows.map((item) => item.start), [
+      DateTime(2027, 1, 21, 9, 30),
+      DateTime(2027, 2, 3, 14, 30),
+    ]);
+    expect(rows.map((item) => item.type), ['Época Normal', 'Época de Recurso']);
+    expect(rows.first.location, 'B102, B104');
+    expect(rows.first.subjectCode, 'TEST');
+    expect(rows.first.provenance.single.url, _url.toString());
+    expect(
+      rows.every(
+        (row) => row.registrationState == ExamRegistrationState.unknown,
+      ),
+      isTrue,
+    );
+    expect(rows.map((item) => item.externalId).toSet().length, 2);
+  });
+
+  test(
+    'invalid or incomplete fragments cannot appear as complete calendars',
+    () {
+      expect(_parse(''), isNull);
+      expect(_parse('$_normal${_recurso.replaceFirst('14:30', '')}'), isNull);
+      expect(_parse(_normal, academicYear: 2027), isNull);
+      expect(_parse(_normal.replaceFirst('21/01', '31/02')), isNull);
+      expect(_parse(_normal.replaceFirst('09:30', '24:00')), isNull);
+      expect(_parse('$_normal$_normal'), isNull);
+      expect(_parse(_normal, url: _url.replace(host: 'example.com')), isNull);
+      expect(_parse(_normal, url: _url.replace(query: 'id=42&id=43')), isNull);
+    },
+  );
+  test(
+    'partial edition matches retain saved keys, registrations and reminders',
+    () {
+      final edition = _parse(_normal)!.single;
+      final timetable = EvaluationEvent(
+        externalId: 'original-42',
+        title: 'Exame · Cadeira de teste',
+        type: 'Exame · Época Normal',
+        subjectCode: 'TEST',
+        start: edition.start,
+        registrationState: ExamRegistrationState.registered,
+        reminderMinutes: 45,
+        provenance: const [
+          AcademicProvenance(
+            source: AcademicSource.portal,
+            externalId: 'original-42',
+            url:
+                'https://portal.isep.ipp.pt/intranet/ver_horario/ver_horario.aspx?user=42',
+          ),
+        ],
+      );
+      final old = EvaluationEvent(
+        externalId: 'saved-elsewhere',
+        title: 'Saved Recurso',
+        type: 'Época de Recurso',
+        subjectCode: 'TEST',
+        start: DateTime(2027, 2, 1, 9),
+        provenance: const [
+          AcademicProvenance(
+            source: AcademicSource.portal,
+            externalId: 'saved-elsewhere',
+            url: 'https://portal.isep.ipp.pt/intranet/exames/calendario.aspx',
+          ),
+        ],
+      );
+      expect(isPartialPortalExam(edition), isTrue);
+      expect(isPartialPortalExam(timetable), isTrue);
+      expect(isPartialPortalExam(old), isFalse);
+      final merged = mergePartialPortalExams(
+        [_record(timetable), _record(old)],
+        [_record(edition), _record(edition)],
+      );
+      expect(merged.map((row) => row.externalId), [
+        'original-42',
+        'saved-elsewhere',
+      ]);
+      final same = EvaluationEvent.fromJson(merged.first.payload);
+      expect(same.registrationState, ExamRegistrationState.registered);
+      expect(same.reminderMinutes, 45);
+      expect(same.provenance.length, 2);
+      expect(merged.last.payload, old.toJson());
+    },
+  );
+  test('fallback only reads the bound active-year edition calendar', () async {
+    const editionPath = '/intranet/educacao/ver_edicoes_disciplina.aspx';
+    const studentPath = '/intranet/areapessoal/estudante.aspx';
+    final requests = <RequestOptions>[];
+    final dio = Dio(
+      BaseOptions(baseUrl: 'https://portal.isep.ipp.pt/intranet/'),
+    );
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (request, handler) {
+          requests.add(request);
+          final path = request.uri.path;
+          final content = switch (path) {
+            '/intranet/' when request.method == 'POST' =>
+              '<span id="CurrentUser">Synthetic learner</span>'
+                  '<a id="UcYearEdition1_lnkYearEdition">2026/2027</a>'
+                  '<a href="$studentPath">Ficha do aluno</a>'
+                  '<a href="ver_horario/ver_horario.aspx?user=42">Horario</a>',
+            studentPath => '<script>const flags = {cuser:"42"};</script>',
+            '$studentPath/getDisciplinesEvent' => jsonEncode({
+              'd':
+                  '<a href="#tabDiscNew">2026/2027</a><div id="tabDiscNew">'
+                  '<a href="$editionPath?id=42">Cadeira de teste</a>'
+                  '<a href="$editionPath?id=43">Incorrect binding</a>'
+                  '</div><a href="#tabDiscOld">2025/2026</a><div id="tabDiscOld">'
+                  '<a href="$editionPath?id=41">Older edition</a></div>',
+            }),
+            editionPath =>
+              '<a id="UcYearEdition1_lnkYearEdition">2026/2027</a>'
+                  '<a href="#tab4" id="ContentPlaceHolderMain_a4">Calendário das provas de avaliação</a>'
+                  '<section id="tab4"><div id="div_exame"></div></section>'
+                  '<input type="hidden" id="ContentPlaceHolderMain_hidden" class="hidden" value="42">',
+            '$editionPath/showDivExame' => jsonEncode({
+              'd': '<table><tr>$_normal$_recurso</tr></table>',
+            }),
+            '/intranet/ver_horario/ver_horario.aspx' =>
+              '<article>Unrecognized layout</article>',
+            _ => '<input id="ContentPlaceHolderMain_txtLoginISEP">',
+          };
+          handler.resolve(
+            Response(
+              requestOptions: request,
+              statusCode: 200,
+              data: ResponseBody.fromString(content, 200),
+            ),
+          );
+        },
+      ),
+    );
+    final client = IsepPortalClient(
+      dio: dio,
+      parser: const StrictIsepPortalParser(),
+    );
+    await client.authenticate(
+      const PortalCredentials(username: 'fixture', password: 'fixture'),
+    );
+    final exams = await client.getExams();
+    expect(exams.map((e) => e.type), ['Época Normal', 'Época de Recurso']);
+    expect(exams.every(isPartialPortalExam), isTrue);
+    final scheduleReads = requests.where(
+      (r) => r.uri.path == '$editionPath/showDivExame',
+    );
+    expect(scheduleReads.single.method, 'POST');
+    expect(jsonDecode(scheduleReads.single.data as String), {
+      'id_discipline': '42',
+    });
+    expect(requests.any((r) => r.uri.queryParameters['id'] == '41'), isFalse);
+  });
+}

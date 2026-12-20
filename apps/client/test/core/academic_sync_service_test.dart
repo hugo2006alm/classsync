@@ -785,7 +785,7 @@ void main() {
           timetableChecked: partial,
           maxAge: const Duration(hours: 6),
         ).at(DateTime.now().toUtc()),
-        'Timetable exams checked · full calendar unconfirmed',
+        'Some exams checked · full calendar unconfirmed',
       );
       portal.timetableExam = false;
       portal.registrationFails = false;
@@ -797,6 +797,74 @@ void main() {
       expect(
         await database.readCursor('academic_partial_examSchedule'),
         isNull,
+      );
+    },
+  );
+
+  test(
+    'edition exam fallback keeps verified calendar and its reminder keys',
+    () async {
+      portal.seasonRegistration = true;
+      await service.synchronize(onlyStages: {'exams'});
+      final fullTimestamp = await database.readCursor(
+        'academic_success_examSchedule',
+      );
+      expect(fullTimestamp, isNotNull);
+      final first = (await database.readAcademicRecords(
+        source: AcademicSource.portal,
+        kind: AcademicRecordKind.evaluation,
+      )).single;
+      await service.setEvaluationReminder(first, 45);
+      EvaluationEvent edition(
+        String season,
+        DateTime start,
+        String id,
+      ) => EvaluationEvent(
+        externalId: id,
+        title: season,
+        type: season,
+        subjectCode: 'BDAD',
+        start: start,
+        provenance: [
+          AcademicProvenance(
+            source: AcademicSource.portal,
+            externalId: id,
+            url:
+                'https://portal.isep.ipp.pt/intranet/educacao/ver_edicoes_disciplina.aspx?id=42',
+          ),
+        ],
+      );
+      final date = EvaluationEvent.fromJson(first.payload).start;
+      portal.examFixture = [
+        edition('Época Normal', date, 'edition-duplicate'),
+        edition(
+          'Época de Recurso',
+          date.add(const Duration(days: 14)),
+          'edition-extra',
+        ),
+      ];
+      await service.synchronize(onlyStages: {'exams'});
+      final rows = await database.readAcademicRecords(
+        source: AcademicSource.portal,
+        kind: AcademicRecordKind.evaluation,
+      );
+      expect(
+        rows.map((row) => row.externalId),
+        unorderedEquals(['exam-1', 'edition-extra']),
+      );
+      expect(
+        rows
+            .singleWhere((row) => row.key == first.key)
+            .payload['reminderMinutes'],
+        45,
+      );
+      expect(
+        await database.readCursor('academic_partial_examSchedule'),
+        isNotNull,
+      );
+      expect(
+        await database.readCursor('academic_success_examSchedule'),
+        fullTimestamp,
       );
     },
   );
@@ -1044,6 +1112,7 @@ class _FakePortal implements PortalAdapter {
   final requests = <String>[];
   final timetableStarted = Completer<void>();
   bool timetableExam = false;
+  List<EvaluationEvent>? examFixture;
   bool aggregateAttendance = false;
   Completer<void>? timetableGate;
   DateTime? timetableFrom;
@@ -1123,25 +1192,27 @@ class _FakePortal implements PortalAdapter {
   }
 
   @override
-  Future<List<EvaluationEvent>> getExams() async => [
-    EvaluationEvent(
-      externalId: 'exam-1',
-      title: 'Exam · Bases de Dados',
-      type: seasonRegistration ? 'Exame · Época Normal' : 'Exam',
-      subjectCode: 'BDAD',
-      subjectName: seasonRegistration ? 'BDAD' : 'Bases de Dados',
-      start: DateTime.now().add(const Duration(days: 5)),
-      provenance: [
-        AcademicProvenance(
-          source: AcademicSource.portal,
+  Future<List<EvaluationEvent>> getExams() async =>
+      examFixture ??
+      [
+        EvaluationEvent(
           externalId: 'exam-1',
-          url: timetableExam
-              ? 'https://portal.isep.ipp.pt/intranet/ver_horario/ver_horario.aspx?user=42'
-              : null,
+          title: 'Exam · Bases de Dados',
+          type: seasonRegistration ? 'Exame · Época Normal' : 'Exam',
+          subjectCode: 'BDAD',
+          subjectName: seasonRegistration ? 'BDAD' : 'Bases de Dados',
+          start: DateTime.now().add(const Duration(days: 5)),
+          provenance: [
+            AcademicProvenance(
+              source: AcademicSource.portal,
+              externalId: 'exam-1',
+              url: timetableExam
+                  ? 'https://portal.isep.ipp.pt/intranet/ver_horario/ver_horario.aspx?user=42'
+                  : null,
+            ),
+          ],
         ),
-      ],
-    ),
-  ];
+      ];
 
   @override
   Future<List<ExamRegistration>> getExamRegistrations() async {

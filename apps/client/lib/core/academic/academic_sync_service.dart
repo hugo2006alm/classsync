@@ -11,6 +11,7 @@ import 'academic_account_guard.dart';
 import '../integrations/integration_exception.dart';
 import '../integrations/moodle/moodle_client.dart';
 import '../integrations/portal/isep_portal_client.dart';
+import '../integrations/portal/portal_edition_exam_calendar.dart';
 import '../notifications/classsync_notification_service.dart';
 import '../security/secure_credential_store.dart';
 import '../security/trusted_url_launcher.dart';
@@ -699,34 +700,14 @@ class AcademicSyncService implements AcademicHubActions {
           final records = mapped
               .map((item) => _evaluationRecord(item, AcademicSource.portal))
               .toList();
-          bool fromTimetable(EvaluationEvent event) =>
-              event.provenance.isNotEmpty &&
-              event.provenance.every(
-                (source) =>
-                    source.source == AcademicSource.portal &&
-                    Uri.tryParse(
-                          source.url ?? '',
-                        )?.path.toLowerCase().contains('/ver_horario/') ==
-                        true,
-              );
-          final onlyTimetable =
-              mapped.isNotEmpty && mapped.every(fromTimetable);
-          if (onlyTimetable) {
+          if (mapped.any(isPartialPortalExam)) {
             final existing = await _database.readAcademicRecords(
               source: AcademicSource.portal,
               kind: AcademicRecordKind.evaluation,
             );
-            final merged = {for (final row in existing) row.key: row};
-            for (final record in records) {
-              final old = merged[record.key];
-              if (old == null ||
-                  fromTimetable(EvaluationEvent.fromJson(old.payload))) {
-                merged[record.key] = record;
-              }
-            }
             await _replaceEvaluations(
               AcademicSource.portal,
-              merged.values.toList(),
+              mergePartialPortalExams(existing, records),
             );
             await _database.saveCursor(
               'academic_problem_examSchedule',
@@ -737,7 +718,7 @@ class AcademicSyncService implements AcademicHubActions {
               DateTime.now().toUtc(),
             );
             errors.add(
-              'Only timetable events were available. The saved exam calendar was kept.',
+              'Only partial exam evidence was available. The saved exam calendar was kept.',
             );
           } else {
             await _replaceEvaluations(AcademicSource.portal, records);
@@ -2321,9 +2302,9 @@ class AcademicSectionHealth {
     if (partial != null && (updated == null || !partial.isBefore(updated!))) {
       if ((failed != null && failed!.isAfter(partial)) ||
           now.difference(partial) >= maxAge) {
-        return 'Saved timetable exams · full calendar unconfirmed';
+        return 'Saved exams · full calendar unconfirmed';
       }
-      return 'Timetable exams checked · full calendar unconfirmed';
+      return 'Some exams checked · full calendar unconfirmed';
     }
     final assignments = moodlePartial;
     if (assignments != null &&

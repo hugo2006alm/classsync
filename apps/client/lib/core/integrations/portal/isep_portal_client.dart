@@ -10,6 +10,7 @@ import '../../../domain/academic/academic_hub_models.dart';
 import '../bounded_response.dart';
 import '../integration_exception.dart';
 import 'portal_course_page.dart';
+import 'portal_edition_exam_calendar.dart';
 
 const portalQaEnabled = bool.fromEnvironment('CLASSSYNC_PORTAL_QA');
 bool portalQaTraceActive = false;
@@ -286,7 +287,21 @@ class IsepPortalClient implements PortalAdapter {
       }
     }
     {
-      final slots = <TimetableSlot>[...await getTimetable()];
+      final editionExams = await _editionExamCalendarFallback();
+      List<TimetableSlot> initial;
+      try {
+        initial = await getTimetable();
+      } on IntegrationException catch (error) {
+        if (editionExams.isEmpty ||
+            !const {
+              'portal_layout_changed',
+              'portal_route_missing',
+            }.contains(error.code)) {
+          rethrow;
+        }
+        initial = const [];
+      }
+      final slots = <TimetableSlot>[...initial];
       final now = DateTime.now();
       final today = DateTime(now.year, now.month, now.day);
       // A stale event or a cancelled/non-exam exception in the initial
@@ -354,6 +369,36 @@ class IsepPortalClient implements PortalAdapter {
             ),
           )
           .toList();
+      // The personal timetable can supply a UC abbreviation, while a
+      // linked enrolment row may expose only the real name. Bind that alias
+      // through the exact edition ID before comparing potential duplicates.
+      final codesByEdition = <String, Set<String>>{};
+      for (final slot in slots) {
+        final editionId = slot.portalSubjectId;
+        if (editionId != null && slot.subjectCode.trim().isNotEmpty) {
+          (codesByEdition[editionId] ??= {}).add(slot.subjectCode.trim());
+        }
+      }
+      exams.addAll(
+        editionExams.map((event) {
+          final edition = Uri.tryParse(event.provenance.single.url ?? '');
+          final codes = codesByEdition[edition?.queryParameters['id']];
+          if ((event.subjectCode ?? '').isNotEmpty || codes?.length != 1) {
+            return event;
+          }
+          return EvaluationEvent(
+            externalId: event.externalId,
+            title: event.title,
+            type: event.type,
+            subjectCode: codes!.single,
+            subjectName: event.subjectName,
+            start: event.start,
+            end: event.end,
+            location: event.location,
+            provenance: event.provenance,
+          );
+        }),
+      );
       if (exams.isEmpty) {
         throw const IntegrationException(
           integration: 'ISEP Portal',
@@ -365,6 +410,170 @@ class IsepPortalClient implements PortalAdapter {
       }
       return exams;
     }
+  }
+
+  // The edition tabs are a useful independent fallback, but do not describe
+  // every possible exam for the student. The sync layer retains that boundary.
+  Future<List<EvaluationEvent>> _editionExamCalendarFallback() async {
+    final activeYear = _academicYear(
+      _dashboard?.querySelector('#UcYearEdition1_lnkYearEdition')?.text,
+    );
+    if (activeYear == null) return const [];
+    List<EnrollmentSubject> enrollment;
+    try {
+      enrollment = await getEnrollment();
+    } on IntegrationException catch (error) {
+      if (const {
+        'session_expired',
+        'invalid_credentials',
+      }.contains(error.code)) {
+        rethrow;
+      }
+      return const [];
+    }
+    final editions = <Uri, EnrollmentSubject>{};
+    final ambiguous = <Uri>{};
+    for (final entry in enrollment) {
+      if (_academicYear(entry.academicYear) != activeYear) continue;
+      final edition = portalCoursePage(
+        Uri.https('portal.isep.ipp.pt'),
+        entry.editionUrl,
+      );
+      if (edition == null ||
+          edition.queryParameters['id'] != entry.externalId) {
+        continue;
+      }
+      if (editions.containsKey(edition)) ambiguous.add(edition);
+      editions[edition] = entry;
+    }
+    final named = <String, List<EnrollmentSubject>>{};
+    for (final entry in enrollment) {
+      final name = _normalize(entry.name);
+      if (name.isNotEmpty && _academicYear(entry.academicYear) == activeYear) {
+        (named[name] ??= []).add(entry);
+      }
+    }
+    // Some official enrolment views omit edition links. A personal timetable
+    // link can fill that gap only for one exact known name and edition.
+    if (named.values.any(
+      (rows) => rows.length == 1 && rows.single.editionUrl == null,
+    )) {
+      try {
+        final timetable = await _personalTimetablePage();
+        final timetableUri = Uri.parse(timetable.url);
+        if (timetableUri.path.toLowerCase() ==
+                '/intranet/ver_horario/ver_horario.aspx' &&
+            timetableUri.queryParametersAll.length == 1 &&
+            timetableUri.queryParametersAll['user']?.length == 1 &&
+            RegExp(
+              r'^\d{1,12}$',
+            ).hasMatch(timetableUri.queryParameters['user'] ?? '')) {
+          final linked = <String, Set<Uri>>{};
+          for (final anchor
+              in html_parser
+                  .parse(timetable.html)
+                  .querySelectorAll('a[href][title]')) {
+            if (_normalize(anchor.attributes['title'] ?? '') != 'disciplina') {
+              continue;
+            }
+            final name = _normalize(anchor.text);
+            final rows = named[name];
+            if (rows == null ||
+                rows.length != 1 ||
+                rows.single.editionUrl != null) {
+              continue;
+            }
+            final edition = _timetableEdition(
+              timetableUri,
+              anchor.attributes['href'],
+            );
+            if (edition == null) continue;
+            final knownId = rows.single.externalId;
+            if (RegExp(r'^\d{1,12}$').hasMatch(knownId) &&
+                knownId != edition.queryParameters['id']) {
+              continue;
+            }
+            (linked[name] ??= {}).add(edition);
+          }
+          for (final entry in linked.entries) {
+            if (entry.value.length != 1) continue;
+            final edition = entry.value.single;
+            if (editions.containsKey(edition)) {
+              ambiguous.add(edition);
+            } else {
+              editions[edition] = named[entry.key]!.single;
+            }
+          }
+        }
+      } on IntegrationException catch (error) {
+        if (const {
+          'session_expired',
+          'invalid_credentials',
+        }.contains(error.code)) {
+          rethrow;
+        }
+      }
+    }
+    final candidates = editions.entries
+        .where((e) => !ambiguous.contains(e.key))
+        .take(12)
+        .toList();
+    final events = <EvaluationEvent>[];
+    for (var index = 0; index < candidates.length; index += 3) {
+      final batch = await Future.wait(
+        candidates.skip(index).take(3).map((entry) async {
+          try {
+            final page = await _samePortalPage(entry.key.toString());
+            if (portalCoursePage(entry.key, page.url) != entry.key) {
+              return const <EvaluationEvent>[];
+            }
+            final document = html_parser.parse(page.html);
+            final pageYear = _academicYear(
+              document.querySelector('#UcYearEdition1_lnkYearEdition')?.text,
+            );
+            final editionId = entry.key.queryParameters['id']!;
+            final hidden = document.querySelectorAll(
+              'input#ContentPlaceHolderMain_hidden.hidden[type="hidden"]',
+            );
+            if (pageYear != activeYear ||
+                hidden.length != 1 ||
+                hidden.single.attributes['value']?.trim() != editionId ||
+                document.querySelector('#tab4 #div_exame') == null ||
+                document.querySelector(
+                      '#ContentPlaceHolderMain_a4[href="#tab4"]',
+                    ) ==
+                    null) {
+              return const <EvaluationEvent>[];
+            }
+            final fragment = await _portalServicePayload(
+              page,
+              'ver_edicoes_disciplina.aspx/showDivExame',
+              {'id_discipline': editionId},
+            );
+            return parsePortalEditionExamCalendar(
+                  fragment,
+                  editionUrl: entry.key,
+                  subjectName: entry.value.name,
+                  subjectCode: entry.value.code,
+                  academicYear: activeYear,
+                ) ??
+                const <EvaluationEvent>[];
+          } on IntegrationException catch (error) {
+            if (const {
+              'session_expired',
+              'invalid_credentials',
+            }.contains(error.code)) {
+              rethrow;
+            }
+            return const <EvaluationEvent>[];
+          } on FormatException {
+            return const <EvaluationEvent>[];
+          }
+        }),
+      );
+      events.addAll(batch.expand((rows) => rows));
+    }
+    return events;
   }
 
   @override
@@ -380,22 +589,77 @@ class IsepPortalClient implements PortalAdapter {
     const yearName = r'ctl00$ContentPlaceHolderMain$ddAnoLectivo';
     const seasonName = r'ctl00$ContentPlaceHolderMain$ddTipoCalendario';
     final doc = html_parser.parse(page.html);
-    final yearField = doc.querySelector('select[name="$yearName"]');
-    final seasonField = doc.querySelector('select[name="$seasonName"]');
+    final yearSelector = 'select[name="$yearName"]';
+    final seasonSelector = 'select[name="$seasonName"]';
+    final yearField = doc.querySelector(yearSelector);
+    final seasonField = doc.querySelector(seasonSelector);
     portalQaTrace('exam_registration_form', {
       'year_field': yearField != null,
       'season_field': seasonField != null,
     });
-    if (yearField == null || seasonField == null) {
+    if (yearField == null && seasonField == null) {
       return _parser.parseExamRegistrations(page.html, sourceUrl: page.url);
     }
+
+    (Element, Uri) verifiedForm(Document state, Uri pageUri) {
+      final years = state.querySelectorAll(yearSelector);
+      final seasons = state.querySelectorAll(seasonSelector);
+      if (years.length != 1 || seasons.length != 1) {
+        throw _examRegistrationUnverified;
+      }
+      Element? form = seasons.single.parent;
+      while (form != null && form.localName != 'form') {
+        form = form.parent;
+      }
+      final action = Uri.tryParse(form?.attributes['action'] ?? '');
+      final target = action == null || action.toString().isEmpty
+          ? null
+          : pageUri.resolveUri(action);
+      if (form == null ||
+          form.attributes['method']?.toLowerCase() != 'post' ||
+          !identical(form.querySelector(yearSelector), years.single) ||
+          target == null ||
+          target.scheme != 'https' ||
+          target.host != 'portal.isep.ipp.pt' ||
+          target.hasPort ||
+          target.userInfo.isNotEmpty ||
+          target.path.toLowerCase() != path ||
+          target.hasQuery ||
+          target.hasFragment) {
+        throw _examRegistrationUnverified;
+      }
+      return (form, target);
+    }
+
+    Map<String, String> formState(Element form) {
+      final fields = <String, String>{};
+      for (final input in form.querySelectorAll('input[type="hidden"][name]')) {
+        if (input.attributes.containsKey('disabled')) continue;
+        final name = input.attributes['name']!;
+        final value = input.attributes['value'] ?? '';
+        final allowed =
+            RegExp(
+              r'^__(VIEWSTATE\d*|VIEWSTATEFIELDCOUNT|VIEWSTATEGENERATOR|EVENTVALIDATION|VIEWSTATEENCRYPTED)$',
+            ).hasMatch(name) ||
+            (name == '__LASTFOCUS' && value.isEmpty) ||
+            (const {'__SCROLLPOSITIONX', '__SCROLLPOSITIONY'}.contains(name) &&
+                RegExp(r'^\d{1,6}$').hasMatch(value));
+        if (!allowed) continue;
+        if (fields.containsKey(name)) throw _examRegistrationUnverified;
+        fields[name] = value;
+      }
+      return fields;
+    }
+
+    final pageUri = Uri.parse(page.url);
+    final (initialForm, initialAction) = verifiedForm(doc, pageUri);
     final yearValue =
-        (yearField.querySelector('option[selected]') ??
-                yearField.querySelector('option'))
+        (yearField?.querySelector('option[selected]') ??
+                yearField?.querySelector('option'))
             ?.attributes['value'] ??
         '';
     final seasons = <String, String>{};
-    for (final option in seasonField.querySelectorAll('option')) {
+    for (final option in seasonField?.querySelectorAll('option') ?? const []) {
       final label = _normalize(option.text);
       final value = option.attributes['value'] ?? '';
       if (RegExp(
@@ -412,53 +676,41 @@ class IsepPortalClient implements PortalAdapter {
         seasons.length > 3 ||
         !RegExp(
           r'__doPostBack\([\s\S]*ddTipoCalendario',
-        ).hasMatch(seasonField.attributes['onchange'] ?? '')) {
+        ).hasMatch(seasonField?.attributes['onchange'] ?? '')) {
       throw _examRegistrationUnverified;
     }
     portalQaTrace('exam_registration_filters', {
       'count': seasons.length,
-      'form_state': _hiddenFields(
-        doc,
+      'form_state': formState(
+        initialForm,
       ).keys.any((key) => key.startsWith('__VIEWSTATE')),
     });
     if (portalQaEnabled && portalQaTraceActive) {
-      Element? form = seasonField.parent;
-      while (form != null && form.localName != 'form') {
-        form = form.parent;
-      }
-      final action = form?.attributes['action'];
-      final actionUri = action == null
-          ? null
-          : Uri.tryParse(action) == null
-          ? null
-          : Uri.parse(page.url).resolve(action);
       portalQaTrace('exam_registration_form_details', {
-        'method_post': form?.attributes['method']?.toLowerCase() == 'post',
-        'action_present': action != null,
-        'action_matches': actionUri?.path.toLowerCase() == path,
-        'action_query': actionUri?.hasQuery ?? false,
-        'page_query': Uri.parse(page.url).hasQuery,
+        'method_post': true,
+        'action_present': true,
+        'action_matches': initialAction.path.toLowerCase() == path,
+        'action_query': initialAction.hasQuery,
+        'page_query': pageUri.hasQuery,
         'last_focus_control':
-            doc.querySelector('input[name="__LASTFOCUS"]') != null,
+            initialForm.querySelector('input[name="__LASTFOCUS"]') != null,
         'event_validation_control':
-            doc.querySelector('input[name="__EVENTVALIDATION"]') != null,
+            initialForm.querySelector('input[name="__EVENTVALIDATION"]') !=
+            null,
         'script_manager_control':
-            form?.querySelector('input[name*="ScriptManager"]') != null,
+            initialForm.querySelector('input[name*="ScriptManager"]') != null,
       });
     }
-    var state = doc;
+    var form = initialForm;
+    var action = initialAction;
     final found = <String, ExamRegistration>{};
     for (final season in seasons.keys) {
       try {
         final response = await _request(
-          path,
+          action.toString(),
           method: 'POST',
           data: {
-            for (final entry in _hiddenFields(state).entries)
-              if (RegExp(
-                r'^__(VIEWSTATE\d*|VIEWSTATEFIELDCOUNT|VIEWSTATEGENERATOR|EVENTVALIDATION|VIEWSTATEENCRYPTED)$',
-              ).hasMatch(entry.key))
-                entry.key: entry.value,
+            ...formState(form),
             '__EVENTTARGET': seasonName,
             '__EVENTARGUMENT': '',
             yearName: yearValue,
@@ -476,12 +728,13 @@ class IsepPortalClient implements PortalAdapter {
         if (response.url.path.toLowerCase() != path) {
           throw _examRegistrationUnverified;
         }
-        state = response.document;
-        final selected = state
-            .querySelector('select[name="$seasonName"] option[selected]')
+        final state = response.document;
+        (form, action) = verifiedForm(state, response.url);
+        final selected = form
+            .querySelector('$seasonSelector option[selected]')
             ?.attributes['value'];
-        final selectedYear = state
-            .querySelector('select[name="$yearName"] option[selected]')
+        final selectedYear = form
+            .querySelector('$yearSelector option[selected]')
             ?.attributes['value'];
         portalQaTrace('exam_registration_post', {
           'selection_matches': selected == season,
@@ -1254,6 +1507,26 @@ class IsepPortalClient implements PortalAdapter {
     String path,
     Map<String, dynamic> body,
   ) async {
+    try {
+      final payload = jsonDecode(await _portalServicePayload(page, path, body));
+      if (payload is! Map) throw const FormatException();
+      return payload.map((key, value) => MapEntry(key.toString(), value));
+    } on FormatException {
+      throw const IntegrationException(
+        integration: 'ISEP Portal',
+        code: 'portal_layout_changed',
+        userMessage:
+            'ISEP Portal returned an invalid student attendance response.',
+        retryable: false,
+      );
+    }
+  }
+
+  Future<String> _portalServicePayload(
+    PortalDocument page,
+    String path,
+    Map<String, dynamic> body,
+  ) async {
     final url = _portalUri(Uri.parse(page.url).resolve(path).toString());
     try {
       final response = await _dio.post<dynamic>(
@@ -1284,19 +1557,9 @@ class IsepPortalClient implements PortalAdapter {
       if (decoded is! Map || decoded['d'] is! String) {
         throw const FormatException();
       }
-      final payload = jsonDecode(decoded['d'] as String);
-      if (payload is! Map) throw const FormatException();
-      return payload.map((key, value) => MapEntry(key.toString(), value));
+      return decoded['d'] as String;
     } on DioException catch (error) {
       throw IntegrationException.fromDio('ISEP Portal', error);
-    } on FormatException {
-      throw const IntegrationException(
-        integration: 'ISEP Portal',
-        code: 'portal_layout_changed',
-        userMessage:
-            'ISEP Portal returned an invalid student attendance response.',
-        retryable: false,
-      );
     }
   }
 
@@ -1688,11 +1951,11 @@ class IsepPortalClient implements PortalAdapter {
     Map<String, String>? data,
   }) async {
     var url = _portalUri(path);
-    final traceExamPost =
-        portalQaEnabled &&
-        portalQaTraceActive &&
+    final examFilterPost =
         method == 'POST' &&
         url.path.toLowerCase() == '/intranet/exames/inscricao.aspx';
+    final traceExamPost =
+        portalQaEnabled && portalQaTraceActive && examFilterPost;
     var requestMethod = method;
     Map<String, String>? requestData = data;
     for (var redirect = 0; redirect <= 5; redirect++) {
@@ -1737,6 +2000,15 @@ class IsepPortalClient implements PortalAdapter {
             userMessage: 'ISEP Portal returned an unsafe or invalid redirect.',
             retryable: false,
           );
+        }
+        if (examFilterPost &&
+            requestMethod == 'POST' &&
+            status != 301 &&
+            status != 302 &&
+            status != 303) {
+          // A method-preserving redirect must never replay this filter body
+          // to an unexpected operation.
+          throw _examRegistrationUnverified;
         }
         url = _portalUri(url.resolve(location).toString());
         if (traceExamPost) {
@@ -2762,7 +3034,8 @@ class IsepPortalParser {
     required String sourceUrl,
     required EnrollmentSubject course,
   }) {
-    final section = _editionEvaluation(html, course);
+    final document = html_parser.parse(html);
+    final section = _editionEvaluation(document, course);
     if (section == null) return const [];
     final liveTable =
         section.querySelector(
@@ -2771,9 +3044,15 @@ class IsepPortalParser {
         (section.id == 'ContentPlaceHolderMain_tbComponentesAvaliacao'
             ? section
             : null);
+    final formulas = document.querySelectorAll(
+      '#ContentPlaceHolderMain_spanFormula',
+    );
     final rows = liveTable == null
         ? _tableRows(section.outerHtml)
-        : _readFucWeightGrid(liveTable);
+        : _readFucWeightGrid(
+            liveTable,
+            formulas.length == 1 ? formulas.single.text : null,
+          );
     final grouped = <String, List<GradeComponent>>{};
     final invalid = <String>{};
     final minimumFinal = <String, double>{};
@@ -2866,7 +3145,7 @@ class IsepPortalParser {
     required String sourceUrl,
     required EnrollmentSubject course,
   }) {
-    final section = _editionEvaluation(html, course);
+    final section = _editionEvaluation(html_parser.parse(html), course);
     if (section == null) return null;
     final rules = _compactText(section.text);
     if (rules.isEmpty || rules.length > 20000) return null;
@@ -2880,7 +3159,7 @@ class IsepPortalParser {
     );
   }
 
-  List<Map<String, String>> _readFucWeightGrid(Element table) {
+  List<Map<String, String>> _readFucWeightGrid(Element table, String? formula) {
     final result = <Map<String, String>>[];
     final seen = <String>{};
     final headers = _directRows(table)
@@ -2905,9 +3184,72 @@ class IsepPortalParser {
     final titleIndex = header.indexWhere(
       (cell) => cell.contains('componentes') || cell.contains('components'),
     );
+    final typeIndex = header.indexWhere(
+      (cell) => cell == 'tipo' || cell == 'type' || cell == 'tipo type',
+    );
+    final weightIndex = header.indexWhere(
+      (cell) => cell.contains('peso') || cell.contains('weight'),
+    );
+    double? weight(String raw) =>
+        RegExp(r'^\d{1,3}([.,]\d{1,4})?$').hasMatch(raw)
+        ? double.tryParse(raw.replaceAll(',', '.'))
+        : null;
+    Map<String, String> component(Element row, String title, double value) {
+      final minimum =
+          row.querySelector('input.tbmin2')?.attributes['value'] ??
+          row.querySelector('span.tbmin2')?.text ??
+          '';
+      return {
+        'componente': title,
+        'peso': '${value.toString()}%',
+        if (minimum.trim().isNotEmpty) 'minimo': minimum.trim(),
+        'formula': 'Official FUC weights',
+      };
+    }
+
+    var courseworkWeight = 0.0;
+    var allNonRepeatable = true;
+    final courseworkTerms = <String, double>{};
+    final globalRows = <(String, double, Element)?>[];
     for (final row in _directRows(table).take(50)) {
       final cells = _directCells(row).toList();
       final fields = row.querySelectorAll('input.tbPeso');
+      final global = row.querySelectorAll('span.lbPesoExameGlobal');
+      if (global.isNotEmpty) {
+        // The published table renders EG in a span, not a component input.
+        // Match the explicit type and weight columns, not just percentages
+        // in free text or the non-repeatable/repeatable subtotal rows.
+        final indicesValid = [
+          titleIndex,
+          typeIndex,
+          weightIndex,
+        ].every((index) => index >= 0 && index < cells.length);
+        if (global.length != 1 || fields.isNotEmpty || !indicesValid) {
+          globalRows.add(null);
+          continue;
+        }
+        final title = _compactText(cells[titleIndex].text);
+        final titleKey = _normalize(title);
+        final exam = global.single;
+        final value = weight(exam.text.trim());
+        if (!const {
+              'exame global',
+              'global exam',
+              'exame global global exam',
+            }.contains(titleKey) ||
+            _normalize(cells[typeIndex].text) != 'eg' ||
+            cells[weightIndex].querySelector('span.lbPesoExameGlobal') !=
+                exam ||
+            value == null ||
+            value <= 0 ||
+            value > 100) {
+          globalRows.add(null);
+          continue;
+        }
+        globalRows.add((title, value, row));
+        continue;
+      }
+
       if (fields.isEmpty || titleIndex >= cells.length) continue;
       if (fields.length != 1) {
         return const []; // More than one scheme in this row.
@@ -2916,33 +3258,71 @@ class IsepPortalParser {
       final field = fields.single;
       final cell = cells[titleIndex];
       final title = _compactText(cell.querySelector('span')?.text ?? cell.text);
-      final raw = field.attributes['value']?.trim() ?? '';
-      if (title.isEmpty ||
-          raw.isEmpty ||
-          !RegExp(r'^\d{1,3}([.,]\d{1,4})?$').hasMatch(raw)) {
+      final value = weight(field.attributes['value']?.trim() ?? '');
+      if (title.isEmpty || value == null || value < 0 || value > 100) {
         return const [];
       }
-      final value = double.tryParse(raw.replaceAll(',', '.'));
-      if (value == null || value < 0 || value > 100) return const [];
       if (value == 0) continue;
       final key = _normalize(title);
       if (key.isEmpty || !seen.add(key)) return const [];
-      final minimum =
-          row.querySelector('input.tbmin2')?.attributes['value'] ??
-          row.querySelector('span.tbmin2')?.text ??
-          '';
-      result.add({
-        'componente': title,
-        'peso': '${value.toString()}%',
-        if (minimum.trim().isNotEmpty) 'minimo': minimum.trim(),
-        'formula': 'Official FUC weights',
-      });
+      courseworkWeight += value;
+      allNonRepeatable =
+          allNonRepeatable && field.classes.contains('tbPesoNaoRep');
+      final term = RegExp(r'^(m[1-9]\d?) nr$').firstMatch(key)?.group(1);
+      if (term != null) courseworkTerms[term] = value;
+      result.add(component(row, title, value));
+    }
+
+    // Keep an already complete coursework scheme. An exam can complete a
+    // partial scheme only alongside non-repeatable coursework; if there are
+    // repeatable components, EG may replace rather than add to them.
+    if (result.isNotEmpty && allNonRepeatable && globalRows.length == 1) {
+      final candidate = globalRows.single;
+      if (candidate case (final title, final value, final row)) {
+        if (courseworkWeight < 99.99 &&
+            (courseworkWeight + value - 100).abs() < 0.01 &&
+            !seen.contains(_normalize(title)) &&
+            courseworkTerms.length == result.length &&
+            _matchesFucExamFormula(formula, {
+              ...courseworkTerms,
+              'eg': value,
+            })) {
+          result.add(component(row, title, value));
+        }
+      }
     }
     return result;
   }
 
-  Element? _editionEvaluation(String html, EnrollmentSubject course) {
-    final document = html_parser.parse(html);
+  static bool _matchesFucExamFormula(
+    String? formula,
+    Map<String, double> weights,
+  ) {
+    // Match the exact additive coefficients on the official fiche. The
+    // existence of a separate EG weight does not establish how it is used.
+    final text = formula?.trim().toLowerCase() ?? '';
+    if (text.isEmpty || text.length > 400) return false;
+    final expression = RegExp(r'^cf\s*=\s*(.+)$').firstMatch(text)?.group(1);
+    if (expression == null) return false;
+    final seen = <String>{};
+    final termPattern = RegExp(r'^(m[1-9]\d?|eg)\s*\*\s*(\d(?:[.,]\d{1,6})?)$');
+    for (final term in expression.split('+')) {
+      final match = termPattern.firstMatch(term.trim());
+      if (match == null) return false;
+      final name = match.group(1)!;
+      final weight = weights[name];
+      final factor = double.tryParse(match.group(2)!.replaceAll(',', '.'));
+      if (weight == null ||
+          factor == null ||
+          !seen.add(name) ||
+          (factor * 100 - weight).abs() > 0.0001) {
+        return false;
+      }
+    }
+    return seen.length == weights.length;
+  }
+
+  Element? _editionEvaluation(Document document, EnrollmentSubject course) {
     // Edition identity comes from the authenticated enrolment link; an
     // explicitly different year in the fiche is grounds to refuse the result.
     final requiredYear = _academicYear(course.academicYear);
@@ -3186,6 +3566,18 @@ class IsepPortalParser {
         final duplicates = <AttendanceLessonType>{};
         for (final type in lessonTypes) {
           final labels = <AttendanceLessonType>{};
+          // The official Ficha do Aluno renders TiposAula[].Id as the
+          // column label. CDET identifies the class, not its lesson type.
+          final id = type['Id'];
+          final identifiedType = switch (id is String
+              ? id.trim().toUpperCase()
+              : '') {
+            'TP' => AttendanceLessonType.theoreticalPractical,
+            'PL' => AttendanceLessonType.laboratory,
+            'TC' => AttendanceLessonType.field,
+            _ => null,
+          };
+          if (identifiedType != null) labels.add(identifiedType);
           for (final field in const [
             'Sigla',
             'Tipo',
@@ -3865,7 +4257,7 @@ class IsepPortalParser {
     var normalizedTime = time.trim();
     if (normalizedTime.isEmpty) {
       final combined = RegExp(
-        r'^([0-9]{4}-[0-9]{2}-[0-9]{2})[ T]([0-9]{2}:[0-9]{2})$',
+        r'^([0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{2}/[0-9]{2}/[0-9]{4})[ T]([0-9]{2}:[0-9]{2})$',
       ).firstMatch(normalizedDate);
       if (combined != null) {
         normalizedDate = combined.group(1)!;
