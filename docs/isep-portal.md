@@ -92,7 +92,10 @@ retained as provenance:
   `emolumentos`.
 
 For the current academic year, ClassSync follows each exact enrolled course
-edition to its official Ficha. It reads the published Pesos e Mínimos grid
+edition to its official Ficha. If that edition page has no fiche link, it
+uses the read-only FUC v10 route for the same edition identifier and requires
+the official assessment grid and an explicit matching academic year. It reads
+the published Pesos e Mínimos grid
 directly, including decimal percentages and component minimums. A complete
 unambiguous set of weights can be used without manual entry; a missing or
 unrecognized grid is not a zero-weight scheme. Academic year, edition identity
@@ -206,6 +209,13 @@ Exam registration is read-only. The known Portal page is
 season filter controls, never an enrollment action. The verified POST must use
 the same official page with the form's viewstate and inert WebForms metadata;
 other form data is not forwarded, and a redirect cannot replay the POST.
+The [official ISEP policy](https://www.isep.ipp.pt/Page/ViewPage/divisao_academica_exames)
+makes Normal registration automatic for eligible students. ClassSync reads the
+currently selected Normal grid if already rendered, but does not POST the Normal
+filter through the manual enrollment form or infer any student's eligibility.
+Distinct manual season filters are verified separately. If a Portal error leaves
+one season unconfirmed, a fresh form is read for the next season; successful
+evidence is displayed as partial and never erases previously verified rows.
 ClassSync records the
 Portal-reported state, opening/closing window, exam date, and fee when present,
 but never interprets a timetable row as proof of registration and exposes no

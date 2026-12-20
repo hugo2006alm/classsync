@@ -164,12 +164,15 @@ final academicSectionHealthProvider =
         if (key == 'examSchedule')
           db.readCursor('academic_partial_examSchedule'),
         if (key == 'moodle') db.readCursor('academic_partial_moodle'),
+        if (key == 'examRegistrations')
+          db.readCursor('academic_partial_examRegistrations'),
       ]);
       return AcademicSectionHealth(
         updated: dates[0],
         failed: dates[1],
         timetableChecked: key == 'examSchedule' ? dates[2] : null,
         moodlePartial: key == 'moodle' ? dates[2] : null,
+        registrationPartial: key == 'examRegistrations' ? dates[2] : null,
         maxAge: academicRefreshAge(isWeek ? 'timetable' : key),
       );
     });

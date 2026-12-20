@@ -706,6 +706,73 @@ void main() {
   );
 
   test(
+    'partial season evidence never replaces the full check or saved rows',
+    () async {
+      await service.synchronize(onlyStages: {'exams'});
+      final lastGood = await database.readCursor(
+        'academic_success_examRegistrations',
+      );
+      portal.partialRegistrationFixture = [
+        ExamRegistration(
+          externalId: 'special-only',
+          subjectCode: 'BDAD',
+          subjectName: 'Bases de Dados',
+          examType: 'Época Especial de Setembro',
+          state: ExamRegistrationState.registered,
+          sourceUrl:
+              'https://portal.isep.ipp.pt/intranet/exames/inscricao.aspx',
+          examAt: DateTime(2027, 9, 15, 9, 30),
+        ),
+      ];
+      final result = await service.synchronize(onlyStages: {'exams'});
+      final partial = await database.readCursor(
+        'academic_partial_examRegistrations',
+      );
+      expect(partial, isNotNull);
+      expect(
+        result.errors.single,
+        contains('confirmed only some exam registration seasons'),
+      );
+      expect(
+        await database.readCursor('academic_success_examRegistrations'),
+        lastGood,
+      );
+      final rows = await database.readAcademicRecords(
+        kind: AcademicRecordKind.examRegistration,
+      );
+      expect(
+        rows.map((row) => row.externalId),
+        unorderedEquals(['exam-1', 'special-only']),
+      );
+      final health = AcademicSectionHealth(
+        updated: lastGood,
+        failed: partial,
+        registrationPartial: partial,
+        maxAge: const Duration(minutes: 30),
+      );
+      expect(
+        health.at(partial!),
+        'Some registrations checked · full list unconfirmed',
+      );
+      expect(
+        health.at(partial.add(const Duration(minutes: 30))),
+        'Saved registrations · full list unconfirmed',
+      );
+      portal.partialRegistrationFixture = null;
+      final recovered = await service.synchronize(onlyStages: {'exams'});
+      expect(recovered.errors, isEmpty);
+      expect(
+        await database.readCursor('academic_partial_examRegistrations'),
+        isNull,
+      );
+      expect(
+        await database.readCursor('academic_problem_examRegistrations'),
+        isNull,
+      );
+    },
+  );
+
+  test(
     'account replacement purges source data and never uses an old password for a new identity',
     () async {
       await service.synchronize();
@@ -1100,6 +1167,7 @@ class _FakePortal implements PortalAdapter {
   bool emptyWeek = false;
   bool emptyEnrollment = false;
   bool registrationFails = false;
+  List<ExamRegistration>? partialRegistrationFixture;
   int transientRegistrationFailures = 0;
   int registrationReads = 0;
   bool wrongExamPeriod = false;
@@ -1217,6 +1285,9 @@ class _FakePortal implements PortalAdapter {
   @override
   Future<List<ExamRegistration>> getExamRegistrations() async {
     registrationReads++;
+    if (partialRegistrationFixture case final partial?) {
+      throw PartialExamRegistrationRead(partial);
+    }
     if (transientRegistrationFailures > 0) {
       transientRegistrationFailures--;
       throw const IntegrationException(

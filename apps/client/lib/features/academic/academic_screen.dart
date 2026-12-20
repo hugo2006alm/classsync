@@ -317,7 +317,7 @@ class _SourceDetails extends ConsumerWidget {
     const labels = {
       'timetable': 'Portal timetable',
       'examSchedule': 'Portal exam schedule',
-      'examRegistrations': 'Portal registration list',
+      'examRegistrations': 'Portal manual registrations',
       'moodle': 'Moodle assignments',
       'absences': 'Portal attendance',
       'grades': 'Portal assessment grades',

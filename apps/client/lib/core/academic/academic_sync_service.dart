@@ -657,6 +657,7 @@ class AcademicSyncService implements AcademicHubActions {
         final registrations = <ExamRegistration>[];
         var evaluationsVerified = false;
         var registrationsVerified = false;
+        var registrationsPartial = false;
         try {
           evaluations.addAll(await _read(_portal.getExams));
           evaluationsVerified = true;
@@ -670,6 +671,10 @@ class AcademicSyncService implements AcademicHubActions {
         try {
           registrations.addAll(await _read(_portal.getExamRegistrations));
           registrationsVerified = true;
+        } on PartialExamRegistrationRead catch (error) {
+          registrationsPartial = true;
+          registrations.addAll(error.registrations);
+          errors.add('Exam registrations: ${error.userMessage}');
         } on IntegrationException catch (error) {
           await _database.saveCursor(
             'academic_problem_examRegistrations',
@@ -731,7 +736,7 @@ class AcademicSyncService implements AcademicHubActions {
           }
           saved += records.length;
         }
-        if (registrationsVerified) {
+        if (registrationsVerified || registrationsPartial) {
           final previousRegistrations = await _database.readAcademicRecords(
             source: AcademicSource.portal,
             kind: AcademicRecordKind.examRegistration,
@@ -759,21 +764,45 @@ class AcademicSyncService implements AcademicHubActions {
               syncedAt: DateTime.now().toUtc(),
             );
           }).toList();
+          final freshKeys = records.map((record) => record.key).toSet();
+          // A manual read is not proof that an automatic Normal registration
+          // was withdrawn, and an incomplete list must never delete old rows.
+          final preserved = previousRegistrations.where(
+            (record) =>
+                !freshKeys.contains(record.key) &&
+                (registrationsPartial ||
+                    _examSeason(record.payload['examType']?.toString() ?? '') ==
+                        'normal'),
+          );
+          final retained = [...preserved, ...records];
           await _database.replaceAcademicRecords(
             source: AcademicSource.portal,
             kind: AcademicRecordKind.examRegistration,
-            records: records,
+            records: retained,
           );
-          await _database.clearCursor('academic_problem_examRegistrations');
-          await _database.saveCursor(
-            'academic_success_examRegistrations',
-            DateTime.now().toUtc(),
-          );
-          final incomingKeys = records.map((record) => record.key).toSet();
-          for (final removed in previousRegistrations.where(
-            (record) => !incomingKeys.contains(record.key),
-          )) {
-            await _notifications.cancelAcademicReminder(removed.key);
+          if (registrationsVerified) {
+            await _database.clearCursor('academic_problem_examRegistrations');
+            await _database.clearCursor('academic_partial_examRegistrations');
+            await _database.saveCursor(
+              'academic_success_examRegistrations',
+              DateTime.now().toUtc(),
+            );
+            final retainedKeys = retained.map((record) => record.key).toSet();
+            for (final removed in previousRegistrations.where(
+              (record) => !retainedKeys.contains(record.key),
+            )) {
+              await _notifications.cancelAcademicReminder(removed.key);
+            }
+          } else {
+            final now = DateTime.now().toUtc();
+            await _database.saveCursor(
+              'academic_partial_examRegistrations',
+              now,
+            );
+            await _database.saveCursor(
+              'academic_problem_examRegistrations',
+              now,
+            );
           }
           saved += records.length;
           for (final registration in records) {
@@ -2280,12 +2309,18 @@ class AcademicSectionHealth {
     required this.maxAge,
     this.timetableChecked,
     this.moodlePartial,
+    this.registrationPartial,
   });
   final DateTime? timetableChecked;
   final DateTime? moodlePartial;
+  final DateTime? registrationPartial;
   DateTime? get evidenceDate {
     var evidence = updated;
-    for (final checked in [timetableChecked, moodlePartial]) {
+    for (final checked in [
+      timetableChecked,
+      moodlePartial,
+      registrationPartial,
+    ]) {
       if (checked != null && (evidence == null || checked.isAfter(evidence))) {
         evidence = checked;
       }
@@ -2312,6 +2347,15 @@ class AcademicSectionHealth {
       return now.toUtc().difference(assignments.toUtc()) >= maxAge
           ? 'Partial assignment copy · refresh due'
           : 'Some assignments checked · full list unconfirmed';
+    }
+    final registrations = registrationPartial;
+    if (registrations != null &&
+        (updated == null || !registrations.isBefore(updated!))) {
+      if ((failed != null && failed!.isAfter(registrations)) ||
+          now.difference(registrations) >= maxAge) {
+        return 'Saved registrations · full list unconfirmed';
+      }
+      return 'Some registrations checked · full list unconfirmed';
     }
     if (failed != null && (updated == null || !failed!.isBefore(updated!))) {
       return updated == null

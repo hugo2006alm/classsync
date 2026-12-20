@@ -86,6 +86,21 @@ class ExamRegistration {
   };
 }
 
+/// Some season views loaded, but the verified rows are not a complete list.
+class PartialExamRegistrationRead extends IntegrationException {
+  PartialExamRegistrationRead(Iterable<ExamRegistration> verified)
+    : registrations = List.unmodifiable(verified),
+      super(
+        integration: 'ISEP Portal',
+        code: 'exam_registration_partial',
+        userMessage:
+            'Portal confirmed only some exam registration seasons. Previously verified registrations were kept.',
+        retryable: false,
+      );
+
+  final List<ExamRegistration> registrations;
+}
+
 abstract interface class PortalAdapter {
   Future<PortalProfile> authenticate(PortalCredentials credentials);
   Future<bool> validateSession();
@@ -579,6 +594,9 @@ class IsepPortalClient implements PortalAdapter {
   @override
   Future<List<ExamRegistration>> getExamRegistrations() async {
     const path = '/intranet/exames/inscricao.aspx';
+    final cacheKey = _portalUri(path).toString();
+    // Never use an earlier snapshot as the initial viewstate for postbacks.
+    _pageCache.remove(cacheKey);
     final page = await _samePortalPage(path);
     portalQaTrace('exam_registration_get', {
       'page_matches': Uri.parse(page.url).path.toLowerCase() == path,
@@ -651,22 +669,37 @@ class IsepPortalClient implements PortalAdapter {
       return fields;
     }
 
+    String? selectedValue(Element select) {
+      final options = select.querySelectorAll('option');
+      final explicit = options.where(
+        (option) => option.attributes.containsKey('selected'),
+      );
+      if (explicit.length > 1) return null;
+      final selected = explicit.firstOrNull ?? options.firstOrNull;
+      return selected == null || selected.attributes.containsKey('disabled')
+          ? null
+          : selected.attributes['value'];
+    }
+
+    bool isNormal(String value) => _normalize(value) == 'epoca normal';
+    bool isManual(String value) => RegExp(
+      r'^epoca ((?:de )?recurso|especial(?: de setembro)?)$',
+    ).hasMatch(_normalize(value));
+
     final pageUri = Uri.parse(page.url);
     final (initialForm, initialAction) = verifiedForm(doc, pageUri);
-    final yearValue =
-        (yearField?.querySelector('option[selected]') ??
-                yearField?.querySelector('option'))
-            ?.attributes['value'] ??
-        '';
+    final yearFieldInForm = initialForm.querySelector(yearSelector)!;
+    final seasonFieldInForm = initialForm.querySelector(seasonSelector)!;
+    final yearValue = selectedValue(yearFieldInForm) ?? '';
     final seasons = <String, String>{};
-    for (final option in seasonField?.querySelectorAll('option') ?? const []) {
-      final label = _normalize(option.text);
+    for (final option in seasonFieldInForm.querySelectorAll('option')) {
+      final label = option.text.trim();
       final value = option.attributes['value'] ?? '';
-      if (RegExp(
-            r'^epoca (normal|(?:de )?recurso|especial)$',
-          ).hasMatch(label) &&
+      if (!option.attributes.containsKey('disabled') &&
+          (isNormal(label) || isManual(label)) &&
           RegExp(r'^[-a-zA-Z0-9_]{1,24}$').hasMatch(value)) {
-        seasons[value] = option.text.trim();
+        if (seasons.containsKey(value)) throw _examRegistrationUnverified;
+        seasons[value] = label;
       }
     }
     // Only the two confirmed menu filters are posted. No write buttons,
@@ -676,7 +709,7 @@ class IsepPortalClient implements PortalAdapter {
         seasons.length > 3 ||
         !RegExp(
           r'__doPostBack\([\s\S]*ddTipoCalendario',
-        ).hasMatch(seasonField?.attributes['onchange'] ?? '')) {
+        ).hasMatch(seasonFieldInForm.attributes['onchange'] ?? '')) {
       throw _examRegistrationUnverified;
     }
     portalQaTrace('exam_registration_filters', {
@@ -703,66 +736,152 @@ class IsepPortalClient implements PortalAdapter {
     }
     var form = initialForm;
     var action = initialAction;
+    var state = doc;
+    var needsFreshForm = false;
     final found = <String, ExamRegistration>{};
-    for (final season in seasons.keys) {
+    var verifiedSeasons = 0;
+    var failedSeasons = 0;
+    final initiallySelected = selectedValue(seasonFieldInForm);
+    String seasonKind(String? label) {
+      if (label == null) return 'unselected';
+      if (isNormal(label)) return 'normal';
+      if (_normalize(label).endsWith('recurso')) return 'recurso';
+      return 'especial';
+    }
+
+    portalQaTrace('exam_registration_initial_selection', {
+      'season': seasonKind(seasons[initiallySelected]),
+    });
+    // ISEP enrolls eligible Normal candidates automatically. Use a rendered
+    // Normal grid if supplied, but don't post its filter through the manual
+    // registration form. An omitted or empty Normal view proves no student's
+    // registration or eligibility.
+    final inspect = [
+      ...seasons.entries.where((entry) => entry.key == initiallySelected),
+      ...seasons.entries.where(
+        (entry) => isManual(entry.value) && entry.key != initiallySelected,
+      ),
+    ];
+    for (final season in inspect) {
+      final kind = seasonKind(season.value);
       try {
-        final response = await _request(
-          action.toString(),
-          method: 'POST',
-          data: {
-            ...formState(form),
-            '__EVENTTARGET': seasonName,
-            '__EVENTARGUMENT': '',
-            yearName: yearValue,
-            seasonName: season,
-          },
-        );
-        if (_isLoginPage(response.document)) {
-          throw const IntegrationException(
-            integration: 'ISEP Portal',
-            code: 'session_expired',
-            userMessage: 'ISEP Portal session expired. Reconnect it.',
-            retryable: false,
-          );
+        if (needsFreshForm) {
+          // A failed postback may have consumed the old viewstate. Reopen
+          // this verified read page, not the error target or previous POST.
+          _pageCache.remove(cacheKey);
+          final fresh = await _samePortalPage(path);
+          final freshUrl = Uri.parse(fresh.url);
+          if (freshUrl.path.toLowerCase() != path) {
+            throw _examRegistrationUnverified;
+          }
+          state = html_parser.parse(fresh.html);
+          (form, action) = verifiedForm(state, freshUrl);
+          needsFreshForm = false;
         }
-        if (response.url.path.toLowerCase() != path) {
+        final currentYear = form.querySelector(yearSelector)!;
+        final currentSeason = form.querySelector(seasonSelector)!;
+        final matchingOptions = currentSeason
+            .querySelectorAll('option')
+            .where(
+              (option) =>
+                  !option.attributes.containsKey('disabled') &&
+                  option.attributes['value'] == season.key &&
+                  _normalize(option.text) == _normalize(season.value),
+            );
+        if (selectedValue(currentYear) != yearValue ||
+            matchingOptions.length != 1) {
           throw _examRegistrationUnverified;
         }
-        final state = response.document;
-        (form, action) = verifiedForm(state, response.url);
-        final selected = form
-            .querySelector('$seasonSelector option[selected]')
-            ?.attributes['value'];
-        final selectedYear = form
-            .querySelector('$yearSelector option[selected]')
-            ?.attributes['value'];
-        portalQaTrace('exam_registration_post', {
-          'selection_matches': selected == season,
-          'year_matches': selectedYear == yearValue,
+        final needsPost = selectedValue(currentSeason) != season.key;
+        portalQaTrace('exam_registration_attempt', {
+          'season': kind,
+          'post_filter': needsPost,
         });
-        if (selected != season || selectedYear != yearValue) {
-          throw _examRegistrationUnverified;
+        if (needsPost) {
+          if (!isManual(season.value) ||
+              !RegExp(
+                r'__doPostBack\([\s\S]*ddTipoCalendario',
+              ).hasMatch(currentSeason.attributes['onchange'] ?? '')) {
+            throw _examRegistrationUnverified;
+          }
+          final stateFields = formState(form);
+          if (stateFields['__VIEWSTATE']?.isNotEmpty != true) {
+            throw _examRegistrationUnverified;
+          }
+          final response = await _request(
+            action.toString(),
+            method: 'POST',
+            data: {
+              ...stateFields,
+              '__EVENTTARGET': seasonName,
+              '__EVENTARGUMENT': '',
+              yearName: yearValue,
+              seasonName: season.key,
+            },
+          );
+          if (_isLoginPage(response.document)) {
+            throw const IntegrationException(
+              integration: 'ISEP Portal',
+              code: 'session_expired',
+              userMessage: 'ISEP Portal session expired. Reconnect it.',
+              retryable: false,
+            );
+          }
+          if (response.url.path.toLowerCase() != path) {
+            throw _examRegistrationUnverified;
+          }
+          state = response.document;
+          (form, action) = verifiedForm(state, response.url);
+          final selected = selectedValue(form.querySelector(seasonSelector)!);
+          final selectedYear = selectedValue(form.querySelector(yearSelector)!);
+          portalQaTrace('exam_registration_post', {
+            'season': kind,
+            'selection_matches': selected == season.key,
+            'year_matches': selectedYear == yearValue,
+          });
+          if (selected != season.key || selectedYear != yearValue) {
+            throw _examRegistrationUnverified;
+          }
         }
         final registrations = _parser.parseExamRegistrations(
           state.outerHtml,
           sourceUrl: page.url,
-          verifiedSeason: seasons[season],
+          verifiedSeason: season.value,
         );
+        verifiedSeasons++;
         portalQaTrace('exam_registration_parsed', {
+          'season': kind,
           'count': registrations.length,
         });
         for (final item in registrations) {
-          found['$season:${item.externalId}'] = item;
+          found['${season.key}:${item.externalId}'] = item;
         }
       } on DioException catch (error) {
         portalQaTrace('exam_registration_transport', {
+          'season': kind,
           'status': error.response?.statusCode,
         });
         throw IntegrationException.fromDio('ISEP Portal', error);
       } on IntegrationException catch (error) {
-        portalQaTrace('exam_registration_rejected', {'code': error.code});
-        rethrow;
+        portalQaTrace('exam_registration_rejected', {
+          'season': kind,
+          'code': error.code,
+        });
+        if (!const {
+          'exam_registration_unverified',
+          'portal_layout_changed',
+        }.contains(error.code)) {
+          rethrow;
+        }
+        // An optional automatic Normal grid can fail shape checks without
+        // making the manual-season list appear incomplete.
+        if (isManual(season.value)) failedSeasons++;
+        needsFreshForm = true;
       }
+    }
+    if (verifiedSeasons == 0) throw _examRegistrationUnverified;
+    if (failedSeasons != 0) {
+      throw PartialExamRegistrationRead(found.values);
     }
     return found.values.toList();
   }
@@ -1067,36 +1186,61 @@ class IsepPortalClient implements PortalAdapter {
                 null,
           });
         }
-        if (candidates.length != 1) continue;
-        phase = 'fiche';
-        final fiche = await _samePortalPage(candidates.single.toString());
-        if (portalCoursePage(candidates.single, fiche.url, fiche: true) !=
-            candidates.single) {
+        if (candidates.length > 1) continue;
+        // The edition page can omit the fiche link entirely (including when
+        // opened from the student's authenticated current-year enrolment).
+        // FUC v10 takes the same edition identifier under the read-only cde
+        // parameter. Only construct this URL after the exact edition page was
+        // returned; never derive it from a course code, title, or another link.
+        final direct = candidates.isEmpty;
+        final editionId = requested.queryParameters['id'];
+        if (editionId != course.externalId) continue;
+        final ficheUrl = direct
+            ? Uri.https(
+                requested.host,
+                '/intranet/education/visualiza_ficha_uc_v10.aspx',
+                {'cde': editionId!},
+              )
+            : candidates.single;
+        phase = direct ? 'direct_fiche' : 'fiche';
+        final fiche = await _samePortalPage(ficheUrl.toString());
+        if (portalCoursePage(ficheUrl, fiche.url, fiche: true) != ficheUrl) {
           final actual = Uri.parse(fiche.url);
           portalQaTrace('fuc_fiche_other_page', {
             'same_path':
-                candidates.single.path.toLowerCase() ==
-                actual.path.toLowerCase(),
+                ficheUrl.path.toLowerCase() == actual.path.toLowerCase(),
             'has_cde': actual.queryParameters.containsKey('cde'),
           });
           continue;
         }
+        final doc = direct || (portalQaEnabled && portalQaTraceActive)
+            ? html_parser.parse(fiche.html)
+            : null;
+        final grids = doc?.querySelectorAll(
+          '#ContentPlaceHolderMain_tbComponentesAvaliacao',
+        );
+        final grid = grids?.length == 1 ? grids!.single : null;
+        final ficheYear = _academicYear(
+          doc?.querySelector('#UcYearEdition1_lnkYearEdition')?.text,
+        );
+        final courseYear = _academicYear(course.academicYear);
         if (portalQaEnabled && portalQaTraceActive) {
-          final doc = html_parser.parse(fiche.html);
-          final grid = doc.querySelector(
-            '#ContentPlaceHolderMain_tbComponentesAvaliacao',
-          );
-          final ficheYear = _academicYear(
-            doc.querySelector('#UcYearEdition1_lnkYearEdition')?.text,
-          );
           portalQaTrace('fuc_fiche_shape', {
+            'direct': direct,
             'known_grid': grid != null,
             'weight_fields': grid?.querySelectorAll('input.tbPeso').length ?? 0,
             'minimum_fields':
                 grid?.querySelectorAll('input.tbmin2').length ?? 0,
             'fiche_has_year': ficheYear != null,
-            'year_matches': ficheYear == _academicYear(course.academicYear),
+            'year_matches': ficheYear == courseYear,
           });
+        }
+        // Unlike a fiche linked by the edition itself, this route has no
+        // linkage proof from page markup. Require the exact official weight
+        // grid and an explicit matching year before accepting the response.
+        if (direct &&
+            (grid == null || ficheYear == null || ficheYear != courseYear)) {
+          continue;
         }
         results.add((course, fiche));
       } on IntegrationException catch (error) {

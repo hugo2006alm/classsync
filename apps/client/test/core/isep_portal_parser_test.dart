@@ -1093,6 +1093,9 @@ void main() {
     var partial = false;
     var failedFiche = false;
     var publishedGlobalExam = false;
+    var unlinkedFiche = false;
+    String? directFicheYear;
+    var directFicheHasOfficialGrid = true;
     final requested = <String>[];
     final dio = Dio(
       BaseOptions(baseUrl: 'https://portal.isep.ipp.pt/intranet/'),
@@ -1158,6 +1161,9 @@ void main() {
                   '<a href="/intranet/educacao/ver_edicoes_disciplina.aspx?id=11">Old course</a>'
                   '</div>',
             }),
+            '/intranet/educacao/ver_edicoes_disciplina.aspx'
+                when unlinkedFiche =>
+              '<section>Current edition without a fiche link</section>',
             '/intranet/educacao/ver_edicoes_disciplina.aspx' =>
               '<a href="/intranet/education/visualiza_ficha_uc_v10.aspx?cde=${options.uri.queryParameters['id']}&amp;hist=saved" aria-label="Course unit information"><span></span></a>'
                   '<a href="https://elsewhere.invalid/visualiza_ficha_uc_v10.aspx?cde=12">Ficha</a>',
@@ -1166,7 +1172,8 @@ void main() {
               _fucGlobalWeightHtml(),
             '/intranet/education/visualiza_ficha_uc_v10.aspx' =>
               '''
-           <table id="ContentPlaceHolderMain_tbComponentesAvaliacao">
+           ${directFicheYear == null ? '' : '<a id="UcYearEdition1_lnkYearEdition">$directFicheYear</a>'}
+           <table id="${directFicheHasOfficialGrid ? 'ContentPlaceHolderMain_tbComponentesAvaliacao' : 'unrelated'}">
            <tr><td>Componentes / Components</td><td>Tipo / Type</td><td>Peso / Weight (%)</td><td>Min</td></tr>
            <tr><td><span class="textlabel thbold">Report</span></td><td></td><td><input class="tbPeso tbPesoNaoRep" value="1"></td><td></td></tr>
            <tr><td><span class="textlabel thbold">Project</span></td><td></td><td><input class="tbPeso tbPesoNaoRep" value="99"></td><td><input class="tbmin2" value="8,5"></td></tr>
@@ -1209,6 +1216,45 @@ void main() {
     final profile = (await client.getFucProfiles()).single;
     expect(profile.subjectName, 'Test course');
     expect(profile.sourceUrl, endsWith('visualiza_ficha_uc_v10.aspx?cde=12'));
+    // The real current-year edition page has no fiche anchor. Follow the
+    // canonical read-only CDE backed by that edition, not a guessed title.
+    Future<IsepPortalClient> freshClient() async {
+      final result = IsepPortalClient(
+        dio: dio,
+        parser: const StrictIsepPortalParser(),
+      );
+      await result.authenticate(
+        const PortalCredentials(username: 'fixture', password: 'fixture'),
+      );
+      return result;
+    }
+
+    unlinkedFiche = true;
+    directFicheYear = '2026/2027';
+    final directClient = await freshClient();
+    final directFormula = (await directClient.getFucFormulas()).single;
+    expect(directFormula.components.map((e) => e.weight), [0.01, 0.99]);
+    expect(directFormula.components.first.sourceUrl, endsWith('cde=12'));
+    expect(
+      (await directClient.getFucProfiles()).single.subjectName,
+      'Test course',
+    );
+    for (final year in [null, '2025/2026']) {
+      directFicheYear = year;
+      await expectLater(
+        (await freshClient()).getFucFormulas(),
+        throwsA(isA<IntegrationException>()),
+      );
+    }
+    directFicheYear = '2026/2027';
+    directFicheHasOfficialGrid = false;
+    await expectLater(
+      (await freshClient()).getFucFormulas(),
+      throwsA(isA<IntegrationException>()),
+    );
+    unlinkedFiche = false;
+    directFicheYear = null;
+    directFicheHasOfficialGrid = true;
     partial = true;
     final partialClient = IsepPortalClient(
       dio: dio,
@@ -1281,6 +1327,10 @@ void main() {
     var action = './inscricao.aspx';
     var method = 'post';
     var replayRedirect = false;
+    var failedSeason = false;
+    var specialEnabled = false;
+    var initialSelection = 'n';
+    var formReads = 0;
     String page(String selected) =>
         '''
       <form method="$method" action="$action">
@@ -1297,6 +1347,7 @@ void main() {
         <option value="" ${selected.isEmpty ? 'selected' : ''}>Escolha</option>
         <option value="n" ${selected == 'n' ? 'selected' : ''}>Época Normal</option>
         <option value="r" ${selected == 'r' ? 'selected' : ''}>Época de Recurso</option>
+        ${specialEnabled ? '<option value="e" ${selected == 'e' ? 'selected' : ''}>Época Especial de Setembro</option>' : ''}
       </select>
       <button name="register">Inscrever</button>
       <input type="checkbox" name="confirm" value="yes" checked>
@@ -1314,6 +1365,10 @@ void main() {
       <tr><td><input type="checkbox" disabled></td><td>2026/2027</td><td>1</td>
           <td>Undated Portal placeholder</td><td></td><td></td><td></td><td></td><td></td></tr></table>
       ''' : ''}
+      ${selected == 'e' ? '''
+      <table><tr><th>Disciplina</th><th>Época de exame</th><th>Data do exame</th><th>Situação da inscrição</th></tr>
+      <tr><td>Verified special exam</td><td>Época Especial de Setembro</td><td>15/09/2027 09:30</td><td>Inscrição efetuada</td></tr></table>
+      ''' : ''}
       </form>
       <form><input type="hidden" name="__VIEWSTATE" value="other form"></form>
     ''';
@@ -1329,7 +1384,8 @@ void main() {
             body = '<span id="CurrentUser">Synthetic learner</span>';
           } else if (path == '/intranet/exames/inscricao.aspx') {
             if (options.method == 'GET') {
-              body = page('');
+              formReads++;
+              body = page(initialSelection);
             } else {
               final data = Uri.splitQueryString(
                 options.data as String,
@@ -1350,7 +1406,7 @@ void main() {
               expect(data['__EVENTARGUMENT'], '');
               expect(
                 data['__VIEWSTATE'],
-                data[season] == 'n' ? 'initial' : 'n',
+                initialSelection.isEmpty ? 'initial' : initialSelection,
               );
               expect(data['__VIEWSTATEGENERATOR'], 'ABC123');
               expect(data['__LASTFOCUS'], '');
@@ -1370,8 +1426,24 @@ void main() {
                 );
                 return;
               }
+              if (failedSeason && data[season] == 'r') {
+                handler.resolve(
+                  Response<dynamic>(
+                    requestOptions: options,
+                    statusCode: 302,
+                    headers: Headers.fromMap({
+                      'location': ['/intranet/erro.aspx'],
+                    }),
+                  ),
+                );
+                return;
+              }
               body = page(data[season]!);
             }
+          } else if (path == '/intranet/erro.aspx') {
+            expect(options.method, 'GET');
+            expect(options.data, isNull);
+            body = '<p>Erro do Portal</p>';
           } else {
             expect(path, isNot('/intranet/exames/other-operation.aspx'));
             body = '<input id="ContentPlaceHolderMain_txtLoginISEP">';
@@ -1389,16 +1461,13 @@ void main() {
     );
     await connect();
     final registration = (await client.getExamRegistrations()).single;
-    expect(filters, ['n', 'r']);
+    expect(filters, ['r']);
     expect(registration.examAt, DateTime(2027, 1, 15, 9, 30));
     expect(registration.examType, 'Época Normal');
     expect(registration.subjectName, 'Synthetic module');
     expect(registration.state, ExamRegistrationState.unknown);
     hasGrid = false;
-    await expectLater(
-      client.getExamRegistrations(),
-      throwsA(isA<IntegrationException>()),
-    );
+    expect(await client.getExamRegistrations(), isEmpty);
     hasGrid = true;
     for (final unsafe in [
       'https://elsewhere.invalid/intranet/exames/inscricao.aspx',
@@ -1429,7 +1498,45 @@ void main() {
       client.getExamRegistrations(),
       throwsA(isA<IntegrationException>()),
     );
-    expect(filters, ['n']);
+    expect(filters, ['r']);
+
+    // The obvious production failure was a first filter 302 to a Portal
+    // error. The automatic Normal season is not posted, and a failed manual
+    // season cannot prevent checking the remaining displayed manual season.
+    replayRedirect = false;
+    failedSeason = true;
+    specialEnabled = true;
+    initialSelection = '';
+    filters.clear();
+    formReads = 0;
+    await connect();
+    await expectLater(
+      client.getExamRegistrations(),
+      throwsA(
+        isA<PartialExamRegistrationRead>()
+            .having(
+              (error) => error.registrations.single.examType,
+              'season',
+              'Época Especial de Setembro',
+            )
+            .having(
+              (error) => error.registrations.single.state,
+              'state',
+              ExamRegistrationState.registered,
+            ),
+      ),
+    );
+    expect(filters, ['r', 'e']);
+    expect(formReads, 2);
+
+    // Dropdown state already rendered by the server requires no postback.
+    failedSeason = false;
+    specialEnabled = false;
+    initialSelection = 'r';
+    filters.clear();
+    await connect();
+    expect(await client.getExamRegistrations(), isEmpty);
+    expect(filters, isEmpty);
   });
 
   test('loads the requested timetable week and four weeks forward', () async {
