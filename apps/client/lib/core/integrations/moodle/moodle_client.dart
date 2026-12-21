@@ -15,6 +15,9 @@ class MoodleAssignment {
     required this.dueAt,
     required this.url,
     this.submissionState,
+    this.moduleId,
+    this.mark,
+    this.markChecked = false,
     this.modifiedAt,
   });
 
@@ -24,17 +27,53 @@ class MoodleAssignment {
   final DateTime dueAt;
   final String url;
   final String? submissionState;
+  final String? moduleId;
+  final MoodleAssignmentMark? mark;
+  final bool markChecked;
   final DateTime? modifiedAt;
 
-  MoodleAssignment copyWith({String? submissionState}) => MoodleAssignment(
+  MoodleAssignment copyWith({
+    String? submissionState,
+    MoodleAssignmentMark? mark,
+    bool markChecked = false,
+  }) => MoodleAssignment(
     externalId: externalId,
     courseId: courseId,
     name: name,
     dueAt: dueAt,
     url: url,
     submissionState: submissionState ?? this.submissionState,
+    moduleId: moduleId,
+    mark: markChecked ? mark : this.mark,
+    markChecked: markChecked || this.markChecked,
     modifiedAt: modifiedAt,
   );
+}
+
+/// The score stays on its assignment; Moodle grade item names are display
+/// labels, not identifiers. Numeric marks retain Moodle's actual scale.
+class MoodleAssignmentMark {
+  const MoodleAssignmentMark({required this.value, required this.maximum});
+  final double value;
+  final double maximum;
+  Map<String, double> toJson() => {'value': value, 'maximum': maximum};
+  static MoodleAssignmentMark? fromJson(Object? json) {
+    if (json is! Map) return null;
+    final value = json['value'], maximum = json['maximum'];
+    if (value is! num ||
+        maximum is! num ||
+        !value.isFinite ||
+        !maximum.isFinite ||
+        maximum <= 0 ||
+        value < 0 ||
+        value > maximum) {
+      return null;
+    }
+    return MoodleAssignmentMark(
+      value: value.toDouble(),
+      maximum: maximum.toDouble(),
+    );
+  }
 }
 
 class MoodleSyncBundle {
@@ -55,6 +94,7 @@ class MoodleSyncBundle {
 
 class MoodleClient {
   static const mobileService = 'moodle_mobile_app';
+  static const _gradeItemsFunction = 'gradereport_user_get_grade_items';
   static const _invalidAssignmentSnapshot = IntegrationException(
     integration: 'Moodle',
     code: 'invalid_assignments_response',
@@ -227,7 +267,7 @@ class MoodleClient {
         for (final item in decodeAssignments(
           response,
           baseUrl: _dio.options.baseUrl,
-          since: since,
+          // Grade release does not change the assignment's own modified timestamp.
         )) {
           byId[item.externalId] = item;
         }
@@ -305,9 +345,30 @@ class MoodleClient {
     ) {
       await Future.wait(statusEntries.skip(start).take(3).map(readStatus));
     }
-    final assignmentsWithStatus = [
-      for (final entry in assignments) statuses[entry.externalId] ?? entry,
+    var assignmentsWithStatus = [
+      for (final entry in assignments)
+        if (statuses[entry.externalId] case final updated?) updated else entry,
     ];
+    if (!stopOptionalReads && _hasGradeReport(site)) {
+      assignmentsWithStatus = await _attachAssignmentMarks(
+        token,
+        userId.toInt(),
+        assignmentsWithStatus,
+        now: now,
+      );
+    }
+    // When optional evidence isn't accessible, an unchanged deadline can keep
+    // its prior cache entry. A verified grade read is itself a cache update.
+    assignmentsWithStatus = assignmentsWithStatus
+        .where(
+          (entry) =>
+              since == null ||
+              entry.markChecked ||
+              statuses.containsKey(entry.externalId) ||
+              entry.modifiedAt == null ||
+              entry.modifiedAt!.isAfter(since),
+        )
+        .toList();
     if (stopOptionalReads) {
       return MoodleSyncBundle(
         courses: courses,
@@ -386,6 +447,159 @@ class MoodleClient {
       announcementsVerified: announcementsVerified,
       assignmentsVerified: assignmentsVerified,
     );
+  }
+
+  static bool _hasGradeReport(Map site) => _asList(
+    site['functions'],
+  ).any((item) => item['name'] == _gradeItemsFunction);
+
+  Future<List<MoodleAssignment>> _attachAssignmentMarks(
+    String token,
+    int userId,
+    List<MoodleAssignment> assignments, {
+    required DateTime now,
+  }) async {
+    // Limit optional work to recent/upcoming coursework and at most eight
+    // gradebooks on each refresh. Moodle deadlines remain usable if it fails.
+    final active =
+        assignments
+            .where(
+              (a) =>
+                  a.dueAt.isAfter(now.subtract(const Duration(days: 120))) &&
+                  a.dueAt.isBefore(now.add(const Duration(days: 60))),
+            )
+            .toList()
+          ..sort(
+            (a, b) => a.dueAt
+                .difference(now)
+                .abs()
+                .compareTo(b.dueAt.difference(now).abs()),
+          );
+    final courseIds = active
+        .map((a) => int.tryParse(a.courseId))
+        .whereType<int>()
+        .toSet()
+        .take(8)
+        .toList();
+    final checked = <String, Map<String, MoodleAssignmentMark>>{};
+    bool stop = false;
+    for (var i = 0; i < courseIds.length && !stop; i += 3) {
+      await Future.wait(
+        courseIds.skip(i).take(3).map((courseId) async {
+          try {
+            final response = await _call(
+              token,
+              _gradeItemsFunction,
+              parameters: {'courseid': courseId, 'userid': userId},
+              maxAttempts: 1,
+              timeout: const Duration(seconds: 4),
+            );
+            final id = courseId.toString();
+            final marks = decodeAssignmentMarks(
+              response,
+              courseId: courseId,
+              userId: userId,
+              assignments: assignments.where((a) => a.courseId == id),
+            );
+            if (marks != null) checked[id] = marks;
+          } on IntegrationException catch (e) {
+            stop |= const {
+              'invalidtoken',
+              'invaliduser',
+              'accessexception',
+              'rate_limited',
+            }.contains(e.code);
+          }
+        }),
+      );
+    }
+    return [
+      for (final a in assignments)
+        if (checked[a.courseId] case final marks?)
+          a.copyWith(mark: marks[a.externalId], markChecked: true)
+        else
+          a,
+    ];
+  }
+
+  /// null = unverified course; empty = verified but no published numeric marks.
+  /// Moodle 4.x user grade reports scope items by course and account, and use
+  /// (module, instance, item number) for the item identity.
+  static Map<String, MoodleAssignmentMark>? decodeAssignmentMarks(
+    dynamic json, {
+    required int courseId,
+    required int userId,
+    required Iterable<MoodleAssignment> assignments,
+  }) {
+    if (json is! Map ||
+        json['usergrades'] is! List ||
+        (json['warnings'] != null &&
+            (json['warnings'] is! List ||
+                (json['warnings'] as List).isNotEmpty))) {
+      return null;
+    }
+    final rows = json['usergrades'] as List;
+    if (rows.length != 1 || rows.single is! Map) return null;
+    final row = rows.single as Map;
+    if (row['courseid'] != courseId ||
+        row['userid'] != userId ||
+        row['gradeitems'] is! List) {
+      return null;
+    }
+    final items = row['gradeitems'] as List;
+    if (items.length > 3000 || items.any((i) => i is! Map)) return null;
+    final identified = <String, List<Map>>{};
+    final byId = {
+      for (final a in assignments.where(
+        (a) => a.courseId == courseId.toString(),
+      ))
+        a.externalId: a,
+    };
+    for (final i in items.cast<Map>()) {
+      if (i['itemtype'] != 'mod' ||
+          i['itemmodule'] != 'assign' ||
+          i['itemnumber'] != 0) {
+        continue;
+      }
+      final id = i['iteminstance']?.toString();
+      if (id == null || !byId.containsKey(id)) continue;
+      (identified[id] ??= []).add(i);
+    }
+    final result = <String, MoodleAssignmentMark>{};
+    bool flagged(Map item, String key) =>
+        item[key] != null && item[key] != false && item[key] != 0;
+    for (final entry in identified.entries) {
+      if (entry.value.length != 1) {
+        continue; // Ambiguous primary item; never guess.
+      }
+      final item = entry.value.single;
+      final module = byId[entry.key]!.moduleId;
+      if (module != null &&
+          item['cmid'] != null &&
+          item['cmid'].toString() != module) {
+        continue;
+      }
+      if (flagged(item, 'gradeishidden') ||
+          flagged(item, 'gradehiddenbydate') ||
+          flagged(item, 'gradeneedsupdate') ||
+          flagged(item, 'scaleid')) {
+        continue;
+      }
+      final minimum = item['grademin'];
+      if (minimum is num &&
+          item['graderaw'] is num &&
+          (item['graderaw'] as num) < minimum) {
+        continue;
+      }
+      if (MoodleAssignmentMark.fromJson({
+            'value': item['graderaw'],
+            'maximum': item['grademax'],
+          })
+          case final mark?) {
+        result[entry.key] = mark;
+      }
+    }
+    return result;
   }
 
   // The official assignment endpoint may include a `module` warning even
@@ -549,7 +763,13 @@ class MoodleClient {
       final courseId = course['id']?.toString() ?? '';
       for (final item in _asList(course['assignments'])) {
         final due = item['duedate'];
-        if (item['id'] == null || due is! num || due <= 0) continue;
+        final assignmentId = item['id'];
+        if (assignmentId is! int ||
+            assignmentId <= 0 ||
+            due is! num ||
+            due <= 0) {
+          continue;
+        }
         final modifiedSeconds = item['timemodified'] as num?;
         final modifiedAt = modifiedSeconds == null
             ? null
@@ -560,7 +780,8 @@ class MoodleClient {
         if (since != null && modifiedAt != null && !modifiedAt.isAfter(since)) {
           continue;
         }
-        final moduleId = item['cmid'] ?? item['id'];
+        final cmid = item['cmid'];
+        final moduleId = cmid is int && cmid > 0 ? cmid.toString() : null;
         result.add(
           MoodleAssignment(
             externalId: item['id'].toString(),
@@ -570,7 +791,8 @@ class MoodleClient {
               due.toInt() * 1000,
               isUtc: true,
             ),
-            url: '$baseUrl/mod/assign/view.php?id=$moduleId',
+            url: '$baseUrl/mod/assign/view.php?id=${moduleId ?? assignmentId}',
+            moduleId: moduleId,
             submissionState: item['submissionstatus']?.toString(),
             modifiedAt: modifiedAt,
           ),

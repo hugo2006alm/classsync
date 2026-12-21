@@ -1,4 +1,6 @@
 import 'dart:convert';
+import '../../core/integrations/moodle/moodle_client.dart'
+    show MoodleAssignmentMark;
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
@@ -12,8 +14,11 @@ import '../../domain/academic/academic_models.dart';
 import '../../domain/academic/portal_record_validation.dart';
 import '../../domain/academic/grade_roster_term.dart';
 import '../../core/academic/academic_sync_service.dart';
+import '../../core/integrations/portal/portal_edition_exam_calendar.dart';
 import '../shared/page_frame.dart';
 import 'academic_connections_dialog.dart';
+
+part 'academic_reading.dart';
 
 class AcademicScreen extends ConsumerStatefulWidget {
   const AcademicScreen({super.key, this.initialSection = 0});
@@ -523,23 +528,41 @@ class _TasksSection extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final now = DateTime.now();
+    final recent = records
+        .where(
+          (r) =>
+              r.kind == AcademicRecordKind.evaluation &&
+              r.source == AcademicSource.moodle &&
+              r.startsAt != null,
+        )
+        .toList();
+    bool completed(AcademicRecord r) =>
+        const {'submitted', 'graded'}.contains(r.payload['submissionState']) ||
+        MoodleAssignmentMark.fromJson(r.payload['moodleMark']) != null;
     final upcoming =
-        records
+        recent
             .where(
-              (record) =>
-                  record.kind == AcademicRecordKind.evaluation &&
-                  record.source == AcademicSource.moodle &&
-                  record.startsAt?.isAfter(
-                        now.subtract(const Duration(days: 1)),
-                      ) ==
-                      true &&
-                  !const {
-                    'submitted',
-                    'graded',
-                  }.contains(record.payload['submissionState']),
+              (r) =>
+                  !completed(r) &&
+                  r.startsAt!.isAfter(now.subtract(const Duration(days: 1))),
             )
             .toList()
           ..sort((a, b) => a.startsAt!.compareTo(b.startsAt!));
+    final finished = recent.where(completed).toList()
+      ..sort((a, b) => b.startsAt!.compareTo(a.startsAt!));
+    final courseNames = {
+      for (final item in records)
+        if (item.kind == AcademicRecordKind.moodleCourse &&
+            item.source == AcademicSource.moodle &&
+            item.title.trim().isNotEmpty)
+          item.externalId: item.title.trim(),
+    };
+    final subjectNames = {
+      for (final item
+          in ref.watch(activeSubjectsProvider).valueOrNull ??
+              <AcademicSubject>[])
+        item.notionId: item.name,
+    };
     final taskRecords = records
         .where((record) => record.kind == AcademicRecordKind.lectureTask)
         .toList();
@@ -570,6 +593,53 @@ class _TasksSection extends ConsumerWidget {
               );
       return statusOrder == 0 ? byDate(a, b) : statusOrder;
     });
+    Widget task(AcademicRecord record) {
+      final mark = MoodleAssignmentMark.fromJson(record.payload['moodleMark']);
+      return ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+        title: Text(
+          record.title,
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+        subtitle: Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: Wrap(
+            spacing: 10,
+            runSpacing: 4,
+            children: [
+              Text(
+                courseNames[record.payload['courseId']?.toString()] ??
+                    subjectNames[record.subjectId] ??
+                    'Course not identified',
+                style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                  color: Theme.of(context).colorScheme.primary,
+                ),
+              ),
+              Text(
+                DateFormat.MMMEd().add_Hm().format(record.startsAt!.toLocal()),
+              ),
+              if (mark != null)
+                Text(
+                  'Moodle grade: ${_compactNumber(mark.value)} / ${_compactNumber(mark.maximum)}',
+                  style: Theme.of(
+                    context,
+                  ).textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w700),
+                ),
+            ],
+          ),
+        ),
+        onTap: () {
+          final source = EvaluationEvent.fromJson(record.payload).provenance
+              .where((entry) => entry.source == AcademicSource.moodle)
+              .firstOrNull
+              ?.url;
+          if (source != null) {
+            unawaited(ref.read(academicHubActionsProvider).openSource(source));
+          }
+        },
+      );
+    }
+
     final config = ref.watch(academicConnectionStateProvider).valueOrNull;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -581,25 +651,12 @@ class _TasksSection extends ConsumerWidget {
                 ? 'No upcoming assignments in the saved Moodle copy.'
                 : 'Connect Moodle to see official deadlines. Lecture suggestions stay separate.',
           ),
-        for (final record in upcoming)
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.assignment_outlined),
-            title: Text(record.title),
-            subtitle: Text(
-              'Moodle • ${DateFormat.MMMEd().add_Hm().format(record.startsAt!.toLocal())}',
-            ),
-            onTap: () {
-              final source = EvaluationEvent.fromJson(record.payload).provenance
-                  .where((entry) => entry.source == AcademicSource.moodle)
-                  .firstOrNull
-                  ?.url;
-              if (source != null) {
-                unawaited(
-                  ref.read(academicHubActionsProvider).openSource(source),
-                );
-              }
-            },
+        for (final record in upcoming) task(record),
+        if (finished.isNotEmpty)
+          ExpansionTile(
+            key: const PageStorageKey('moodle-finished-tasks'),
+            title: Text('Submitted & graded (${finished.length})'),
+            children: [for (final record in finished) task(record)],
           ),
         for (final record in kept) _TaskTile(record: record),
         if (suggestions.isNotEmpty)
@@ -854,7 +911,7 @@ class _ProgressSection extends StatelessWidget {
                         style: Theme.of(context).textTheme.titleLarge,
                       ),
                       Text(
-                        '${enrolled.isEmpty ? 'No enrolment list saved' : '${enrolled.length} saved enrolments'} · ${history.length} history records · read-only Portal data',
+                        '${enrolled.isEmpty ? 'No enrolment list saved' : '${enrolled.length} saved enrolments'} · ${history.length} saved ${history.length == 1 ? 'result' : 'results'}',
                       ),
                     ],
                   ),
@@ -863,35 +920,12 @@ class _ProgressSection extends StatelessWidget {
             ),
           ),
         ),
-        if (registrations.isNotEmpty) ...[
-          const SizedBox(height: 14),
-          const SectionHeader('Exam registration'),
-          Card(
-            child: Column(
-              children: [
-                for (final record in registrations)
-                  ListTile(
-                    leading: const Icon(Icons.how_to_reg_outlined),
-                    title: Text(
-                      record.payload['subjectName'] as String? ?? record.title,
-                    ),
-                    subtitle: Text(
-                      [
-                        record.payload['examType'] as String? ?? 'Exam',
-                        record.payload['state'] as String? ?? 'unknown',
-                        if (record.endsAt != null)
-                          'closes ${DateFormat.yMMMd().format(record.endsAt!)}',
-                        if (record.payload['fee'] case final String fee) fee,
-                        'Portal copy: ${DateFormat.MMMd().add_Hm().format(record.syncedAt.toLocal())}',
-                      ].join(' · '),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ],
-        const SizedBox(height: 18),
+        const SizedBox(height: 12),
         _GradesSection(records: records, subjects: subjects),
+        if (registrations.isNotEmpty) ...[
+          const SizedBox(height: 16),
+          _RegistrationArchive(records: registrations),
+        ],
       ],
     );
   }
@@ -924,129 +958,7 @@ class _AbsencesSection extends ConsumerWidget {
             'Refresh to check Portal. An empty cache does not mean you have zero absences.',
       );
     }
-    final plans = values.expand((item) => item.byType);
-    final verified = plans
-        .where((type) => type.plannedClasses != null && !type.isEstimate)
-        .length;
-    final estimates = plans.where((type) => type.isEstimate).length;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(18),
-            child: Row(
-              children: [
-                const Icon(Icons.fact_check_outlined, size: 36),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '${values.length} ${values.length == 1 ? 'subject' : 'subjects'} checked',
-                        style: Theme.of(context).textTheme.titleLarge,
-                      ),
-                      Text(
-                        'One-third limit, separately for TP, PL and field classes. '
-                        '${verified > 0 ? '$verified Portal plans. ' : ''}'
-                        '${estimates > 0 ? '$estimates timetable estimates. ' : ''}'
-                        'Special statuses can have different rules.',
-                      ),
-                    ],
-                  ),
-                ),
-                if (values.firstOrNull?.sourceUrl.isNotEmpty == true)
-                  IconButton(
-                    tooltip: 'Open absences in Portal',
-                    onPressed: () => unawaited(
-                      ref
-                          .read(academicHubActionsProvider)
-                          .openSource(values.first.sourceUrl),
-                    ),
-                    icon: const Icon(Icons.open_in_new_rounded),
-                  ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 12),
-        Card(
-          child: Column(
-            children: [
-              for (var index = 0; index < values.length; index++) ...[
-                _AbsenceTile(value: values[index]),
-                if (index < values.length - 1) const Divider(height: 1),
-              ],
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _AbsenceTile extends StatelessWidget {
-  const _AbsenceTile({required this.value});
-  final AbsenceSummary value;
-
-  @override
-  Widget build(BuildContext context) => ListTile(
-    dense: true,
-    title: Text(value.subjectName),
-    subtitle: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          '${_compactNumber(value.absences)} missed '
-          '${value.measuredInHours ? 'class hours' : 'classes'} in total',
-        ),
-        if (value.byType.isEmpty)
-          const Text('A separate TP or PL count is not available in this copy.')
-        else
-          for (final portion in value.byType)
-            Text(
-              _line(portion),
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: !portion.isEstimate && (portion.overLimit ?? 0) > 0
-                    ? Theme.of(context).colorScheme.error
-                    : null,
-              ),
-            ),
-      ],
-    ),
-  );
-
-  String _line(AttendanceByType portion) {
-    final missed = portion.missedClasses;
-    final planned = portion.plannedClasses;
-    final label = portion.type.label;
-    if (missed == null) {
-      final hours = portion.missedHours;
-      if (planned != null && portion.limit != null) {
-        final count = hours == null
-            ? 'missed count unavailable'
-            : '${_compactNumber(hours)} missed hours';
-        return '$label · $planned planned · cap ${portion.limit} · $count';
-      }
-      return hours == null
-          ? '$label · class count unavailable'
-          : '$label · ${_compactNumber(hours)} missed hours · no class count';
-    }
-    if (planned == null) return '$label · $missed missed · plan unavailable';
-    final limit = portion.limit!;
-    if (portion.isEstimate) {
-      return '$label · $missed missed / ≈$planned planned · estimated cap $limit';
-    }
-    final over = portion.overLimit ?? 0;
-    final remaining = portion.remaining ?? 0;
-    final status = over > 0
-        ? '$over over standard limit'
-        : remaining == 0
-        ? 'at the limit'
-        : '$remaining left';
-    final source = portion.fromTimetable ? ' · full Portal timetable' : '';
-    return '$label · $missed missed / $planned planned · cap $limit · $status$source';
+    return _AttendanceLedger(values: values);
   }
 }
 
@@ -2241,7 +2153,7 @@ class _EvaluationSection extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final eventRecords = records
+    final eventRecords = coalescePortalExamCopies(records, records)
         .where(
           (item) =>
               item.kind == AcademicRecordKind.evaluation &&
@@ -2316,19 +2228,46 @@ class _EvaluationSection extends ConsumerWidget {
                     ),
                     onReminder: (minutes) {
                       final source = events[index].provenance.first;
-                      final record = eventRecords
-                          .where(
-                            (item) =>
-                                item.source == source.source &&
-                                item.externalId == source.externalId,
-                          )
-                          .firstOrNull;
+                      final record =
+                          eventRecords
+                              .where(
+                                (item) =>
+                                    item.externalId ==
+                                        events[index].externalId &&
+                                    item.source == source.source,
+                              )
+                              .firstOrNull ??
+                          eventRecords
+                              .where(
+                                (item) =>
+                                    item.source == source.source &&
+                                    item.externalId == source.externalId,
+                              )
+                              .firstOrNull;
                       if (record != null) {
-                        unawaited(
-                          ref
-                              .read(academicHubActionsProvider)
-                              .setEvaluationReminder(record, minutes),
-                        );
+                        final actions = ref.read(academicHubActionsProvider);
+                        final ids = events[index].provenance
+                            .where((p) => p.source == AcademicSource.portal)
+                            .map((p) => p.externalId)
+                            .toSet();
+                        // A pre-upgrade cache may still hold both physical rows. Keep
+                        // only the canonical reminder active, including when switching it off.
+                        unawaited(() async {
+                          if (record.source == AcademicSource.portal &&
+                              ids.length > 1) {
+                            for (final old in records.where(
+                              (item) =>
+                                  item.source == AcademicSource.portal &&
+                                  item.kind == AcademicRecordKind.evaluation &&
+                                  item.key != record.key &&
+                                  ids.contains(item.externalId) &&
+                                  item.payload['reminderMinutes'] != null,
+                            )) {
+                              await actions.setEvaluationReminder(old, null);
+                            }
+                          }
+                          await actions.setEvaluationReminder(record, minutes);
+                        }());
                       }
                     },
                   ),
@@ -2639,64 +2578,136 @@ class _EvaluationTile extends StatelessWidget {
   final ValueChanged<String> onOpen;
 
   @override
-  Widget build(BuildContext context) => ListTile(
-    leading: SizedBox(
-      width: 54,
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
+  Widget build(BuildContext context) {
+    final portal = event.provenance.any(
+      (p) => p.source == AcademicSource.portal,
+    );
+    final exam =
+        portal && SubjectMapper.normalize(event.type).contains('epoca');
+    final season = event.type.replaceFirst(
+      RegExp(r'^exame\s*[·:–-]\s*', caseSensitive: false),
+      '',
+    );
+    final rooms = (event.location ?? '')
+        .split(RegExp(r'[,·;]'))
+        .map((r) => r.trim())
+        .where((r) => r.isNotEmpty)
+        .toSet();
+    final sources = event.provenance
+        .map((p) => p.source.name)
+        .toSet()
+        .join(' + ');
+    return ListTile(
+      leading: SizedBox(
+        width: 54,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(DateFormat.MMM().format(event.start).toUpperCase()),
+            Text(
+              '${event.start.day}',
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+          ],
+        ),
+      ),
+      title: Row(
         children: [
-          Text(DateFormat.MMM().format(event.start).toUpperCase()),
-          Text(
-            '${event.start.day}',
-            style: Theme.of(context).textTheme.titleLarge,
+          Expanded(
+            child: Text(
+              exam
+                  ? (event.subjectName ?? event.subjectCode ?? event.title)
+                  : event.title,
+            ),
           ),
+          if (event.changedFields.isNotEmpty)
+            const Tooltip(
+              message: 'Official date/details changed since last sync',
+              child: Icon(Icons.change_circle_rounded),
+            ),
         ],
       ),
-    ),
-    title: Row(
-      children: [
-        Expanded(child: Text(event.title)),
-        if (event.changedFields.isNotEmpty)
-          const Tooltip(
-            message: 'Official date/details changed since last sync',
-            child: Icon(Icons.change_circle_rounded),
-          ),
-      ],
-    ),
-    subtitle: Text(
-      [
-        DateFormat.Hm().format(event.start),
-        if (event.location != null) event.location!,
-        event.provenance.map((item) => item.source.name).join(' + '),
-        if (event.registrationState != ExamRegistrationState.unknown)
-          'registration: ${event.registrationState.name}',
-      ].join(' · '),
-    ),
-    onTap: () {
-      final url = event.provenance
-          .map((item) => item.url)
-          .whereType<String>()
-          .firstOrNull;
-      if (url != null) {
-        onOpen(url);
-      }
-    },
-    trailing: PopupMenuButton<int>(
-      tooltip: 'Reminder',
-      icon: Icon(
-        event.reminderMinutes == null
-            ? Icons.notifications_none_rounded
-            : Icons.notifications_active_rounded,
+      subtitle: Text(
+        [
+          DateFormat.Hm().format(event.start),
+          if (exam) season,
+          if (rooms.isNotEmpty)
+            rooms.length > 2 ? '${rooms.length} rooms' : rooms.join(', '),
+          if (!exam) sources,
+          if (event.registrationState != ExamRegistrationState.unknown)
+            'registration: ${event.registrationState.name}',
+        ].join(' · '),
       ),
-      onSelected: (value) => onReminder(value < 0 ? null : value),
-      itemBuilder: (context) => const [
-        PopupMenuItem(value: 60, child: Text('1 hour before')),
-        PopupMenuItem(value: 1440, child: Text('1 day before')),
-        PopupMenuItem(value: 10080, child: Text('1 week before')),
-        PopupMenuItem(value: -1, child: Text('Off')),
-      ],
-    ),
-  );
+      onTap: () {
+        final url = event.provenance
+            .map((item) => item.url)
+            .whereType<String>()
+            .firstOrNull;
+        if (exam) {
+          showModalBottomSheet<void>(
+            context: context,
+            showDragHandle: true,
+            useSafeArea: true,
+            builder: (ctx) => SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    event.subjectName ?? event.title,
+                    style: Theme.of(ctx).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    '$season · ${DateFormat.yMMMd().add_Hm().format(event.start)}',
+                  ),
+                  if (rooms.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Text('Rooms: ${rooms.join(', ')}'),
+                    ),
+                  if (event.registrationState == ExamRegistrationState.unknown)
+                    const Text(
+                      'A calendar date does not confirm registration.',
+                    ),
+                  if (url != null)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        icon: const Icon(Icons.open_in_new_rounded),
+                        label: const Text('Open Portal'),
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          onOpen(url);
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          );
+        } else if (url != null) {
+          onOpen(url);
+        }
+      },
+      trailing: PopupMenuButton<int>(
+        tooltip: 'Reminder',
+        icon: Icon(
+          event.reminderMinutes == null
+              ? Icons.notifications_none_rounded
+              : Icons.notifications_active_rounded,
+        ),
+        onSelected: (value) => onReminder(value < 0 ? null : value),
+        itemBuilder: (context) => const [
+          PopupMenuItem(value: 60, child: Text('1 hour before')),
+          PopupMenuItem(value: 1440, child: Text('1 day before')),
+          PopupMenuItem(value: 10080, child: Text('1 week before')),
+          PopupMenuItem(value: -1, child: Text('Off')),
+        ],
+      ),
+    );
+  }
 }
 
 class _GradesSection extends ConsumerWidget {
@@ -2870,7 +2881,7 @@ class _GradesSection extends ConsumerWidget {
           children: [
             Expanded(
               child: Text(
-                '${subjectKeys.length} current subjects · $officialCount official',
+                '${subjectKeys.length} current subjects · $officialCount official ${officialCount == 1 ? 'mark' : 'marks'}',
                 style: Theme.of(context).textTheme.titleMedium,
               ),
             ),
@@ -3184,9 +3195,9 @@ class _SubjectGrades extends StatelessWidget {
         subtitle: Text(
           [
             if (current.isNotEmpty)
-              '$published/${current.length} official marks',
+              '$published published ${published == 1 ? 'mark' : 'marks'}',
             if (confirmedFucs > 0)
-              '$confirmedFucs verified weight sets'
+              'Assessment weights available'
             else if (formulaRecords.isNotEmpty)
               'FUC rules available',
           ].join(' · '),
@@ -3206,10 +3217,16 @@ class _SubjectGrades extends StatelessWidget {
                   if (item.minimum != null) 'minimum ${item.minimum}',
                 ].join(' · '),
               ),
-              trailing: Text(item.value?.toStringAsFixed(2) ?? '—'),
+              trailing: Text(
+                item.value?.toStringAsFixed(2) ?? '—',
+                style: Theme.of(
+                  context,
+                ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+              ),
             ),
           if (targets.isNotEmpty)
             ExpansionTile(
+              key: PageStorageKey('grade-targets:$title'),
               title: const Text('Grade targets'),
               dense: true,
               children: [
@@ -3228,6 +3245,7 @@ class _SubjectGrades extends StatelessWidget {
           if (formulaRecords.isNotEmpty)
             ExpansionTile(
               dense: true,
+              key: PageStorageKey('fuc-details:$title'),
               title: const Text('FUC weights and rules'),
               children: [
                 for (final record in formulaRecords)
@@ -3261,98 +3279,137 @@ class _FormulaSummary extends ConsumerWidget {
     final source = formula.components.firstOrNull?.sourceUrl;
     final year = formula.components.firstOrNull?.academicYear;
     final official = formula.id.startsWith('edition:') && formula.confirmed;
+    final officialMarks = grades
+        .where(
+          (g) =>
+              g.source == GradeValueSource.officialPortal &&
+              !g.isHistorical &&
+              g.value != null &&
+              (year == null ||
+                  g.academicYear == null ||
+                  g.academicYear == year),
+        )
+        .toList();
+    String key(String name) =>
+        SubjectMapper.normalize(name).replaceFirst(RegExp(r' (?:nr|r)$'), '');
+    final linked = <GradeComponent>{};
     final components = formula.components.map((component) {
-      final candidates = grades
+      final keys = {
+        key(component.name),
+        if (component.assessmentLabel != null) key(component.assessmentLabel!),
+        ...component.name.split(' / ').map(key),
+      }..remove('');
+      final candidates = officialMarks
           .where(
-            (grade) =>
-                grade.source == GradeValueSource.officialPortal &&
-                !grade.isHistorical &&
-                SubjectMapper.normalize(grade.name) ==
-                    SubjectMapper.normalize(component.name) &&
+            (g) =>
                 (component.academicYear == null ||
-                    component.academicYear == grade.academicYear),
+                    g.academicYear == component.academicYear) &&
+                keys.contains(key(g.name)),
           )
-          .map((item) => item.value)
-          .whereType<double>()
           .toList();
-      return component.copyWith(
-        value: candidates.length == 1 ? candidates.single : null,
-        keepValue: false,
-      );
+      final uniqueWeight =
+          formula.components
+              .where(
+                (other) => {
+                  key(other.name),
+                  if (other.assessmentLabel != null)
+                    key(other.assessmentLabel!),
+                  ...other.name.split(' / ').map(key),
+                }.intersection(keys).isNotEmpty,
+              )
+              .length ==
+          1;
+      final grade = uniqueWeight && candidates.length == 1
+          ? candidates.single
+          : null;
+      if (grade != null) linked.add(grade);
+      return component.copyWith(value: grade?.value, keepValue: false);
     }).toList();
+    final unlinked = officialMarks.where((g) => !linked.contains(g)).toList();
     final effective = formula.copyWith(components: components);
     final weight = components.fold<double>(
       0,
       (sum, component) => sum + (component.weight ?? 0),
     );
-    final targets = !formula.confirmed || (weight - 1).abs() > 0.001
+    final targets =
+        linked.isEmpty ||
+            unlinked.isNotEmpty ||
+            !formula.confirmed ||
+            (weight - 1).abs() > 0.001
         ? const <double, GradeCalculation>{}
         : {
             for (final target in [9.5, 14.0, 16.0, 18.0])
               target: GradeCalculator.calculate(effective, target: target),
           };
-    return Card.outlined(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(child: Text(formula.label)),
-                if (!formula.confirmed)
-                  FilledButton.tonal(
-                    onPressed: (weight - 1).abs() <= 0.001 ? onConfirm : null,
-                    child: const Text('Review and confirm'),
-                  )
-                else
-                  Text(
-                    official ? 'Portal verified' : 'Confirmed',
-                    style: Theme.of(context).textTheme.labelSmall,
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 2, 4, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(child: Text(formula.label)),
+              if (!formula.confirmed)
+                FilledButton.tonal(
+                  onPressed: (weight - 1).abs() <= 0.001 ? onConfirm : null,
+                  child: const Text('Review and confirm'),
+                )
+              else
+                Text(
+                  official ? 'Portal verified' : 'Confirmed',
+                  style: Theme.of(context).textTheme.labelSmall,
+                ),
+              if (source != null)
+                IconButton(
+                  tooltip: 'Open official course fiche',
+                  icon: const Icon(Icons.open_in_new_rounded),
+                  onPressed: () => unawaited(
+                    ref.read(academicHubActionsProvider).openSource(source),
                   ),
-                if (source != null)
-                  IconButton(
-                    tooltip: 'Open official course fiche',
-                    icon: const Icon(Icons.open_in_new_rounded),
-                    onPressed: () => unawaited(
-                      ref.read(academicHubActionsProvider).openSource(source),
+                ),
+            ],
+          ),
+          if (year != null)
+            Text(year, style: Theme.of(context).textTheme.labelSmall),
+          for (final component in components)
+            _WeightLine(component: component, hasUnlinked: unlinked.isNotEmpty),
+          if (unlinked.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text(
+                'The Portal lists ${unlinked.map((g) => g.name).join(', ')}, but does not link '
+                '${unlinked.length == 1 ? 'that mark' : 'those marks'} to a weight. '
+                'No final-grade estimate is shown.',
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+            ),
+          if ((weight - 1).abs() > 0.001)
+            Text(
+              'Weights total ${(weight * 100).toStringAsFixed(0)}%; confirmation is blocked.',
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          if (!formula.confirmed)
+            const Text(
+              'Imported from FUC. Calculations stay disabled until you confirm this structure.',
+            ),
+          if (targets.isNotEmpty)
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: const Text('Average needed on ungraded components'),
+              children: [
+                for (final entry in targets.entries)
+                  ListTile(
+                    title: Text('For a final mark of ${entry.key}'),
+                    trailing: Text(
+                      entry.value.possible
+                          ? entry.value.requiredAverage?.toStringAsFixed(2) ??
+                                'Achieved'
+                          : 'Not reachable',
                     ),
                   ),
               ],
             ),
-            if (year != null)
-              Text(year, style: Theme.of(context).textTheme.labelSmall),
-            for (final component in components)
-              Text(
-                '${component.name}: ${((component.weight ?? 0) * 100).toStringAsFixed(0)}%'
-                '${component.minimum == null ? '' : ' · minimum ${component.minimum}'}'
-                '${component.value == null ? ' · remaining' : ' · ${component.value!.toStringAsFixed(2)}'}',
-              ),
-            if ((weight - 1).abs() > 0.001)
-              Text(
-                'Weights total ${(weight * 100).toStringAsFixed(0)}%; confirmation is blocked.',
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
-            if (!formula.confirmed)
-              const Text(
-                'Imported from FUC. Calculations stay disabled until you confirm this structure.',
-              ),
-            if (targets.isNotEmpty)
-              Wrap(
-                spacing: 8,
-                children: [
-                  for (final entry in targets.entries)
-                    Chip(
-                      label: Text(
-                        entry.value.possible
-                            ? '${entry.key}: ${entry.value.requiredAverage?.toStringAsFixed(2) ?? 'done'} needed'
-                            : '${entry.key}: impossible',
-                      ),
-                    ),
-                ],
-              ),
-          ],
-        ),
+        ],
       ),
     );
   }

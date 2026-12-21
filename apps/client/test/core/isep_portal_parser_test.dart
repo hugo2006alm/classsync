@@ -1034,6 +1034,33 @@ void main() {
       },
     );
 
+    test(
+      'imports a friendly assessment name only from an explicitly labelled FUC column',
+      () {
+        expect(formulas().single.components.first.assessmentLabel, isNull);
+        final html = _fucGlobalWeightHtml()
+            .replaceFirst(
+              'Mín / Min</td>',
+              'Mín / Min</td><td>Descrição / Description</td>',
+            )
+            .replaceFirst(
+              'disabled></td><td>-</td></tr>',
+              'disabled></td><td>-</td><td>Prototype review</td></tr>',
+            );
+        final f = parser
+            .parseEditionFormulas(
+              html,
+              sourceUrl:
+                  'https://portal.isep.ipp.pt/intranet/education/visualiza_ficha_uc_v10.aspx?cde=12',
+              course: course,
+            )
+            .single;
+        final c = AssessmentFormula.fromJson(f.toJson()).components.first;
+        expect(c.name, 'M1 - NR');
+        expect(c.assessmentLabel, 'Prototype review');
+        expect(c.weight, 0.5);
+      },
+    );
     test('does not add the exam to a complete coursework scheme', () {
       final components = formulas(courseworkWeight: 100).single.components;
       expect(components.map((e) => e.name), ['M1 - NR']);

@@ -69,3 +69,7 @@ ClassSync never marks the remote notice read. Portal and Moodle alert preference
 are separate. Enrolment, history, ECTS, exam options, registration windows,
 states, and fees are read-only. ClassSync never infers registration from an exam
 schedule and implements no registration write endpoint.
+
+### Academic reading view
+
+Attendance compares missed classes with the permitted absences **for the same class type**. Lesson totals and their source stay under each course; an unknown count is never zero. Grades and published marks come before the optional exam-registration archive. The FUC only links unambiguous marks; matching a number in two differently named assessments isn't evidence. Moodle assignments use their course ID, and the calendar reconciles the timetable and edition copies of a sitting without assuming registration.

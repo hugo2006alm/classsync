@@ -4,6 +4,181 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test(
+    'joins a differently named Moodle grade on its assignment ID, including on incremental refresh',
+    () async {
+      const assignmentId = 23, moduleId = 83, courseId = 42, userId = 11;
+      const function = 'gradereport_user_get_grade_items';
+      final due =
+          DateTime.now().add(const Duration(days: 2)).millisecondsSinceEpoch ~/
+          1000;
+      final dio = Dio(BaseOptions(baseUrl: 'https://moodle.isep.ipp.pt'));
+      var hideGrade = false;
+      var gradeReads = 0;
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) {
+            final params = request.data as Map;
+            final data = switch (params['wsfunction']) {
+              'core_webservice_get_site_info' => {
+                'userid': userId,
+                'functions': [
+                  {'name': function},
+                ],
+              },
+              'core_enrol_get_users_courses' => [
+                {'id': courseId, 'fullname': 'Networks'},
+              ],
+              'mod_assign_get_assignments' => {
+                'courses': [
+                  {
+                    'id': courseId,
+                    'assignments': [
+                      {
+                        'id': assignmentId,
+                        'cmid': moduleId,
+                        'name': 'Due: Project delivery',
+                        'duedate': due,
+                        'timemodified': due - 864000,
+                      },
+                    ],
+                  },
+                ],
+              },
+              'mod_assign_get_submission_status' => {},
+              function => {
+                'usergrades': [
+                  {
+                    'userid': userId,
+                    'courseid': courseId,
+                    'gradeitems': [
+                      {
+                        'itemtype': 'mod',
+                        'itemmodule': 'assign',
+                        'iteminstance': assignmentId,
+                        'itemnumber': 0,
+                        'cmid': moduleId,
+                        'itemname': 'Final project assessment',
+                        'graderaw': 17.5,
+                        'grademax': 20,
+                        'gradeishidden': hideGrade,
+                      },
+                      {
+                        'itemtype': 'manual',
+                        'itemname': 'Due: Project delivery',
+                        'graderaw': 5,
+                        'grademax': 20,
+                      },
+                      {
+                        'itemtype': 'mod',
+                        'itemmodule': 'quiz',
+                        'iteminstance': assignmentId,
+                        'itemnumber': 0,
+                        'graderaw': 2,
+                        'grademax': 20,
+                      },
+                    ],
+                  },
+                ],
+                'warnings': [],
+              },
+              'mod_forum_get_forums_by_courses' => [],
+              _ => throw StateError('Unexpected fixture function'),
+            };
+            if (params['wsfunction'] == function) {
+              gradeReads++;
+              expect(params['courseid'], courseId);
+              expect(params['userid'], userId);
+            }
+            handler.resolve(
+              Response<dynamic>(
+                requestOptions: request,
+                statusCode: 200,
+                data: data,
+              ),
+            );
+          },
+        ),
+      );
+      final client = MoodleClient(dio: dio);
+      final synced = await client.synchronize('fixture', since: DateTime.now());
+      final assignment = synced.assignments.single;
+      expect(assignment.name, 'Due: Project delivery');
+      expect(assignment.moduleId, '83');
+      expect(assignment.markChecked, isTrue);
+      expect(assignment.mark?.value, 17.5);
+      expect(assignment.mark?.maximum, 20);
+      hideGrade = true;
+      final next = (await client.synchronize(
+        'fixture',
+        since: DateTime.now(),
+      )).assignments.single;
+      expect(next.markChecked, isTrue);
+      expect(next.mark, isNull);
+      expect(gradeReads, 2);
+    },
+  );
+
+  test(
+    'Moodle grade identity rejects another account, course, module, or ambiguous item',
+    () {
+      final a = MoodleAssignment(
+        externalId: '23',
+        moduleId: '83',
+        courseId: '42',
+        name: 'Assessment',
+        dueAt: DateTime.now(),
+        url: 'https://moodle.isep.ipp.pt',
+      );
+      final primary = {
+        'itemtype': 'mod',
+        'itemmodule': 'assign',
+        'iteminstance': 23,
+        'itemnumber': 0,
+        'cmid': 83,
+        'graderaw': 0,
+        'grademax': 20,
+      };
+      List<Map<String, Object>> rows(
+        List<Object> entries, {
+        int user = 11,
+        int course = 42,
+      }) => [
+        {'userid': user, 'courseid': course, 'gradeitems': entries},
+      ];
+      Map<String, MoodleAssignmentMark>? decode(List<Object> rows) =>
+          MoodleClient.decodeAssignmentMarks(
+            {'usergrades': rows},
+            courseId: 42,
+            userId: 11,
+            assignments: [a],
+          );
+      expect(decode(rows([primary]))?['23']?.value, 0);
+      expect(decode(rows([primary], user: 12)), isNull);
+      expect(decode(rows([primary], course: 43)), isNull);
+      expect(decode(rows([primary, primary])), isEmpty);
+      for (final diff in <Map<String, Object>>[
+        {'cmid': 84},
+        {'gradehiddenbydate': true},
+        {'gradeishidden': 1},
+        {'itemnumber': 1},
+        {'gradeneedsupdate': true},
+        {'scaleid': 2},
+        {'graderaw': -1},
+      ]) {
+        expect(
+          decode(
+            rows([
+              {...primary, ...diff},
+            ]),
+          ),
+          isEmpty,
+          reason: diff.keys.single,
+        );
+      }
+    },
+  );
+
   test('exchanges credentials for a Moodle mobile token using POST', () async {
     late RequestOptions request;
     final dio = Dio(BaseOptions(baseUrl: 'https://moodle.isep.ipp.pt'));

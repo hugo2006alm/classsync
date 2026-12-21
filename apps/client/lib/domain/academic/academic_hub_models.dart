@@ -915,6 +915,7 @@ class EvaluationEvent {
     required this.type,
     required this.start,
     required this.provenance,
+    this.portalEditionId,
     this.subjectCode,
     this.subjectName,
     this.subjectId,
@@ -928,6 +929,7 @@ class EvaluationEvent {
   final String externalId;
   final String title;
   final String type;
+  final String? portalEditionId;
   final String? subjectCode;
   final String? subjectName;
   final String? subjectId;
@@ -943,6 +945,7 @@ class EvaluationEvent {
     'externalId': externalId,
     'title': title,
     'type': type,
+    if (portalEditionId != null) 'portalEditionId': portalEditionId,
     'subjectCode': subjectCode,
     'subjectName': subjectName,
     'subjectId': subjectId,
@@ -961,6 +964,7 @@ class EvaluationEvent {
     externalId: json['externalId'] as String? ?? '',
     title: json['title'] as String? ?? '',
     type: json['type'] as String? ?? 'Evaluation',
+    portalEditionId: json['portalEditionId'] as String?,
     subjectCode: json['subjectCode'] as String?,
     subjectName: json['subjectName'] as String?,
     subjectId: json['subjectId'] as String?,
@@ -989,6 +993,7 @@ class EvaluationEvent {
     externalId: externalId,
     title: title,
     type: type,
+    portalEditionId: portalEditionId,
     subjectCode: subjectCode,
     subjectName: subjectName,
     subjectId: subjectId ?? this.subjectId,
@@ -1066,6 +1071,7 @@ class GradeComponent {
     required this.subjectName,
     required this.name,
     required this.source,
+    this.assessmentLabel,
     this.subjectCode,
     this.subjectId,
     this.value,
@@ -1082,6 +1088,7 @@ class GradeComponent {
   });
 
   final String externalId;
+  final String? assessmentLabel;
   final String? subjectCode;
   final String subjectName;
   final String? subjectId;
@@ -1105,6 +1112,7 @@ class GradeComponent {
     'subjectName': subjectName,
     'subjectId': subjectId,
     'name': name,
+    if (assessmentLabel != null) 'assessmentLabel': assessmentLabel,
     'value': value,
     'weight': weight,
     'minimum': minimum,
@@ -1125,6 +1133,7 @@ class GradeComponent {
     subjectName: json['subjectName'] as String? ?? '',
     subjectId: json['subjectId'] as String?,
     name: json['name'] as String? ?? '',
+    assessmentLabel: json['assessmentLabel'] as String?,
     value: (json['value'] as num?)?.toDouble(),
     weight: (json['weight'] as num?)?.toDouble(),
     minimum: (json['minimum'] as num?)?.toDouble(),
@@ -1153,6 +1162,7 @@ class GradeComponent {
     subjectName: subjectName,
     subjectId: subjectId ?? this.subjectId,
     name: name,
+    assessmentLabel: assessmentLabel,
     value: keepValue ? value ?? this.value : value,
     weight: weight,
     minimum: minimum,
@@ -1543,6 +1553,31 @@ class EvaluationMerger {
   }
 
   static bool _sameEvent(EvaluationEvent a, EvaluationEvent b) {
+    if ([
+      a,
+      b,
+    ].any((e) => e.provenance.any((p) => p.source == AcademicSource.manual))) {
+      return false;
+    }
+    // Portal-only rows have stricter identity requirements (same instant,
+    // season and independently identified subject). Their owning adapter
+    // coalesces them both for old caches and on refresh.
+    if ([a, b].every(
+      (e) =>
+          e.provenance.isNotEmpty &&
+          e.provenance.every((p) => p.source == AcademicSource.portal),
+    )) {
+      return false;
+    }
+    if ([a, b].any(
+      (e) => [
+        e.subjectId,
+        e.subjectCode,
+        e.subjectName,
+      ].every((s) => s == null || s.trim().isEmpty),
+    )) {
+      return false;
+    }
     final sameSubject = a.subjectId != null && b.subjectId != null
         ? a.subjectId == b.subjectId
         : SubjectMapper.normalize(a.subjectCode ?? a.subjectName ?? '') ==
