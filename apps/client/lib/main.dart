@@ -12,6 +12,7 @@ import 'package:window_manager/legacy.dart';
 import 'app/classsync_app.dart';
 import 'app/router/app_router.dart';
 import 'core/database/classsync_database.dart';
+import 'core/integrations/moodle/moodle_grade_probe.dart';
 import 'core/integrations/portal/isep_portal_client.dart';
 import 'core/providers.dart';
 import 'domain/sync/sync_models.dart';
@@ -25,6 +26,12 @@ import 'firebase_options.dart';
 
 Future<void> main(List<String> arguments) async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (portalQaEnabled &&
+      Platform.isWindows &&
+      arguments.length == 2 &&
+      arguments.first == '--qa-moodle-grade-only') {
+    exit(await runMoodleGradeProbe(arguments.last));
+  }
   if (!SingleInstanceService.acquire(
     activateExisting: !isDesktopStartup(arguments),
   )) {
