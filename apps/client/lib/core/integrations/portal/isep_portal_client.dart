@@ -366,6 +366,7 @@ class IsepPortalClient implements PortalAdapter {
           .map(
             (slot) => EvaluationEvent(
               externalId: slot.externalId,
+              portalEditionId: slot.portalSubjectId,
               title: '${slot.lessonType} · ${slot.subjectName}',
               type: slot.lessonType ?? 'Exam',
               subjectCode: slot.subjectCode,
@@ -403,6 +404,7 @@ class IsepPortalClient implements PortalAdapter {
           }
           return EvaluationEvent(
             externalId: event.externalId,
+            portalEditionId: event.portalEditionId,
             title: event.title,
             type: event.type,
             subjectCode: codes!.single,
@@ -3293,6 +3295,12 @@ class IsepPortalParser {
         if (previous != null && previous != overall) invalid.add(label);
         minimumFinal[label] = overall;
       }
+      final description = _value(row, const [
+        'descricao',
+        'description',
+        'nome da avaliacao',
+        'assessment name',
+      ]).trim();
       (grouped[label] ??= []).add(
         GradeComponent(
           externalId:
@@ -3300,6 +3308,12 @@ class IsepPortalParser {
           subjectCode: course.code.isEmpty ? course.externalId : course.code,
           subjectName: course.name,
           name: title,
+          assessmentLabel:
+              description.isNotEmpty &&
+                  description.length <= 160 &&
+                  _normalize(description) != _normalize(title)
+              ? description
+              : null,
           weight: weight,
           minimum: minimum,
           academicYear: course.academicYear,
@@ -3376,6 +3390,15 @@ class IsepPortalParser {
     final titleIndex = header.indexWhere(
       (cell) => cell.contains('componentes') || cell.contains('components'),
     );
+    final descriptionIndex = header.indexWhere(
+      (v) => const {
+        'descricao',
+        'description',
+        'descricao description',
+        'nome da avaliacao',
+        'assessment name',
+      }.contains(v),
+    );
     final typeIndex = header.indexWhere(
       (cell) => cell == 'tipo' || cell == 'type' || cell == 'tipo type',
     );
@@ -3392,6 +3415,11 @@ class IsepPortalParser {
           row.querySelector('span.tbmin2')?.text ??
           '';
       return {
+        if (descriptionIndex >= 0 &&
+            descriptionIndex < _directCells(row).length)
+          'descricao': _compactText(
+            _directCells(row).elementAt(descriptionIndex).text,
+          ),
         'componente': title,
         'peso': '${value.toString()}%',
         if (minimum.trim().isNotEmpty) 'minimo': minimum.trim(),

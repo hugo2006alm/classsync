@@ -137,6 +137,86 @@ void main() {
       expect(merged.last.payload, old.toJson());
     },
   );
+  test(
+    'pairs old cache rows with the official course alias and keeps the reminder owner',
+    () {
+      final edition = _parse(_normal)!.single;
+      final oldEdition = EvaluationEvent.fromJson({
+        ...edition.toJson(),
+        'portalEditionId': null,
+        'subjectCode': null,
+      });
+      final slots = EvaluationEvent(
+        externalId: 'slot',
+        type: 'Exame · Época Normal',
+        title: 'Exame · TEST',
+        subjectName: 'TEST',
+        subjectCode: 'TEST',
+        start: edition.start,
+        location: 'B104 · B102',
+        reminderMinutes: 45,
+        provenance: const [
+          AcademicProvenance(source: AcademicSource.portal, externalId: 'slot'),
+        ],
+      );
+      final evidence = AcademicRecord(
+        key: 'slot',
+        source: AcademicSource.portal,
+        kind: AcademicRecordKind.timetable,
+        externalId: 'teaching',
+        title: 'TEST',
+        startsAt: edition.start,
+        payload: const {'subjectCode': 'TEST', 'portalSubjectId': '42'},
+        syncedAt: edition.start,
+      );
+      final input = [_record(oldEdition), _record(slots)];
+      expect(coalescePortalExamCopies(input, []), hasLength(2));
+      final saved = coalescePortalExamCopies(input, [evidence]).single;
+      final result = EvaluationEvent.fromJson(saved.payload);
+      expect(saved.externalId, 'slot');
+      expect(result.reminderMinutes, 45);
+      expect(result.subjectName, 'Cadeira de teste');
+      expect(result.provenance, hasLength(2));
+      for (final diff in <Map<String, dynamic>>[
+        {
+          'start': edition.start
+              .add(const Duration(minutes: 1))
+              .toIso8601String(),
+        },
+        {'type': 'Época de Recurso'},
+        {'location': 'C100'},
+        {'portalEditionId': '777'},
+      ]) {
+        final other = _record(
+          EvaluationEvent.fromJson({...slots.toJson(), ...diff}),
+        );
+        expect(
+          coalescePortalExamCopies([input.first, other], [evidence]),
+          hasLength(2),
+          reason: diff.toString(),
+        );
+      }
+      final manual = AcademicRecord(
+        key: 'manual',
+        source: AcademicSource.manual,
+        kind: AcademicRecordKind.evaluation,
+        externalId: 'manual',
+        title: 'My exam',
+        startsAt: edition.start,
+        payload: EvaluationEvent.fromJson({
+          ...slots.toJson(),
+          'provenance': [
+            {'source': 'manual', 'externalId': 'manual'},
+          ],
+        }).toJson(),
+        syncedAt: edition.start,
+      );
+      expect(
+        coalescePortalExamCopies([...input, manual], [evidence]),
+        hasLength(2),
+      );
+    },
+  );
   test('fallback only reads the bound active-year edition calendar', () async {
     const editionPath = '/intranet/educacao/ver_edicoes_disciplina.aspx';
     const studentPath = '/intranet/areapessoal/estudante.aspx';

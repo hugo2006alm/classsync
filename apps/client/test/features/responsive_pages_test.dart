@@ -963,21 +963,22 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('1 subject checked'), findsOneWidget);
-    expect(
-      find.textContaining('PL · 3 missed / 14 planned · cap 4 · 1 left'),
-      findsOneWidget,
-    );
-    expect(
-      find.textContaining('TP · 4 missed / 12 planned · cap 4 · at the limit'),
-      findsOneWidget,
-    );
-    expect(
-      find.textContaining(
-        'Field · 9 planned · cap 3 · missed count unavailable',
-      ),
-      findsOneWidget,
-    );
+    expect(find.text('Absence limits'), findsOneWidget);
+    for (final value in [
+      '3 / 4',
+      '1 left',
+      '4 / 4',
+      'At the limit',
+      '— / 3',
+      'Missed count unknown',
+    ]) {
+      expect(find.text(value), findsOneWidget);
+    }
+    await tester.tap(find.text('Lesson totals'));
+    await tester.pumpAndSettle();
+    expect(find.text('PL · 14 planned lessons'), findsOneWidget);
+    expect(find.text('TP · 12 planned lessons'), findsOneWidget);
+    expect(find.text('Field · 9 planned lessons'), findsOneWidget);
     expect(find.textContaining('TP + PL'), findsNothing);
     expect(tester.takeException(), isNull);
     await _disposeApp(tester);

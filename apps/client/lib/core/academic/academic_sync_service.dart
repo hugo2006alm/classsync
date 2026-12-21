@@ -1947,7 +1947,7 @@ class AcademicSyncService implements AcademicHubActions {
         subjectId: record.subjectId,
         startsAt: record.startsAt,
         endsAt: record.endsAt,
-        payload: updated.toJson(),
+        payload: {...record.payload, ...updated.toJson()},
         syncedAt: DateTime.now().toUtc(),
       ),
     );
@@ -2086,7 +2086,23 @@ class AcademicSyncService implements AcademicHubActions {
       for (final record in preferences)
         record.externalId: record.payload['minutes'] as int,
     };
-    final effectiveRecords = records.map((record) {
+    final canonical = source == AcademicSource.portal
+        ? coalescePortalExamCopies(records, [
+            ...await _database.readAcademicRecords(
+              source: source,
+              kind: AcademicRecordKind.timetable,
+            ),
+            ...await _database.readAcademicRecords(
+              source: source,
+              kind: AcademicRecordKind.enrollment,
+            ),
+            ...await _database.readAcademicRecords(
+              source: source,
+              kind: AcademicRecordKind.absence,
+            ),
+          ])
+        : records;
+    final effectiveRecords = canonical.map((record) {
       final event = EvaluationEvent.fromJson(record.payload);
       if (event.reminderMinutes != null) return record;
       final minutes = defaultMinutes[SubjectMapper.normalize(event.type)];
