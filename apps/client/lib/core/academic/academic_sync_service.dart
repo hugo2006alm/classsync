@@ -1645,8 +1645,7 @@ class AcademicSyncService implements AcademicHubActions {
       final payload = {
         ...event.toJson(),
         'courseId': assignment.courseId,
-        if (assignment.moduleId ?? previous['moduleId'] case final id?)
-          'moduleId': id,
+        'moduleId': ?(assignment.moduleId ?? previous['moduleId']),
         'submissionState':
             assignment.submissionState ?? previous['submissionState'],
         'moodleMark': ?mark?.toJson(),
