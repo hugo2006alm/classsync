@@ -211,9 +211,11 @@ the same official page with the form's viewstate and inert WebForms metadata;
 other form data is not forwarded, and a redirect cannot replay the POST.
 The [official ISEP policy](https://www.isep.ipp.pt/Page/ViewPage/divisao_academica_exames)
 makes Normal registration automatic for eligible students. ClassSync reads the
-currently selected Normal grid if already rendered, but does not POST the Normal
-filter through the manual enrollment form or infer any student's eligibility.
-Distinct manual season filters are verified separately. If a Portal error leaves
+Normal, Recurso and Especial views using Portal's confirmed read-only filter.
+The request has the exact dropdown event target and includes only the approved
+page-global context controls from the current authenticated form, with no row,
+payment, or confirmation fields. It never infers any student's eligibility.
+Distinct season filters are verified separately. If a Portal error leaves
 one season unconfirmed, a fresh form is read for the next season; successful
 evidence is displayed as partial and never erases previously verified rows.
 ClassSync records the

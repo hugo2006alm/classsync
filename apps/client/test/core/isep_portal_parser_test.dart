@@ -1322,7 +1322,45 @@ void main() {
   test('only posts the authenticated read-only exam filters', () async {
     const year = r'ctl00$ContentPlaceHolderMain$ddAnoLectivo';
     const season = r'ctl00$ContentPlaceHolderMain$ddTipoCalendario';
+    const prefix = r'ctl00$ContentPlaceHolderMain$';
+    const nativeOnchange =
+        "javascript:setTimeout('__doPostBack(\\'$season\\',\\'\\')', 0)";
     final filters = <String>[];
+    String expectedFormSeason = '';
+    var mode = 'valid';
+    var onchange = nativeOnchange;
+    var serverContextRejections = 0;
+    Map<String, String> context(String selected) => {
+      '${prefix}hdCodeUser': ' synthetic+profile&é ',
+      '${prefix}isStudent': 'True',
+      '${prefix}hdTipoCalendario': 'state:$selected',
+      '${prefix}hdCYE': 'fixture-academic-year',
+      '${prefix}hdCodeCourse': 'fixture-course',
+      '${prefix}hdddEstatuto': selected.isEmpty ? '' : 'rendered-$selected',
+    };
+    String hidden(String name, String value, [String type = 'hidden']) =>
+        '<input type="$type" name="$name" value="${const HtmlEscape().convert(value)}">';
+    String contextualFields(String selected) {
+      final fields = context(selected);
+      const control = '${prefix}hdCodeUser';
+      final original = fields[control]!;
+      if (mode == 'missing') fields.remove(control);
+      if (mode == 'too long') fields[control] = 'a' * 1025;
+      if (mode == 'empty') fields[control] = '';
+      return [
+        for (final entry in fields.entries)
+          if (entry.key == '${prefix}hdddEstatuto' && selected.isEmpty)
+            '<input type="hidden" name="${entry.key}">'
+          else
+            hidden(
+              entry.key,
+              entry.value,
+              mode == 'wrong type' && entry.key == control ? 'text' : 'hidden',
+            ),
+        if (mode == 'duplicate') hidden(control, original),
+      ].join();
+    }
+
     var hasGrid = true;
     var action = './inscricao.aspx';
     var method = 'post';
@@ -1342,12 +1380,19 @@ void main() {
       <input type="hidden" name="__EVENTTARGET" value="ignored">
       <input type="hidden" name="__EVENTARGUMENT" value="ignored">
       <input type="hidden" name="unsafeWidget" value="must not resend">
+      <input type="hidden" name="${prefix}row123\$hdCodeUser" value="no row context">
+      <input type="hidden" name="${prefix}hdPayment" value="do not send">
+      <input type="hidden" name="${prefix}hdConfirmation" value="do not send">
+      ${contextualFields(selected)}
       <select name="$year"><option value="2026" selected>2026/2027</option></select>
-      <select name="$season" onchange="__doPostBack('$season','')">
+      <select name="$season" onchange="$onchange">
         <option value="" ${selected.isEmpty ? 'selected' : ''}>Escolha</option>
-        <option value="n" ${selected == 'n' ? 'selected' : ''}>Época Normal</option>
+        <option value="c">Avaliação Contínua</option>
         <option value="r" ${selected == 'r' ? 'selected' : ''}>Época de Recurso</option>
         ${specialEnabled ? '<option value="e" ${selected == 'e' ? 'selected' : ''}>Época Especial de Setembro</option>' : ''}
+        <option value="f">Fora de Época</option>
+        <option value="n" ${selected == 'n' ? 'selected' : ''}>Época Normal</option>
+        <option value="s">Regimes Especiais</option>
       </select>
       <button name="register">Inscrever</button>
       <input type="checkbox" name="confirm" value="yes" checked>
@@ -1385,12 +1430,29 @@ void main() {
           } else if (path == '/intranet/exames/inscricao.aspx') {
             if (options.method == 'GET') {
               formReads++;
-              body = page(initialSelection);
+              expectedFormSeason = initialSelection;
+              body = page(expectedFormSeason);
             } else {
               final data = Uri.splitQueryString(
                 options.data as String,
                 encoding: latin1,
               );
+              final expectedContext = context(expectedFormSeason);
+              if (expectedContext.entries.any(
+                (entry) => data[entry.key] != entry.value,
+              )) {
+                serverContextRejections++;
+                handler.resolve(
+                  Response<dynamic>(
+                    requestOptions: options,
+                    statusCode: 302,
+                    headers: Headers.fromMap({
+                      'location': ['/intranet/erro.aspx'],
+                    }),
+                  ),
+                );
+                return;
+              }
               expect(data.keys.toSet(), {
                 '__VIEWSTATE',
                 '__VIEWSTATEGENERATOR',
@@ -1401,12 +1463,13 @@ void main() {
                 '__EVENTARGUMENT',
                 year,
                 season,
+                ...expectedContext.keys,
               });
               expect(data['__EVENTTARGET'], season);
               expect(data['__EVENTARGUMENT'], '');
               expect(
                 data['__VIEWSTATE'],
-                initialSelection.isEmpty ? 'initial' : initialSelection,
+                expectedFormSeason.isEmpty ? 'initial' : expectedFormSeason,
               );
               expect(data['__VIEWSTATEGENERATOR'], 'ABC123');
               expect(data['__LASTFOCUS'], '');
@@ -1438,7 +1501,8 @@ void main() {
                 );
                 return;
               }
-              body = page(data[season]!);
+              expectedFormSeason = data[season]!;
+              body = page(expectedFormSeason);
             }
           } else if (path == '/intranet/erro.aspx') {
             expect(options.method, 'GET');
@@ -1467,7 +1531,16 @@ void main() {
     expect(registration.subjectName, 'Synthetic module');
     expect(registration.state, ExamRegistrationState.unknown);
     hasGrid = false;
-    expect(await client.getExamRegistrations(), isEmpty);
+    await expectLater(
+      client.getExamRegistrations(),
+      throwsA(
+        isA<PartialExamRegistrationRead>().having(
+          (error) => error.registrations,
+          'verified empty Recurso list',
+          isEmpty,
+        ),
+      ),
+    );
     hasGrid = true;
     for (final unsafe in [
       'https://elsewhere.invalid/intranet/exames/inscricao.aspx',
@@ -1500,13 +1573,27 @@ void main() {
     );
     expect(filters, ['r']);
 
-    // The obvious production failure was a first filter 302 to a Portal
-    // error. The automatic Normal season is not posted, and a failed manual
-    // season cannot prevent checking the remaining displayed manual season.
+    // On the real blank initial form, every supported read-only season can
+    // be loaded. Each postback must send the fresh preceding form context.
     replayRedirect = false;
-    failedSeason = true;
     specialEnabled = true;
     initialSelection = '';
+    filters.clear();
+    formReads = 0;
+    await connect();
+    final list = await client.getExamRegistrations();
+    expect(filters, ['r', 'e', 'n']);
+    expect(formReads, 1);
+    expect(list.map((item) => item.examType), [
+      'Época Especial de Setembro',
+      'Época Normal',
+    ]);
+    expect(list.last.state, ExamRegistrationState.unknown);
+    expect(serverContextRejections, 0);
+
+    // Reproduce the Portal error and check that later seasons keep using
+    // the fresh authenticated form rather than reusing rejected state.
+    failedSeason = true;
     filters.clear();
     formReads = 0;
     await connect();
@@ -1515,28 +1602,61 @@ void main() {
       throwsA(
         isA<PartialExamRegistrationRead>()
             .having(
-              (error) => error.registrations.single.examType,
+              (error) => error.registrations.first.examType,
               'season',
               'Época Especial de Setembro',
             )
             .having(
-              (error) => error.registrations.single.state,
+              (error) => error.registrations.first.state,
               'state',
               ExamRegistrationState.registered,
             ),
       ),
     );
-    expect(filters, ['r', 'e']);
+    expect(filters, ['r', 'e', 'n']);
     expect(formReads, 2);
+    expect(serverContextRejections, 0);
 
-    // Dropdown state already rendered by the server requires no postback.
+    failedSeason = false;
+    for (final mutation in [
+      'duplicate',
+      'missing',
+      'too long',
+      'empty',
+      'wrong type',
+    ]) {
+      filters.clear();
+      mode = mutation;
+      await connect();
+      await expectLater(
+        client.getExamRegistrations(),
+        throwsA(isA<IntegrationException>()),
+      );
+      expect(filters, isEmpty, reason: mutation);
+      expect(serverContextRejections, 0, reason: mutation);
+    }
+    mode = 'valid';
+    onchange = "__doPostBack('different_action',''); console.log('$season')";
+    await connect();
+    await expectLater(
+      client.getExamRegistrations(),
+      throwsA(isA<IntegrationException>()),
+    );
+    expect(filters, isEmpty);
+    onchange = nativeOnchange;
+
+    // Dropdown state already rendered by the server requires no postback for
+    // the selected season, but does not hide an unselected Normal view.
     failedSeason = false;
     specialEnabled = false;
     initialSelection = 'r';
     filters.clear();
     await connect();
-    expect(await client.getExamRegistrations(), isEmpty);
-    expect(filters, isEmpty);
+    expect(
+      (await client.getExamRegistrations()).single.examType,
+      'Época Normal',
+    );
+    expect(filters, ['n']);
   });
 
   test('loads the requested timetable week and four weeks forward', () async {

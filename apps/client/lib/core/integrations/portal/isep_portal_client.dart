@@ -669,12 +669,60 @@ class IsepPortalClient implements PortalAdapter {
       return fields;
     }
 
-    String? selectedValue(Element select) {
+    Map<String, String> readContext(Element form) {
+      // The native Portal dropdown submits these exact page-global hidden
+      // controls. Keep the current authenticated form's opaque values, never
+      // any row, account mutation, or payment control.
+      const prefix = r'ctl00$ContentPlaceHolderMain$';
+      const optional = 'hdddEstatuto';
+      const controls = [
+        'hdCodeUser',
+        'isStudent',
+        'hdTipoCalendario',
+        'hdCYE',
+        'hdCodeCourse',
+        optional,
+      ];
+      final fields = <String, String>{};
+      for (final control in controls) {
+        final name = '$prefix$control';
+        final matching = form.querySelectorAll('[name="$name"]');
+        if (matching.isEmpty && control == optional) continue;
+        if (matching.length != 1) throw _examRegistrationUnverified;
+        final field = matching.single;
+        final value = field.attributes['value'] ?? '';
+        if (field.localName != 'input' ||
+            field.attributes['type']?.toLowerCase() != 'hidden' ||
+            field.attributes.containsKey('disabled') ||
+            value.length > 1024 ||
+            (control != optional && value.isEmpty)) {
+          throw _examRegistrationUnverified;
+        }
+        fields[name] = value;
+      }
+      return fields;
+    }
+
+    bool isSeasonPostback(Element select) {
+      if (select.attributes.containsKey('disabled')) return false;
+      final change = (select.attributes['onchange'] ?? '')
+          .trim()
+          .replaceFirst(RegExp(r';$'), '')
+          .trimRight();
+      const direct = "__doPostBack('$seasonName','')";
+      const exactWebForms =
+          "javascript:setTimeout('__doPostBack(\\'$seasonName\\',\\'\\')', 0)";
+      return change == direct || change == exactWebForms;
+    }
+
+    String? selectedValue(Element select, {bool requireExplicit = false}) {
       final options = select.querySelectorAll('option');
       final explicit = options.where(
         (option) => option.attributes.containsKey('selected'),
       );
-      if (explicit.length > 1) return null;
+      if (explicit.length > 1 || (requireExplicit && explicit.isEmpty)) {
+        return null;
+      }
       final selected = explicit.firstOrNull ?? options.firstOrNull;
       return selected == null || selected.attributes.containsKey('disabled')
           ? null
@@ -707,9 +755,7 @@ class IsepPortalClient implements PortalAdapter {
     if (!RegExp(r'^[-a-zA-Z0-9_]{1,24}$').hasMatch(yearValue) ||
         seasons.isEmpty ||
         seasons.length > 3 ||
-        !RegExp(
-          r'__doPostBack\([\s\S]*ddTipoCalendario',
-        ).hasMatch(seasonFieldInForm.attributes['onchange'] ?? '')) {
+        !isSeasonPostback(seasonFieldInForm)) {
       throw _examRegistrationUnverified;
     }
     portalQaTrace('exam_registration_filters', {
@@ -752,15 +798,12 @@ class IsepPortalClient implements PortalAdapter {
     portalQaTrace('exam_registration_initial_selection', {
       'season': seasonKind(seasons[initiallySelected]),
     });
-    // ISEP enrolls eligible Normal candidates automatically. Use a rendered
-    // Normal grid if supplied, but don't post its filter through the manual
-    // registration form. An omitted or empty Normal view proves no student's
-    // registration or eligibility.
+    // All three authenticated dropdown views are read-only, including
+    // Normal. An omitted or empty Normal grid does not establish a student's
+    // enrollment or eligibility.
     final inspect = [
       ...seasons.entries.where((entry) => entry.key == initiallySelected),
-      ...seasons.entries.where(
-        (entry) => isManual(entry.value) && entry.key != initiallySelected,
-      ),
+      ...seasons.entries.where((entry) => entry.key != initiallySelected),
     ];
     for (final season in inspect) {
       final kind = seasonKind(season.value);
@@ -798,21 +841,25 @@ class IsepPortalClient implements PortalAdapter {
           'post_filter': needsPost,
         });
         if (needsPost) {
-          if (!isManual(season.value) ||
-              !RegExp(
-                r'__doPostBack\([\s\S]*ddTipoCalendario',
-              ).hasMatch(currentSeason.attributes['onchange'] ?? '')) {
+          if (currentYear.attributes.containsKey('disabled') ||
+              !isSeasonPostback(currentSeason)) {
             throw _examRegistrationUnverified;
           }
           final stateFields = formState(form);
           if (stateFields['__VIEWSTATE']?.isNotEmpty != true) {
             throw _examRegistrationUnverified;
           }
+          final context = readContext(form);
+          portalQaTrace('exam_registration_context', {
+            'season': kind,
+            'allowed_control_count': context.length,
+          });
           final response = await _request(
             action.toString(),
             method: 'POST',
             data: {
               ...stateFields,
+              ...context,
               '__EVENTTARGET': seasonName,
               '__EVENTARGUMENT': '',
               yearName: yearValue,
@@ -832,7 +879,10 @@ class IsepPortalClient implements PortalAdapter {
           }
           state = response.document;
           (form, action) = verifiedForm(state, response.url);
-          final selected = selectedValue(form.querySelector(seasonSelector)!);
+          final selected = selectedValue(
+            form.querySelector(seasonSelector)!,
+            requireExplicit: true,
+          );
           final selectedYear = selectedValue(form.querySelector(yearSelector)!);
           portalQaTrace('exam_registration_post', {
             'season': kind,
@@ -873,9 +923,7 @@ class IsepPortalClient implements PortalAdapter {
         }.contains(error.code)) {
           rethrow;
         }
-        // An optional automatic Normal grid can fail shape checks without
-        // making the manual-season list appear incomplete.
-        if (isManual(season.value)) failedSeasons++;
+        failedSeasons++;
         needsFreshForm = true;
       }
     }

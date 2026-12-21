@@ -765,7 +765,7 @@ class AcademicSyncService implements AcademicHubActions {
             );
           }).toList();
           final freshKeys = records.map((record) => record.key).toSet();
-          // A manual read is not proof that an automatic Normal registration
+          // An empty view is not proof that an automatic Normal registration
           // was withdrawn, and an incomplete list must never delete old rows.
           final preserved = previousRegistrations.where(
             (record) =>
