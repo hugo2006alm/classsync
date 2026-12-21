@@ -1,4 +1,6 @@
 import 'dart:convert';
+import '../../core/integrations/moodle/moodle_client.dart'
+    show MoodleAssignmentMark;
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
@@ -526,23 +528,28 @@ class _TasksSection extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final now = DateTime.now();
+    final recent = records
+        .where(
+          (r) =>
+              r.kind == AcademicRecordKind.evaluation &&
+              r.source == AcademicSource.moodle &&
+              r.startsAt != null,
+        )
+        .toList();
+    bool completed(AcademicRecord r) =>
+        const {'submitted', 'graded'}.contains(r.payload['submissionState']) ||
+        MoodleAssignmentMark.fromJson(r.payload['moodleMark']) != null;
     final upcoming =
-        records
+        recent
             .where(
-              (record) =>
-                  record.kind == AcademicRecordKind.evaluation &&
-                  record.source == AcademicSource.moodle &&
-                  record.startsAt?.isAfter(
-                        now.subtract(const Duration(days: 1)),
-                      ) ==
-                      true &&
-                  !const {
-                    'submitted',
-                    'graded',
-                  }.contains(record.payload['submissionState']),
+              (r) =>
+                  !completed(r) &&
+                  r.startsAt!.isAfter(now.subtract(const Duration(days: 1))),
             )
             .toList()
           ..sort((a, b) => a.startsAt!.compareTo(b.startsAt!));
+    final finished = recent.where(completed).toList()
+      ..sort((a, b) => b.startsAt!.compareTo(a.startsAt!));
     final courseNames = {
       for (final item in records)
         if (item.kind == AcademicRecordKind.moodleCourse &&
@@ -586,6 +593,53 @@ class _TasksSection extends ConsumerWidget {
               );
       return statusOrder == 0 ? byDate(a, b) : statusOrder;
     });
+    Widget task(AcademicRecord record) {
+      final mark = MoodleAssignmentMark.fromJson(record.payload['moodleMark']);
+      return ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+        title: Text(
+          record.title,
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+        subtitle: Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: Wrap(
+            spacing: 10,
+            runSpacing: 4,
+            children: [
+              Text(
+                courseNames[record.payload['courseId']?.toString()] ??
+                    subjectNames[record.subjectId] ??
+                    'Course not identified',
+                style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                  color: Theme.of(context).colorScheme.primary,
+                ),
+              ),
+              Text(
+                DateFormat.MMMEd().add_Hm().format(record.startsAt!.toLocal()),
+              ),
+              if (mark != null)
+                Text(
+                  'Moodle grade: ${_compactNumber(mark.value)} / ${_compactNumber(mark.maximum)}',
+                  style: Theme.of(
+                    context,
+                  ).textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w700),
+                ),
+            ],
+          ),
+        ),
+        onTap: () {
+          final source = EvaluationEvent.fromJson(record.payload).provenance
+              .where((entry) => entry.source == AcademicSource.moodle)
+              .firstOrNull
+              ?.url;
+          if (source != null) {
+            unawaited(ref.read(academicHubActionsProvider).openSource(source));
+          }
+        },
+      );
+    }
+
     final config = ref.watch(academicConnectionStateProvider).valueOrNull;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -597,49 +651,12 @@ class _TasksSection extends ConsumerWidget {
                 ? 'No upcoming assignments in the saved Moodle copy.'
                 : 'Connect Moodle to see official deadlines. Lecture suggestions stay separate.',
           ),
-        for (final record in upcoming)
-          ListTile(
-            contentPadding: const EdgeInsets.symmetric(
-              horizontal: 4,
-              vertical: 3,
-            ),
-            title: Text(
-              record.title,
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            subtitle: Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Wrap(
-                spacing: 10,
-                runSpacing: 4,
-                children: [
-                  Text(
-                    courseNames[record.payload['courseId']?.toString()] ??
-                        subjectNames[record.subjectId] ??
-                        'Course not identified',
-                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                      color: Theme.of(context).colorScheme.primary,
-                    ),
-                  ),
-                  Text(
-                    DateFormat.MMMEd().add_Hm().format(
-                      record.startsAt!.toLocal(),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            onTap: () {
-              final source = EvaluationEvent.fromJson(record.payload).provenance
-                  .where((entry) => entry.source == AcademicSource.moodle)
-                  .firstOrNull
-                  ?.url;
-              if (source != null) {
-                unawaited(
-                  ref.read(academicHubActionsProvider).openSource(source),
-                );
-              }
-            },
+        for (final record in upcoming) task(record),
+        if (finished.isNotEmpty)
+          ExpansionTile(
+            key: const PageStorageKey('moodle-finished-tasks'),
+            title: Text('Submitted & graded (${finished.length})'),
+            children: [for (final record in finished) task(record)],
           ),
         for (final record in kept) _TaskTile(record: record),
         if (suggestions.isNotEmpty)

@@ -1610,6 +1610,11 @@ class AcademicSyncService implements AcademicHubActions {
     );
     await saveCourses(bundle.courses);
 
+    final savedAssignments = await _database.readAcademicRecords(
+      source: AcademicSource.moodle,
+      kind: AcademicRecordKind.evaluation,
+    );
+    final oldById = {for (final row in savedAssignments) row.externalId: row};
     final evaluationRecords = bundle.assignments.map((assignment) {
       final event = EvaluationEvent(
         externalId: assignment.externalId,
@@ -1626,21 +1631,34 @@ class AcademicSyncService implements AcademicHubActions {
           ),
         ],
       );
+      final old = oldById[assignment.externalId];
+      final sameAssignment =
+          old != null &&
+          old.payload['courseId'] == assignment.courseId &&
+          (assignment.moduleId == null ||
+              old.payload['moduleId'] == null ||
+              old.payload['moduleId'] == assignment.moduleId);
+      final previous = sameAssignment ? old.payload : const <String, dynamic>{};
+      final mark = assignment.markChecked
+          ? assignment.mark
+          : MoodleAssignmentMark.fromJson(previous['moodleMark']);
       final payload = {
         ...event.toJson(),
         'courseId': assignment.courseId,
-        'submissionState': assignment.submissionState,
+        if (assignment.moduleId ?? previous['moduleId'] case final id?)
+          'moduleId': id,
+        'submissionState':
+            assignment.submissionState ?? previous['submissionState'],
+        if (mark != null) 'moodleMark': mark.toJson(),
       };
       return _evaluationRecord(event, AcademicSource.moodle, payload: payload);
     }).toList();
     if (since == null && bundle.assignmentsVerified) {
       await _replaceEvaluations(AcademicSource.moodle, evaluationRecords);
     } else {
-      final old = await _database.readAcademicRecords(
-        source: AcademicSource.moodle,
-        kind: AcademicRecordKind.evaluation,
-      );
-      final merged = {for (final record in old) record.key: record};
+      final merged = {
+        for (final record in savedAssignments) record.key: record,
+      };
       for (final record in evaluationRecords) {
         merged[record.key] = record;
       }

@@ -1069,6 +1069,31 @@ void main() {
   );
 
   test(
+    'Moodle mark updates one assignment and disappears only after a verified withdrawal',
+    () async {
+      Future<List<AcademicRecord>> rows() => database.readAcademicRecords(
+        source: AcademicSource.moodle,
+        kind: AcademicRecordKind.evaluation,
+      );
+      moodle.mark = const MoodleAssignmentMark(value: 16, maximum: 20);
+      moodle.markChecked = true;
+      await service.synchronize(onlyStages: {'moodle'});
+      var row = (await rows()).single;
+      expect(row.payload['moodleMark'], {'value': 16, 'maximum': 20});
+      final key = row.key;
+      moodle.mark = null;
+      moodle.markChecked = false;
+      await service.synchronize(onlyStages: {'moodle'});
+      expect((await rows()).single.payload['moodleMark'], isNotNull);
+      moodle.markChecked = true;
+      await service.synchronize(onlyStages: {'moodle'});
+      row = (await rows()).single;
+      expect(row.key, key);
+      expect(row.payload.containsKey('moodleMark'), isFalse);
+    },
+  );
+
+  test(
     'Moodle partial receipt retains deadlines without certifying a full list',
     () async {
       moodle.assignmentsVerified = false;
@@ -1525,6 +1550,8 @@ class _FakePortal implements PortalAdapter {
 
 class _FakeMoodle extends MoodleClient {
   bool assignmentsVerified = true;
+  MoodleAssignmentMark? mark;
+  bool markChecked = false;
   bool incremental = false;
   int synchronizationCount = 0;
   DateTime? lastSince;
@@ -1573,6 +1600,8 @@ class _FakeMoodle extends MoodleClient {
           externalId: incremental ? 'assignment-2' : 'assignment-1',
           courseId: 'course-1',
           name: incremental ? 'Second project' : 'First project',
+          mark: mark,
+          markChecked: markChecked,
           dueAt: DateTime.now().add(const Duration(days: 7)),
           url: 'https://moodle.isep.ipp.pt/mod/assign/view.php?id=1',
         ),

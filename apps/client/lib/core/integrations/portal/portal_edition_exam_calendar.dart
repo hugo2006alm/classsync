@@ -196,6 +196,8 @@ List<AcademicRecord> mergePartialPortalExams(
           if (richer) 'title': event.title,
           if (previous.portalEditionId == null && event.portalEditionId != null)
             'portalEditionId': event.portalEditionId,
+          if (previous.end == null && event.end != null)
+            'end': event.end!.toIso8601String(),
           if (previous.location == null && event.location != null)
             'location': event.location,
         },
@@ -400,6 +402,8 @@ List<AcademicRecord> coalescePortalExamCopies(
         'title': preferredTitle,
         'subjectName': a.subjectName ?? b.subjectName,
         'subjectCode': b.subjectCode ?? a.subjectCode,
+        'end': (a.end ?? b.end)?.toIso8601String(),
+        'portalEditionId': identity(a) ?? identity(b),
         'location': a.location ?? b.location,
       },
     );

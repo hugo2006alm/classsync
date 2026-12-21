@@ -102,6 +102,7 @@ Future<void> seed(ClassSyncDatabase db) async {
     await put(AcademicSource.moodle, AcademicRecordKind.evaluation, id, name, {
       ...e.toJson(),
       'courseId': int.parse(course),
+      if (id == 'd') 'moodleMark': {'value': 15.5, 'maximum': 20},
     }, at: at);
   }
   for (final (id, title, code, n) in [
@@ -370,7 +371,22 @@ void main() {
         await show(1);
         expect(find.text('Interactive prototype'), findsOneWidget);
         expect(find.text('Modelação de Dados'), findsOneWidget);
+        expect(find.text('Peer assessment'), findsNothing);
         await frame('03-tasks');
+        final completed = find.text('Submitted & graded (1)');
+        await t.ensureVisible(completed);
+        await t.tap(completed);
+        await t.pumpAndSettle();
+        final row = find.widgetWithText(ListTile, 'Peer assessment');
+        expect(row, findsOneWidget);
+        expect(
+          find.descendant(
+            of: row,
+            matching: find.text('Moodle grade: 15.5 / 20'),
+          ),
+          findsOneWidget,
+        );
+
         await open('Evaluations');
         expect(find.byTooltip('Reminder'), findsNWidgets(3));
         expect(

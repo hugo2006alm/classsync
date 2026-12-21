@@ -68,3 +68,7 @@ service, ClassSync reports that Moodle app access is unavailable. If one of the
 functions above is not exposed to student tokens, that feature cannot
 synchronize through the supported API. ClassSync does not scrape authenticated
 Moodle pages and never retains the Moodle password.
+
+### Assignment marks
+
+If the mobile service advertises the read-only user grade report, ClassSync checks bounded recent/upcoming coursework. A published numeric mark goes on its existing assignment, using the course and assignment instance (plus module ID when available), never the displayed names. Recently graded and submitted tasks stay in a folded history; the assignment due date and the mark's original scale are retained. Moodle marks are not merged with Portal assessments without an official identity link.
