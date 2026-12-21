@@ -86,8 +86,9 @@ void main() {
         if (previous.end != null) {
           expect(event.end?.isAtSameMomentAs(previous.end!), isTrue);
         }
-        if (previous.reminderMinutes != null)
+        if (previous.reminderMinutes != null) {
           expect(event.reminderMinutes, previous.reminderMinutes);
+        }
       }
     }
     expect(
@@ -189,6 +190,7 @@ void main() {
         findsOneWidget,
       );
     }
+    tester.view.physicalSize = const Size(1280, 1100);
     await start(4);
     final candidates = find.text('FUC weights and rules');
     expect(
@@ -213,6 +215,8 @@ void main() {
           .descendant(of: header, matching: find.text(title))
           .first;
       await tester.ensureVisible(heading);
+      await tester.pumpAndSettle();
+      expect(heading.hitTestable(), findsOneWidget);
       await tester.tap(heading);
       await tester.pumpAndSettle();
       final rules = find.descendant(
@@ -221,6 +225,8 @@ void main() {
       );
       if (rules.evaluate().isNotEmpty) {
         await tester.ensureVisible(rules);
+        await tester.pumpAndSettle();
+        expect(rules.hitTestable(), findsOneWidget);
         await tester.tap(rules);
         await tester.pumpAndSettle();
         fucPanels++;
@@ -240,6 +246,8 @@ void main() {
             .length;
       }
       await tester.ensureVisible(heading);
+      await tester.pumpAndSettle();
+      expect(heading.hitTestable(), findsOneWidget);
       await tester.tap(heading);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);

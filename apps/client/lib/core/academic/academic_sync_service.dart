@@ -1649,7 +1649,7 @@ class AcademicSyncService implements AcademicHubActions {
           'moduleId': id,
         'submissionState':
             assignment.submissionState ?? previous['submissionState'],
-        if (mark != null) 'moodleMark': mark.toJson(),
+        'moodleMark': ?mark?.toJson(),
       };
       return _evaluationRecord(event, AcademicSource.moodle, payload: payload);
     }).toList();

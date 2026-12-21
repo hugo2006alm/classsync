@@ -66,8 +66,9 @@ class MoodleAssignmentMark {
         !maximum.isFinite ||
         maximum <= 0 ||
         value < 0 ||
-        value > maximum)
+        value > maximum) {
       return null;
+    }
     return MoodleAssignmentMark(
       value: value.toDouble(),
       maximum: maximum.toDouble(),
@@ -534,15 +535,17 @@ class MoodleClient {
         json['usergrades'] is! List ||
         (json['warnings'] != null &&
             (json['warnings'] is! List ||
-                (json['warnings'] as List).isNotEmpty)))
+                (json['warnings'] as List).isNotEmpty))) {
       return null;
+    }
     final rows = json['usergrades'] as List;
     if (rows.length != 1 || rows.single is! Map) return null;
     final row = rows.single as Map;
     if (row['courseid'] != courseId ||
         row['userid'] != userId ||
-        row['gradeitems'] is! List)
+        row['gradeitems'] is! List) {
       return null;
+    }
     final items = row['gradeitems'] as List;
     if (items.length > 3000 || items.any((i) => i is! Map)) return null;
     final identified = <String, List<Map>>{};
@@ -555,8 +558,9 @@ class MoodleClient {
     for (final i in items.cast<Map>()) {
       if (i['itemtype'] != 'mod' ||
           i['itemmodule'] != 'assign' ||
-          i['itemnumber'] != 0)
+          i['itemnumber'] != 0) {
         continue;
+      }
       final id = i['iteminstance']?.toString();
       if (id == null || !byId.containsKey(id)) continue;
       (identified[id] ??= []).add(i);
@@ -565,24 +569,28 @@ class MoodleClient {
     bool flagged(Map item, String key) =>
         item[key] != null && item[key] != false && item[key] != 0;
     for (final entry in identified.entries) {
-      if (entry.value.length != 1)
+      if (entry.value.length != 1) {
         continue; // Ambiguous primary item; never guess.
+      }
       final item = entry.value.single;
       final module = byId[entry.key]!.moduleId;
       if (module != null &&
           item['cmid'] != null &&
-          item['cmid'].toString() != module)
+          item['cmid'].toString() != module) {
         continue;
+      }
       if (flagged(item, 'gradeishidden') ||
           flagged(item, 'gradehiddenbydate') ||
           flagged(item, 'gradeneedsupdate') ||
-          flagged(item, 'scaleid'))
+          flagged(item, 'scaleid')) {
         continue;
+      }
       final minimum = item['grademin'];
       if (minimum is num &&
           item['graderaw'] is num &&
-          (item['graderaw'] as num) < minimum)
+          (item['graderaw'] as num) < minimum) {
         continue;
+      }
       if (MoodleAssignmentMark.fromJson({
             'value': item['graderaw'],
             'maximum': item['grademax'],
@@ -759,8 +767,9 @@ class MoodleClient {
         if (assignmentId is! int ||
             assignmentId <= 0 ||
             due is! num ||
-            due <= 0)
+            due <= 0) {
           continue;
+        }
         final modifiedSeconds = item['timemodified'] as num?;
         final modifiedAt = modifiedSeconds == null
             ? null
