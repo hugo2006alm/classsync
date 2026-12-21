@@ -92,14 +92,21 @@ retained as provenance:
   `emolumentos`.
 
 For the current academic year, ClassSync follows each exact enrolled course
-edition to its official Ficha. It reads the published Pesos e Mínimos grid
+edition to its official Ficha. If that edition page has no fiche link, it
+uses the read-only FUC v10 route for the same edition identifier and requires
+the official assessment grid and an explicit matching academic year. It reads
+the published Pesos e Mínimos grid
 directly, including decimal percentages and component minimums. A complete
 unambiguous set of weights can be used without manual entry; a missing or
 unrecognized grid is not a zero-weight scheme. Academic year, edition identity
-and source link are retained. The separate global exam row is not merged into
-the continuous weights. Older generic FUC tables still require confirmation. Official lesson summaries are matched to local
-lectures only when subject and time corroborate; a low lexical coverage score is
-shown for review and never overwrites generated notes. Publicly verified Portal routes include `/intranet/`,
+and source link are retained. The separate Exame Global row can complete an
+otherwise incomplete non-repeatable coursework scheme only when the official
+final-grade formula explicitly assigns the same coefficients to those components
+and the exam. A complete coursework scheme never counts the exam or subtotals
+again. Older generic FUC tables still require confirmation. Official lesson
+summaries are matched to local lectures only when subject and time corroborate;
+a low lexical coverage score is shown for review and never overwrites generated
+notes. Publicly verified Portal routes include `/intranet/`,
 `/intranet/home/Guest.aspx`, and `/intranet/ver_horario/ver_horario.aspx`; the
 last route is also the authenticated student calendar when it includes the
 student query parameter. Calendar events are read from its bounded static
@@ -173,23 +180,45 @@ pooled total or a percentage of classes elapsed. A student at exactly one third
 has reached but not exceeded the limit. Special statutes can differ. The app
 uses explicit class plans when available; otherwise it reads every week of the
 matching academic year and semester in the enrolled student's personal
-timetable. Exact edition/type matching, duplicate slots, explicit
+timetable. A dated semester row on the official calendar bounds the search even
+when its teaching blocks are separate rows; exam-only rows do not establish a
+semester. Exact edition/type matching, duplicate slots, explicit
 cancellations and make-up sessions are treated separately. Weeks and subject
 mappings that cannot be confirmed do not produce an allowance, nor do hours
 without a verifiable number of classes. Even when SERAA only supplies aggregate
 absences, the app still obtains per-type plans and caps from the personal
-timetable; it never distributes the aggregate across types. Incomplete plans
+timetable; it never distributes the aggregate across types. The official Ficha do Aluno labels each
+SERAA lesson-type row with its `Id` (when explicitly `TP`, `PL`, or
+`TC`). The corresponding `ResumoFaltas.Numero` is the absence count;
+late arrivals and excused absences shown separately are not added to it.
+`CDET`, unknown or contradictory category labels cannot establish counts.
+Incomplete plans
 can retry when the section is revisited after 15 minutes. Full plans use a
 24-hour interval unless the user explicitly refreshes Absences.
 
 When the full exam calendar is not exposed or its layout cannot be verified,
-dated exams read from the personal timetable are labelled as such. Their
-verification timestamp is independent of the full calendar, registration list,
-and Moodle. A partial read cannot erase an authoritative full calendar.
+ClassSync combines dated personal timetable exams and dates from the official
+calendar tab of verified current-year course editions. An edition calendar is
+partial evidence, not proof of a complete personal calendar or registration.
+Matching course, season and start time avoids duplicate entries while keeping
+saved reminders. A partial read cannot erase an authoritative full calendar.
+The schedule, registration list and Moodle retain separate verification states.
 
 Exam registration is read-only. The known Portal page is
 /intranet/exames/inscricao.aspx. ClassSync may submit only its verified year and
-season filter controls, never an enrollment action. ClassSync records the
+season filter controls, never an enrollment action. The verified POST must use
+the same official page with the form's viewstate and inert WebForms metadata;
+other form data is not forwarded, and a redirect cannot replay the POST.
+The [official ISEP policy](https://www.isep.ipp.pt/Page/ViewPage/divisao_academica_exames)
+makes Normal registration automatic for eligible students. ClassSync reads the
+Normal, Recurso and Especial views using Portal's confirmed read-only filter.
+The request has the exact dropdown event target and includes only the approved
+page-global context controls from the current authenticated form, with no row,
+payment, or confirmation fields. It never infers any student's eligibility.
+Distinct season filters are verified separately. If a Portal error leaves
+one season unconfirmed, a fresh form is read for the next season; successful
+evidence is displayed as partial and never erases previously verified rows.
+ClassSync records the
 Portal-reported state, opening/closing window, exam date, and fee when present,
 but never interprets a timetable row as proof of registration and exposes no
 generic Portal write action. Registration reminders point the student back to
@@ -197,7 +226,11 @@ the authoritative Portal page. The parser accepts WebForms grids whose first
 row is a title followed by the real headers, including Portal labels such as
 `Época de exame`, `Situação da inscrição`, and `Data limite de inscrição`.
 An explicit no-active-registration-period message is treated as an empty valid
-result; unrelated layout or menu tables still fail closed.
+result; unrelated layout or menu tables still fail closed. An authenticated selected
+season's exact official grid may contain roster placeholders even without
+exams. ClassSync keeps only rows with a valid date, registration window or
+explicit registration state. Fees, season labels and checkboxes alone do not
+establish an exam or registration.
 
 ## Tuition, fees, and payments
 

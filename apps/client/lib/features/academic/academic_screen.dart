@@ -10,6 +10,7 @@ import '../../core/providers.dart';
 import '../../domain/academic/academic_hub_models.dart';
 import '../../domain/academic/academic_models.dart';
 import '../../domain/academic/portal_record_validation.dart';
+import '../../domain/academic/grade_roster_term.dart';
 import '../../core/academic/academic_sync_service.dart';
 import '../shared/page_frame.dart';
 import 'academic_connections_dialog.dart';
@@ -323,6 +324,7 @@ class _SourceDetails extends ConsumerWidget {
       'history': 'Portal academic history',
       'enrollment': 'Portal enrolment',
       'formulas': 'Course assessment formulas',
+      'context': 'Official course fiches',
       'finance': 'Portal tuition and fees',
       'schoolCalendar': 'Portal school calendar',
     };
@@ -2770,25 +2772,17 @@ class _GradesSection extends ConsumerWidget {
       return key;
     }
 
+    final scope = GradeRosterTerm.fromEvidence(
+      records,
+      active,
+      now: DateTime.now(),
+    );
+    final term = scope.semester;
     for (final subject in active) {
-      identify(subject.notionId, null, subject.name);
+      if (!scope.otherTerm(subject.notionId, null, subject.name)) {
+        identify(subject.notionId, null, subject.name);
+      }
     }
-    // Enrolment tabs are annual. Do not mix in next semester merely
-    // because a full-year roster is now available.
-    int? semesterOf(String? label) {
-      final match = RegExp(
-        r'^\s*([12])(?:[º°ªo.]?\s*(?:semestre|semester))?\s*$',
-        caseSensitive: false,
-      ).firstMatch(label ?? '');
-      return match == null ? null : int.parse(match.group(1)!);
-    }
-
-    final terms = active
-        .map((s) => semesterOf(s.semester))
-        .whereType<int>()
-        .toSet();
-    final now = DateTime.now();
-    final academicYear = now.month >= 9 ? now.year : now.year - 1;
     for (final record in records) {
       if (record.source != AcademicSource.portal ||
           (record.kind != AcademicRecordKind.enrollment &&
@@ -2796,22 +2790,19 @@ class _GradesSection extends ConsumerWidget {
         continue;
       }
       final p = record.payload;
-      final year = RegExp(
-        r'\b(20\d{2})\s*[/\-]\s*(?:20)?\d{2}\b',
-      ).firstMatch(p['academicYear']?.toString() ?? '');
-      if (year != null && int.parse(year.group(1)!) != academicYear) continue;
+      if (!scope.currentYear(p)) continue;
       final enrolment = record.kind == AcademicRecordKind.enrollment;
-      if (enrolment && terms.length == 1) {
-        final term = semesterOf(p['semester'] as String?);
-        if (term != null && term != terms.single) continue;
+      if (enrolment && term != null) {
+        final enrollmentTerm = GradeRosterTerm.semesterOf(
+          p['semester'] as String?,
+        );
+        if (enrollmentTerm != null && enrollmentTerm != term) continue;
       }
       final name = (p[enrolment ? 'name' : 'subjectName'] as String?)?.trim();
       if (name == null || name.isEmpty) continue;
-      identify(
-        record.subjectId ?? p['subjectId'] as String?,
-        p[enrolment ? 'code' : 'subjectCode'] as String?,
-        name,
-      );
+      final id = record.subjectId ?? p['subjectId'] as String?;
+      final code = p[enrolment ? 'code' : 'subjectCode'] as String?;
+      if (!scope.otherTerm(id, code, name)) identify(id, code, name);
     }
 
     final grouped = <String, List<GradeComponent>>{};
@@ -2833,6 +2824,14 @@ class _GradesSection extends ConsumerWidget {
       (item) => item.kind == AcademicRecordKind.gradeFormula,
     )) {
       final formula = AssessmentFormula.fromJson(record.payload);
+      // A correctly imported second-semester FUC is not a current subject.
+      if (scope.otherTerm(
+        record.subjectId ?? formula.subjectId,
+        formula.subjectCode,
+        formula.subjectName ?? record.title,
+      )) {
+        continue;
+      }
       final key = identify(
         record.subjectId ?? formula.subjectId,
         formula.subjectCode,

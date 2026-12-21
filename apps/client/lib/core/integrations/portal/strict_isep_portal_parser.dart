@@ -7,6 +7,7 @@ import '../../../domain/academic/academic_hub_models.dart';
 import '../../../domain/academic/portal_record_validation.dart';
 import '../integration_exception.dart';
 import 'isep_portal_client.dart';
+import 'portal_course_page.dart';
 
 /// Fail-closed wrapper around the legacy Portal table parser.
 ///
@@ -131,21 +132,14 @@ class StrictIsepPortalParser extends IsepPortalParser {
           );
       final rows = <String, EnrollmentSubject>{};
       for (final a in anchors) {
-        final href = Uri.tryParse(a.attributes['href']!);
-        final uri = href == null ? null : Uri.parse(sourceUrl).resolveUri(href);
-        final id = uri?.queryParameters['id'] ?? '';
-        if (uri == null ||
-            uri.scheme != 'https' ||
-            uri.host != 'portal.isep.ipp.pt' ||
-            uri.hasPort ||
-            uri.userInfo.isNotEmpty ||
-            uri.path.toLowerCase() !=
-                '/intranet/educacao/ver_edicoes_disciplina.aspx' ||
-            uri.queryParametersAll['id']?.length != 1 ||
-            !RegExp(r'^\d{1,12}$').hasMatch(id) ||
-            a.text.trim().isEmpty) {
+        final uri = portalCoursePage(
+          Uri.parse(sourceUrl),
+          a.attributes['href'],
+        );
+        if (uri == null || a.text.trim().isEmpty) {
           throw _invalidRows('enrolment');
         }
+        final id = uri.queryParameters['id']!;
         rows.putIfAbsent(
           id,
           () => EnrollmentSubject(
@@ -155,11 +149,7 @@ class StrictIsepPortalParser extends IsepPortalParser {
             academicYear: tab.text.trim(),
             semester: a.parent?.querySelector('strong')?.text ?? '',
             sourceUrl: sourceUrl,
-            // The roster is evidence even if the edition link has extra
-            // parameters. Only follow the established read-only URL shape.
-            editionUrl: uri.queryParametersAll.length == 1
-                ? uri.removeFragment().toString()
-                : null,
+            editionUrl: uri.toString(),
           ),
         );
       }
@@ -181,19 +171,109 @@ class StrictIsepPortalParser extends IsepPortalParser {
   List<ExamRegistration> parseExamRegistrations(
     String html, {
     required String sourceUrl,
+    String? verifiedSeason,
   }) {
-    final values = super.parseExamRegistrations(
-      _filterTables(html, [_subjectHeaders, _examRegistrationHeaders]),
+    final source = _filterTables(html, [
+      _subjectHeaders,
+      _examRegistrationHeaders,
+    ]);
+    final verifiedGrid = verifiedSeason == null
+        ? null
+        : _verifiedRegistrationGrid(source);
+    if (verifiedGrid case (_, false)) return const [];
+    final parsed = super.parseExamRegistrations(
+      verifiedGrid?.$1 ?? source,
       sourceUrl: sourceUrl,
+      verifiedSeason: verifiedGrid == null ? null : verifiedSeason,
     );
-    if (values.any((item) => !isValidPortalRegistration(item.toJson()))) {
-      throw _invalidRows('exam registration');
-    }
-    return _rejectMarkupNoise(
-      values,
+    final values = _rejectMarkupNoise(
+      parsed,
       (item) => '${item.subjectCode} ${item.subjectName} ${item.examType}',
       'exam registration',
     );
+    bool evidenced(ExamRegistration item) =>
+        isValidPortalRegistration(item.toJson());
+    if (verifiedGrid != null) {
+      // An authenticated, selected roster can legitimately contain no exams.
+      // Filter after parsing instead of guessing every possible placeholder.
+      return values.where(evidenced).toList();
+    }
+    if (!values.every(evidenced)) {
+      throw _invalidRows('exam registration');
+    }
+    return values;
+  }
+
+  /// The official selected-season grid lists the roster even when no exams
+  /// exist. Its season, fee, remarks and checkbox are not evidence by
+  /// themselves. The parser filters out rows with no positive evidence.
+  static (String, bool)? _verifiedRegistrationGrid(String html) {
+    final doc = html_parser.parse(html);
+    List<Element> directRows(Element t) => t.querySelectorAll('tr').where((r) {
+      Element? parent = r.parent;
+      while (parent != null && parent.localName != 'table') {
+        parent = parent.parent;
+      }
+      return parent == t;
+    }).toList();
+    const expected = [
+      '',
+      'ano',
+      'periodo',
+      'disciplina',
+      'data de exame',
+      'tipo de exame',
+      'valor',
+      'multa',
+      'obs',
+    ];
+    bool hasHeader(Element table) {
+      final rows = directRows(table);
+      if (rows.isEmpty) return false;
+      final cells = rows.first.children;
+      return cells.length == expected.length &&
+          List.generate(
+            cells.length,
+            (i) => SubjectMapper.normalize(cells[i].text) == expected[i],
+          ).every((e) => e);
+    }
+
+    final grids = doc.querySelectorAll('table').where(hasHeader).toList();
+    if (grids.length != 1) return null;
+    final grid = grids.single;
+    final gridRows = directRows(grid);
+    final dataRows = gridRows.skip(1);
+    // The final column is free-form notes. Forward only explicit status text,
+    // never infer registration from a checkbox, fee or a note fragment.
+    const explicitStatuses = {
+      'inscrito',
+      'inscrita',
+      'nao inscrito',
+      'nao inscrita',
+      'inscricao efetuada',
+      'inscricao nao efetuada',
+      'inscricao por efetuar',
+      'inscricao validada',
+      'inscricao aberta',
+      'inscricao disponivel',
+      'inscricao encerrada',
+      'exame agendado',
+      'exame marcado',
+    };
+    for (final row in dataRows) {
+      final cells = row.children;
+      if (cells.length != expected.length) return null;
+      final subject = cells[3].text.trim();
+      if (subject.isEmpty ||
+          subject.length > 240 ||
+          isPortalInterfaceText(subject)) {
+        return null;
+      }
+      final status = SubjectMapper.normalize(cells[8].text);
+      cells[8].text = explicitStatuses.contains(status) ? status : '';
+    }
+    gridRows.first.children.last.text = 'Estado da inscrição';
+    return (grid.outerHtml, directRows(grid).length > 1);
   }
 
   @override

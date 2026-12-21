@@ -733,6 +733,10 @@ void main() {
   test('reads every enrolled personal week and keeps TP/PL separate', () async {
     final prior = <String>[];
     var aggregatesOnly = false;
+    var officialTypeIds = false;
+    var contradictoryType = false;
+    var flatCalendar = false;
+    var conflictingCalendar = false;
     var defaultRoute = false;
     var ownIdentity = '42';
     var weekMode = 'ordinary';
@@ -780,6 +784,9 @@ void main() {
                           'TiposAula': [
                             {
                               if (!aggregatesOnly) 'TipoAula': {'Nome': 'TP'},
+                              if (officialTypeIds) 'Id': 'TP',
+                              if (contradictoryType) 'Sigla': 'PL',
+                              'CDET': 991,
                               'ResumoFaltas': {
                                 'Numero': 0,
                                 'TotalPresencas': 1,
@@ -787,11 +794,21 @@ void main() {
                             },
                             {
                               if (!aggregatesOnly) 'Nome': 'PL',
+                              if (officialTypeIds) 'Id': 'PL',
+                              'CDET': 992,
                               'ResumoFaltas': {
-                                'Numero': 1,
+                                'Numero': officialTypeIds ? 2 : 1,
                                 'TotalPresencas': 1,
+                                'totalFaltasJustificadas': 2,
                               },
+                              'ResumoAtrasos': {'Numero': 3},
                             },
+                            if (officialTypeIds)
+                              {
+                                'Id': 'T',
+                                'CDET': 993,
+                                'ResumoFaltas': {'Numero': 2},
+                              },
                           ],
                         },
                       ],
@@ -801,11 +818,19 @@ void main() {
               }),
             });
           } else if (path.endsWith('ver_calendario_escolar.aspx')) {
-            body =
-                '<h3>Primeiro semestre</h3><table><tr><th>Atividade</th><th>Data início</th><th>Data fim</th></tr>'
-                '<tr><td>Aulas</td><td>07/09/2026</td><td>25/09/2026</td></tr>'
-                '<tr><td>Exames 1.º Semestre</td><td>28/09/2026</td><td>16/10/2026</td></tr>'
-                '</table>';
+            body = flatCalendar
+                ? '<table><tr><th>Atividade</th><th>Data início</th><th>Data fim</th></tr>'
+                      '<tr><td>1.º Semestre</td><td>07/09/2026</td><td>25/09/2026</td></tr>'
+                      '${conflictingCalendar ? "<tr><td>1.º Semestre</td><td>08/09/2026</td><td>25/09/2026</td></tr>" : ""}'
+                      '<tr><td>Atividades Letivas I</td><td>07/09/2026</td><td>11/09/2026</td></tr>'
+                      '<tr><td>Semana +ISEP</td><td>14/09/2026</td><td>18/09/2026</td></tr>'
+                      '<tr><td>Atividades Letivas II</td><td>21/09/2026</td><td>25/09/2026</td></tr>'
+                      '<tr><td>Avaliação I (exames 1.º semestre)</td><td>28/09/2026</td><td>16/10/2026</td></tr>'
+                      '<tr><td>2.º Semestre</td><td>08/02/2027</td><td>09/07/2027</td></tr></table>'
+                : '<h3>Primeiro semestre</h3><table><tr><th>Atividade</th><th>Data início</th><th>Data fim</th></tr>'
+                      '<tr><td>Aulas</td><td>07/09/2026</td><td>25/09/2026</td></tr>'
+                      '<tr><td>Exames 1.º Semestre</td><td>28/09/2026</td><td>16/10/2026</td></tr>'
+                      '</table>';
           } else if (path.endsWith('ver_horario.aspx')) {
             expect(
               options.uri.queryParameters,
@@ -885,6 +910,60 @@ void main() {
     expect(aggregate.byType.map((row) => row.limit), [1, 1]);
     expect(aggregate.byType.map((row) => row.missedClasses), [null, null]);
     expect(aggregate.byType.map((row) => row.overLimit), [null, null]);
+    officialTypeIds = true;
+    prior.clear();
+    final labelled = (await client.getAbsences(estimateTotals: true)).single;
+    expect(labelled.absences, 4); // Includes T, which has no TP/PL cap.
+    expect(labelled.byType.map((row) => row.missedClasses), [0, 2]);
+    expect(labelled.byType.map((row) => row.plannedClasses), [3, 3]);
+    expect(labelled.byType.map((row) => row.limit), [1, 1]);
+    expect(labelled.byType.map((row) => row.remaining), [1, 0]);
+    expect(labelled.byType.map((row) => row.overLimit), [0, 1]);
+    contradictoryType = true;
+    prior.clear();
+    final conflict = (await client.getAbsences(estimateTotals: true)).single;
+    expect(
+      {for (final row in conflict.byType) row.type: row.missedClasses},
+      {
+        AttendanceLessonType.theoreticalPractical: null,
+        AttendanceLessonType.laboratory: 2,
+      },
+    );
+    officialTypeIds = false;
+    contradictoryType = false;
+    // The production calendar has dated semester rows alongside separate
+    // teaching blocks, NOT a heading called "First semester" above "Aulas".
+    flatCalendar = true;
+    prior.clear();
+    final flatClient = IsepPortalClient(
+      dio: dio,
+      parser: const StrictIsepPortalParser(),
+    );
+    await flatClient.authenticate(
+      const PortalCredentials(username: 'fixture', password: 'fixture'),
+    );
+    final fromFlat = (await flatClient.getAbsences(
+      estimateTotals: true,
+    )).single;
+    expect(prior, ['Mon Sep 07 2026', 'Mon Sep 14 2026', 'Mon Sep 21 2026']);
+    expect(fromFlat.byType.map((row) => row.plannedClasses), [3, 3]);
+    expect(fromFlat.byType.map((row) => row.limit), [1, 1]);
+    expect(fromFlat.byType.map((row) => row.missedClasses), [null, null]);
+    conflictingCalendar = true;
+    prior.clear();
+    final ambiguousClient = IsepPortalClient(
+      dio: dio,
+      parser: const StrictIsepPortalParser(),
+    );
+    await ambiguousClient.authenticate(
+      const PortalCredentials(username: 'fixture', password: 'fixture'),
+    );
+    final ambiguous = (await ambiguousClient.getAbsences(
+      estimateTotals: true,
+    )).single;
+    expect(prior, isEmpty);
+    expect(ambiguous.byType, isEmpty);
+    flatCalendar = false;
     aggregatesOnly = false;
     for (final mode in ['stale', 'bad', 'empty']) {
       prior.clear();
@@ -916,10 +995,107 @@ void main() {
     }
   });
 
+  group('official FUC global exam weight', () {
+    const course = EnrollmentSubject(
+      externalId: '12',
+      code: 'SYN',
+      name: 'Synthetic module',
+      academicYear: '2026/2027',
+      semester: '1',
+    );
+    List<AssessmentFormula> formulas({
+      String courseworkClass = 'tbPesoNaoRep',
+      int courseworkWeight = 50,
+      String examRows = _fucGlobalExamRow,
+      String expression = 'CF = M1*0.5 + EG*0.5',
+    }) => parser.parseEditionFormulas(
+      _fucGlobalWeightHtml(
+        courseworkClass: courseworkClass,
+        courseworkWeight: courseworkWeight,
+        examRows: examRows,
+        expression: expression,
+      ),
+      sourceUrl:
+          'https://portal.isep.ipp.pt/intranet/education/visualiza_ficha_uc_v10.aspx?cde=12',
+      course: course,
+    );
+
+    test(
+      'imports both components, not the subtotal, from the official grid',
+      () {
+        final result = formulas().single;
+        expect(result.confirmed, isTrue);
+        expect(result.components.map((e) => e.name), [
+          'M1 - NR',
+          'Exame Global / Global Exam',
+        ]);
+        expect(result.components.map((e) => e.weight), [0.5, 0.5]);
+        expect(result.components.last.minimum, 7.5);
+      },
+    );
+
+    test('does not add the exam to a complete coursework scheme', () {
+      final components = formulas(courseworkWeight: 100).single.components;
+      expect(components.map((e) => e.name), ['M1 - NR']);
+      expect(components.single.weight, 1);
+    });
+
+    test('does not assume the exam adds to repeatable coursework', () {
+      expect(formulas(courseworkClass: 'tbPesoRep'), isEmpty);
+    });
+
+    test('rejects duplicate or misplaced exams and nonbalancing totals', () {
+      expect(
+        formulas(examRows: '$_fucGlobalExamRow$_fucGlobalExamRow'),
+        isEmpty,
+      );
+      expect(
+        formulas(examRows: _fucGlobalExamRow.replaceFirst('>EG<', '>NR<')),
+        isEmpty,
+      );
+      expect(
+        formulas(
+          examRows: _fucGlobalExamRow.replaceFirst(
+            'lbPesoExameGlobal',
+            'label',
+          ),
+        ),
+        isEmpty,
+      );
+      expect(
+        formulas(examRows: _fucGlobalExamRow.replaceFirst('>50<', '>45<')),
+        isEmpty,
+      );
+      expect(
+        formulas(examRows: _fucGlobalExamRow.replaceFirst('>50<', '>101<')),
+        isEmpty,
+      );
+    });
+
+    test(
+      'requires one explicit formula agreeing with the displayed weights',
+      () {
+        for (final expression in [
+          '',
+          'CF = M1*0.6 + EG*0.4',
+          'CF = M1*0.5 + EG*0.5<br>CF = M1*0.75 + EG*0.25',
+          'CF = M1*0.25 + M1*0.25 + EG*0.5',
+          'CF = M2*0.5 + EG*0.5',
+        ]) {
+          expect(formulas(expression: expression), isEmpty, reason: expression);
+        }
+      },
+    );
+  });
+
   test('visits the enrolled edition and imports the official fiche weights', () async {
     var fromTimetable = false;
     var partial = false;
     var failedFiche = false;
+    var publishedGlobalExam = false;
+    var unlinkedFiche = false;
+    String? directFicheYear;
+    var directFicheHasOfficialGrid = true;
     final requested = <String>[];
     final dio = Dio(
       BaseOptions(baseUrl: 'https://portal.isep.ipp.pt/intranet/'),
@@ -929,6 +1105,12 @@ void main() {
         onRequest: (options, handler) {
           final path = options.uri.path;
           requested.add(path);
+          if (path.endsWith('ver_edicoes_disciplina.aspx')) {
+            expect(options.uri.queryParameters.keys, orderedEquals(['id']));
+          }
+          if (path.endsWith('visualiza_ficha_uc_v10.aspx')) {
+            expect(options.uri.queryParameters.keys, orderedEquals(['cde']));
+          }
           if (failedFiche &&
               path.endsWith('visualiza_ficha_uc_v10.aspx') &&
               options.uri.queryParameters['cde'] == '14') {
@@ -955,6 +1137,12 @@ void main() {
                   '<a href="/intranet/areapessoal/estudante.aspx">Ficha do aluno</a>',
             '/intranet/areapessoal/estudante.aspx' =>
               '<script>const flags = {cuser:"42"};</script>',
+            // The live Windows roster has numeric edition IDs but no
+            // canonical links cached, and a JS timetable need not include
+            // static edition anchors. Grades must not depend on those anchors.
+            '/intranet/ver_horario/ver_horario.aspx'
+                when !partial && !fromTimetable =>
+              '<section>Horario</section>',
             '/intranet/ver_horario/ver_horario.aspx' =>
               '$extraEdition'
                   '<a title="Disciplina" href="/intranet/educacao/ver_edicoes_disciplina.aspx?id=12">Test course</a>'
@@ -968,17 +1156,24 @@ void main() {
             '/intranet/areapessoal/estudante.aspx/getDisciplinesEvent' => jsonEncode({
               'd':
                   '<a href="#tabDiscNew">2026/2027</a><div id="tabDiscNew">'
-                  '<a href="/intranet/educacao/ver_edicoes_disciplina.aspx?id=12">Test course</a>'
+                  '<a href="/intranet/educacao/ver_edicoes_disciplina.aspx?id=12&amp;hist=saved">Test course</a>'
                   '</div><a href="#tabDiscOld">2025/2026</a><div id="tabDiscOld">'
                   '<a href="/intranet/educacao/ver_edicoes_disciplina.aspx?id=11">Old course</a>'
                   '</div>',
             }),
+            '/intranet/educacao/ver_edicoes_disciplina.aspx'
+                when unlinkedFiche =>
+              '<section>Current edition without a fiche link</section>',
             '/intranet/educacao/ver_edicoes_disciplina.aspx' =>
-              '<a href="/intranet/education/visualiza_ficha_uc_v10.aspx?cde=${options.uri.queryParameters['id']}" aria-label="Course unit information"><span></span></a>'
+              '<a href="/intranet/education/visualiza_ficha_uc_v10.aspx?cde=${options.uri.queryParameters['id']}&amp;hist=saved" aria-label="Course unit information"><span></span></a>'
                   '<a href="https://elsewhere.invalid/visualiza_ficha_uc_v10.aspx?cde=12">Ficha</a>',
+            '/intranet/education/visualiza_ficha_uc_v10.aspx'
+                when publishedGlobalExam =>
+              _fucGlobalWeightHtml(),
             '/intranet/education/visualiza_ficha_uc_v10.aspx' =>
               '''
-           <table id="ContentPlaceHolderMain_tbComponentesAvaliacao">
+           ${directFicheYear == null ? '' : '<a id="UcYearEdition1_lnkYearEdition">$directFicheYear</a>'}
+           <table id="${directFicheHasOfficialGrid ? 'ContentPlaceHolderMain_tbComponentesAvaliacao' : 'unrelated'}">
            <tr><td>Componentes / Components</td><td>Tipo / Type</td><td>Peso / Weight (%)</td><td>Min</td></tr>
            <tr><td><span class="textlabel thbold">Report</span></td><td></td><td><input class="tbPeso tbPesoNaoRep" value="1"></td><td></td></tr>
            <tr><td><span class="textlabel thbold">Project</span></td><td></td><td><input class="tbPeso tbPesoNaoRep" value="99"></td><td><input class="tbmin2" value="8,5"></td></tr>
@@ -1018,6 +1213,48 @@ void main() {
       requested.where((path) => path.endsWith('visualiza_ficha_uc_v10.aspx')),
       hasLength(1),
     );
+    final profile = (await client.getFucProfiles()).single;
+    expect(profile.subjectName, 'Test course');
+    expect(profile.sourceUrl, endsWith('visualiza_ficha_uc_v10.aspx?cde=12'));
+    // The real current-year edition page has no fiche anchor. Follow the
+    // canonical read-only CDE backed by that edition, not a guessed title.
+    Future<IsepPortalClient> freshClient() async {
+      final result = IsepPortalClient(
+        dio: dio,
+        parser: const StrictIsepPortalParser(),
+      );
+      await result.authenticate(
+        const PortalCredentials(username: 'fixture', password: 'fixture'),
+      );
+      return result;
+    }
+
+    unlinkedFiche = true;
+    directFicheYear = '2026/2027';
+    final directClient = await freshClient();
+    final directFormula = (await directClient.getFucFormulas()).single;
+    expect(directFormula.components.map((e) => e.weight), [0.01, 0.99]);
+    expect(directFormula.components.first.sourceUrl, endsWith('cde=12'));
+    expect(
+      (await directClient.getFucProfiles()).single.subjectName,
+      'Test course',
+    );
+    for (final year in [null, '2025/2026']) {
+      directFicheYear = year;
+      await expectLater(
+        (await freshClient()).getFucFormulas(),
+        throwsA(isA<IntegrationException>()),
+      );
+    }
+    directFicheYear = '2026/2027';
+    directFicheHasOfficialGrid = false;
+    await expectLater(
+      (await freshClient()).getFucFormulas(),
+      throwsA(isA<IntegrationException>()),
+    );
+    unlinkedFiche = false;
+    directFicheYear = null;
+    directFicheHasOfficialGrid = true;
     partial = true;
     final partialClient = IsepPortalClient(
       dio: dio,
@@ -1064,30 +1301,121 @@ void main() {
       requested.where((path) => path.endsWith('ver_edicoes_disciplina.aspx')),
       hasLength(1),
     );
+
+    // Exercise the same authenticated client entry point with the real
+    // bilingual grid shape rather than only testing the parser in isolation.
+    publishedGlobalExam = true;
+    final globalClient = IsepPortalClient(
+      dio: dio,
+      parser: const StrictIsepPortalParser(),
+    );
+    await globalClient.authenticate(
+      const PortalCredentials(username: 'fixture', password: 'fixture'),
+    );
+    final global = (await globalClient.getFucFormulas()).single;
+    expect(global.confirmed, isTrue);
+    expect(global.components.map((e) => e.weight), [0.5, 0.5]);
+    expect(global.components.last.name, 'Exame Global / Global Exam');
+    expect(global.components.last.minimum, 7.5);
   });
 
   test('only posts the authenticated read-only exam filters', () async {
     const year = r'ctl00$ContentPlaceHolderMain$ddAnoLectivo';
     const season = r'ctl00$ContentPlaceHolderMain$ddTipoCalendario';
+    const prefix = r'ctl00$ContentPlaceHolderMain$';
+    const nativeOnchange =
+        "javascript:setTimeout('__doPostBack(\\'$season\\',\\'\\')', 0)";
     final filters = <String>[];
+    String expectedFormSeason = '';
+    var mode = 'valid';
+    var onchange = nativeOnchange;
+    var serverContextRejections = 0;
+    Map<String, String> context(String selected) => {
+      '${prefix}hdCodeUser': ' synthetic+profile&é ',
+      '${prefix}isStudent': 'True',
+      '${prefix}hdTipoCalendario': 'state:$selected',
+      '${prefix}hdCYE': 'fixture-academic-year',
+      '${prefix}hdCodeCourse': 'fixture-course',
+      '${prefix}hdddEstatuto': selected.isEmpty ? '' : 'rendered-$selected',
+    };
+    String hidden(String name, String value, [String type = 'hidden']) =>
+        '<input type="$type" name="$name" value="${const HtmlEscape().convert(value)}">';
+    String contextualFields(String selected) {
+      final fields = context(selected);
+      const control = '${prefix}hdCodeUser';
+      final original = fields[control]!;
+      if (mode == 'missing') fields.remove(control);
+      if (mode == 'too long') fields[control] = 'a' * 1025;
+      if (mode == 'empty') fields[control] = '';
+      return [
+        for (final entry in fields.entries)
+          if (entry.key == '${prefix}hdddEstatuto' && selected.isEmpty)
+            '<input type="hidden" name="${entry.key}">'
+          else
+            hidden(
+              entry.key,
+              entry.value,
+              mode == 'wrong type' && entry.key == control ? 'text' : 'hidden',
+            ),
+        if (mode == 'duplicate') hidden(control, original),
+      ].join();
+    }
+
     var hasGrid = true;
+    var action = './inscricao.aspx';
+    var method = 'post';
+    var replayRedirect = false;
+    var failedSeason = false;
+    var specialEnabled = false;
+    var initialSelection = 'n';
+    var formReads = 0;
     String page(String selected) =>
         '''
-      <input type="hidden" name="__VIEWSTATE" value="state">
+      <form method="$method" action="$action">
+      <input type="hidden" name="__VIEWSTATE" value="${selected.isEmpty ? 'initial' : selected}">
+      <input type="hidden" name="__VIEWSTATEGENERATOR" value="ABC123">
+      <input type="hidden" name="__LASTFOCUS" value="">
+      <input type="hidden" name="__SCROLLPOSITIONX" value="0">
+      <input type="hidden" name="__SCROLLPOSITIONY" value="20">
+      <input type="hidden" name="__EVENTTARGET" value="ignored">
+      <input type="hidden" name="__EVENTARGUMENT" value="ignored">
       <input type="hidden" name="unsafeWidget" value="must not resend">
+      <input type="hidden" name="${prefix}row123\$hdCodeUser" value="no row context">
+      <input type="hidden" name="${prefix}hdPayment" value="do not send">
+      <input type="hidden" name="${prefix}hdConfirmation" value="do not send">
+      ${contextualFields(selected)}
       <select name="$year"><option value="2026" selected>2026/2027</option></select>
-      <select name="$season" onchange="__doPostBack('$season','')">
-        <option value="n" ${selected == 'n' ? 'selected' : ''}>Época Normal</option>
+      <select name="$season" onchange="$onchange">
+        <option value="" ${selected.isEmpty ? 'selected' : ''}>Escolha</option>
+        <option value="c">Avaliação Contínua</option>
         <option value="r" ${selected == 'r' ? 'selected' : ''}>Época de Recurso</option>
+        ${specialEnabled ? '<option value="e" ${selected == 'e' ? 'selected' : ''}>Época Especial de Setembro</option>' : ''}
+        <option value="f">Fora de Época</option>
+        <option value="n" ${selected == 'n' ? 'selected' : ''}>Época Normal</option>
+        <option value="s">Regimes Especiais</option>
       </select>
       <button name="register">Inscrever</button>
+      <input type="checkbox" name="confirm" value="yes" checked>
       ${selected == 'n' && hasGrid ? '''
       <table><tr><th></th><th>Ano</th><th>Período</th><th>Disciplina</th><th>Data de exame</th>
       <th>Tipo de Exame</th><th>Valor</th><th>Multa</th><th>Obs</th></tr>
       <tr><td></td><td>2026/2027</td><td>1</td><td>Synthetic module</td>
-          <td>15/01/2027</td><td>Normal</td><td></td><td></td><td></td></tr></table>
+          <td>15/01/2027 09:30</td><td></td><td></td><td></td><td></td></tr>
+      <tr><td><input type="checkbox" disabled></td><td>2026/2027</td><td>1</td>
+          <td>Undated Portal placeholder</td><td></td><td></td><td></td><td></td><td></td></tr></table>
       ''' : ''}
-      ${selected == 'r' ? '<p>Não existem inscrições em exames</p>' : ''}
+      ${selected == 'r' ? '''
+      <table><tr><th></th><th>Ano</th><th>Período</th><th>Disciplina</th><th>Data de exame</th>
+      <th>Tipo de Exame</th><th>Valor</th><th>Multa</th><th>Obs</th></tr>
+      <tr><td><input type="checkbox" disabled></td><td>2026/2027</td><td>1</td>
+          <td>Undated Portal placeholder</td><td></td><td></td><td></td><td></td><td></td></tr></table>
+      ''' : ''}
+      ${selected == 'e' ? '''
+      <table><tr><th>Disciplina</th><th>Época de exame</th><th>Data do exame</th><th>Situação da inscrição</th></tr>
+      <tr><td>Verified special exam</td><td>Época Especial de Setembro</td><td>15/09/2027 09:30</td><td>Inscrição efetuada</td></tr></table>
+      ''' : ''}
+      </form>
+      <form><input type="hidden" name="__VIEWSTATE" value="other form"></form>
     ''';
     final dio = Dio(
       BaseOptions(baseUrl: 'https://portal.isep.ipp.pt/intranet/'),
@@ -1101,25 +1429,87 @@ void main() {
             body = '<span id="CurrentUser">Synthetic learner</span>';
           } else if (path == '/intranet/exames/inscricao.aspx') {
             if (options.method == 'GET') {
-              body = page('');
+              formReads++;
+              expectedFormSeason = initialSelection;
+              body = page(expectedFormSeason);
             } else {
               final data = Uri.splitQueryString(
                 options.data as String,
                 encoding: latin1,
               );
+              final expectedContext = context(expectedFormSeason);
+              if (expectedContext.entries.any(
+                (entry) => data[entry.key] != entry.value,
+              )) {
+                serverContextRejections++;
+                handler.resolve(
+                  Response<dynamic>(
+                    requestOptions: options,
+                    statusCode: 302,
+                    headers: Headers.fromMap({
+                      'location': ['/intranet/erro.aspx'],
+                    }),
+                  ),
+                );
+                return;
+              }
               expect(data.keys.toSet(), {
                 '__VIEWSTATE',
+                '__VIEWSTATEGENERATOR',
+                '__LASTFOCUS',
+                '__SCROLLPOSITIONX',
+                '__SCROLLPOSITIONY',
                 '__EVENTTARGET',
                 '__EVENTARGUMENT',
                 year,
                 season,
+                ...expectedContext.keys,
               });
               expect(data['__EVENTTARGET'], season);
+              expect(data['__EVENTARGUMENT'], '');
+              expect(
+                data['__VIEWSTATE'],
+                expectedFormSeason.isEmpty ? 'initial' : expectedFormSeason,
+              );
+              expect(data['__VIEWSTATEGENERATOR'], 'ABC123');
+              expect(data['__LASTFOCUS'], '');
+              expect(data['__SCROLLPOSITIONX'], '0');
+              expect(data['__SCROLLPOSITIONY'], '20');
               expect(data[year], '2026');
               filters.add(data[season]!);
-              body = page(data[season]!);
+              if (replayRedirect) {
+                handler.resolve(
+                  Response<dynamic>(
+                    requestOptions: options,
+                    statusCode: 307,
+                    headers: Headers.fromMap({
+                      'location': ['/intranet/exames/other-operation.aspx'],
+                    }),
+                  ),
+                );
+                return;
+              }
+              if (failedSeason && data[season] == 'r') {
+                handler.resolve(
+                  Response<dynamic>(
+                    requestOptions: options,
+                    statusCode: 302,
+                    headers: Headers.fromMap({
+                      'location': ['/intranet/erro.aspx'],
+                    }),
+                  ),
+                );
+                return;
+              }
+              expectedFormSeason = data[season]!;
+              body = page(expectedFormSeason);
             }
+          } else if (path == '/intranet/erro.aspx') {
+            expect(options.method, 'GET');
+            expect(options.data, isNull);
+            body = '<p>Erro do Portal</p>';
           } else {
+            expect(path, isNot('/intranet/exames/other-operation.aspx'));
             body = '<input id="ContentPlaceHolderMain_txtLoginISEP">';
           }
           handler.resolve(_htmlResponse(options, body));
@@ -1130,18 +1520,143 @@ void main() {
       dio: dio,
       parser: const StrictIsepPortalParser(),
     );
-    await client.authenticate(
+    Future<PortalProfile> connect() => client.authenticate(
       const PortalCredentials(username: 'fixture', password: 'fixture'),
     );
+    await connect();
     final registration = (await client.getExamRegistrations()).single;
-    expect(filters, ['n', 'r']);
-    expect(registration.examAt, DateTime(2027, 1, 15));
+    expect(filters, ['r']);
+    expect(registration.examAt, DateTime(2027, 1, 15, 9, 30));
+    expect(registration.examType, 'Época Normal');
+    expect(registration.subjectName, 'Synthetic module');
     expect(registration.state, ExamRegistrationState.unknown);
     hasGrid = false;
     await expectLater(
       client.getExamRegistrations(),
+      throwsA(
+        isA<PartialExamRegistrationRead>().having(
+          (error) => error.registrations,
+          'verified empty Recurso list',
+          isEmpty,
+        ),
+      ),
+    );
+    hasGrid = true;
+    for (final unsafe in [
+      'https://elsewhere.invalid/intranet/exames/inscricao.aspx',
+      './inscricao.aspx?command=confirm',
+      './other-operation.aspx',
+    ]) {
+      action = unsafe;
+      filters.clear();
+      await connect();
+      await expectLater(
+        client.getExamRegistrations(),
+        throwsA(isA<IntegrationException>()),
+      );
+      expect(filters, isEmpty);
+    }
+    action = './inscricao.aspx';
+    method = 'get';
+    await connect();
+    await expectLater(
+      client.getExamRegistrations(),
       throwsA(isA<IntegrationException>()),
     );
+    expect(filters, isEmpty);
+    method = 'post';
+    replayRedirect = true;
+    await connect();
+    await expectLater(
+      client.getExamRegistrations(),
+      throwsA(isA<IntegrationException>()),
+    );
+    expect(filters, ['r']);
+
+    // On the real blank initial form, every supported read-only season can
+    // be loaded. Each postback must send the fresh preceding form context.
+    replayRedirect = false;
+    specialEnabled = true;
+    initialSelection = '';
+    filters.clear();
+    formReads = 0;
+    await connect();
+    final list = await client.getExamRegistrations();
+    expect(filters, ['r', 'e', 'n']);
+    expect(formReads, 1);
+    expect(list.map((item) => item.examType), [
+      'Época Especial de Setembro',
+      'Época Normal',
+    ]);
+    expect(list.last.state, ExamRegistrationState.unknown);
+    expect(serverContextRejections, 0);
+
+    // Reproduce the Portal error and check that later seasons keep using
+    // the fresh authenticated form rather than reusing rejected state.
+    failedSeason = true;
+    filters.clear();
+    formReads = 0;
+    await connect();
+    await expectLater(
+      client.getExamRegistrations(),
+      throwsA(
+        isA<PartialExamRegistrationRead>()
+            .having(
+              (error) => error.registrations.first.examType,
+              'season',
+              'Época Especial de Setembro',
+            )
+            .having(
+              (error) => error.registrations.first.state,
+              'state',
+              ExamRegistrationState.registered,
+            ),
+      ),
+    );
+    expect(filters, ['r', 'e', 'n']);
+    expect(formReads, 2);
+    expect(serverContextRejections, 0);
+
+    failedSeason = false;
+    for (final mutation in [
+      'duplicate',
+      'missing',
+      'too long',
+      'empty',
+      'wrong type',
+    ]) {
+      filters.clear();
+      mode = mutation;
+      await connect();
+      await expectLater(
+        client.getExamRegistrations(),
+        throwsA(isA<IntegrationException>()),
+      );
+      expect(filters, isEmpty, reason: mutation);
+      expect(serverContextRejections, 0, reason: mutation);
+    }
+    mode = 'valid';
+    onchange = "__doPostBack('different_action',''); console.log('$season')";
+    await connect();
+    await expectLater(
+      client.getExamRegistrations(),
+      throwsA(isA<IntegrationException>()),
+    );
+    expect(filters, isEmpty);
+    onchange = nativeOnchange;
+
+    // Dropdown state already rendered by the server requires no postback for
+    // the selected season, but does not hide an unselected Normal view.
+    failedSeason = false;
+    specialEnabled = false;
+    initialSelection = 'r';
+    filters.clear();
+    await connect();
+    expect(
+      (await client.getExamRegistrations()).single.examType,
+      'Época Normal',
+    );
+    expect(filters, ['n']);
   });
 
   test('loads the requested timetable week and four weeks forward', () async {
@@ -1681,6 +2196,44 @@ void main() {
     ]);
   });
 }
+
+const _fucGlobalExamRow = '''
+      <tr>
+        <td><span class="textlabel thbold">Exame Global / Global Exam</span></td>
+        <td><span class="textlabel">EG</span></td>
+        <td><span class="lbPesoExameGlobal">50</span></td>
+        <td><input type="text" value="7.5" disabled
+          id="ContentPlaceHolderMain_txt_MinimoExameGlobal"
+          class="right tbmin2"></td>
+      </tr>
+    ''';
+
+String _fucGlobalWeightHtml({
+  String courseworkClass = 'tbPesoNaoRep',
+  int courseworkWeight = 50,
+  String examRows = _fucGlobalExamRow,
+  String expression = 'CF = M1*0.5 + EG*0.5',
+}) =>
+    '''
+      <a id="UcYearEdition1_lnkYearEdition">Ano Letivo : 2026/2027</a>
+      <table id="ContentPlaceHolderMain_tbComponentesAvaliacao">
+        <tr><td>Componentes / Components</td><td>Tipo / Type</td>
+          <td>Peso / Weight (%)</td><td>Mín / Min</td></tr>
+        <tr><td><span class="textlabel">M1 - NR</span></td><td>L P R A</td>
+          <td><input class="right tbPeso $courseworkClass"
+             value="$courseworkWeight" disabled></td><td>-</td></tr>
+        <tr><td colspan="2">Média ponderada momentos não repetíveis</td>
+          <td><span id="ContentPlaceHolderMain_lbTotalPesoNaoRep">
+             $courseworkWeight</span></td><td></td></tr>
+        <tr><td colspan="2">Média ponderada momentos repetíveis</td>
+          <td><span id="ContentPlaceHolderMain_lbTotalPesoRep">0</span></td>
+          <td>-</td></tr>
+        $examRows
+      </table>
+      <table><tr><td>
+        <span id="ContentPlaceHolderMain_spanFormula"><br>$expression</span>
+      </td></tr></table>
+      ''';
 
 String _fixture(String name) =>
     File('test/fixtures/portal/$name.html').readAsStringSync();

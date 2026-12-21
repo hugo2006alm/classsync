@@ -618,6 +618,125 @@ void main() {
     },
   );
 
+  testWidgets(
+    'annual Portal roster with two graded courses renders six current courses without Notion',
+    (tester) async {
+      _useDesktopViewport(tester);
+      final now = DateTime.now();
+      final year = now.month >= 9 ? now.year : now.year - 1;
+      final annual = '$year/${year + 1}';
+      await database.transaction(() async {
+        for (var i = 0; i < 10; i++) {
+          final name = 'Course $i';
+          final id = i < 6 ? 'mapped-$i' : null;
+          await database.upsertAcademicRecord(
+            AcademicRecord(
+              key: 'portal:enrollment:$i',
+              source: AcademicSource.portal,
+              kind: AcademicRecordKind.enrollment,
+              externalId: '$i',
+              title: name,
+              subjectId: id,
+              syncedAt: now,
+              payload: EnrollmentSubject(
+                externalId: '$i',
+                name: name,
+                code: '',
+                semester: i < 6 ? '1\u00ba Semestre' : '2\u00ba Semestre',
+                academicYear: annual,
+                subjectId: id,
+              ).toJson(),
+            ),
+          );
+          if (i < 6) {
+            await _saveTimetableSlot(
+              database,
+              TimetableSlot(
+                externalId: 'class-$i',
+                subjectCode: 'C$i',
+                subjectName: 'C$i',
+
+                start: now,
+                end: now.add(const Duration(hours: 2)),
+                lessonType: 'TP',
+              ),
+            );
+            await database.upsertAcademicRecord(
+              AcademicRecord(
+                key: 'portal:absence:$i',
+                source: AcademicSource.portal,
+                kind: AcademicRecordKind.absence,
+                externalId: '$i',
+                title: name,
+                subjectId: id,
+                syncedAt: now,
+                payload: AbsenceSummary(
+                  id: '$i',
+                  subjectName: name,
+                  subjectId: id,
+                  absences: 1,
+                  academicYear: annual,
+                  teachingPeriod: '1\u00ba Semestre',
+                  sourceUrl: 'https://portal.isep.ipp.pt/intranet/',
+                ).toJson(),
+              ),
+            );
+          }
+          if (i < 2) {
+            for (var j = 0; j <= i; j++) {
+              await _saveGrade(
+                database,
+                GradeComponent(
+                  externalId: 'mark-$i-$j',
+                  name: 'Assessment $j',
+                  subjectName: name,
+                  subjectId: id,
+                  value: 10,
+                  academicYear: annual,
+                  source: GradeValueSource.officialPortal,
+                ),
+                AcademicRecordKind.grade,
+              );
+            }
+          }
+        }
+        await database.upsertAcademicRecord(
+          AcademicRecord(
+            key: 'fuc:gradeFormula:future',
+            source: AcademicSource.fuc,
+            kind: AcademicRecordKind.gradeFormula,
+            externalId: 'future',
+            title: 'Course 8',
+            syncedAt: now,
+            payload: const AssessmentFormula(
+              id: 'future',
+              label: 'Official',
+              subjectName: 'Course 8',
+              components: [],
+              confirmed: true,
+              source: GradeValueSource.fuc,
+            ).toJson(),
+          ),
+        );
+      });
+      await tester.pumpWidget(
+        _app(
+          database,
+          const AcademicScreen(initialSection: 4),
+          credentialStore: _PortalCredentialStore(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('6 current subjects'), findsOneWidget);
+      expect(find.textContaining('3 official'), findsOneWidget);
+      for (var i = 0; i < 10; i++) {
+        expect(find.text('Course $i'), i < 6 ? findsOneWidget : findsNothing);
+      }
+      expect(tester.takeException(), isNull);
+      await _disposeApp(tester);
+    },
+  );
+
   testWidgets('grades and progress show current and previous Portal results', (
     tester,
   ) async {

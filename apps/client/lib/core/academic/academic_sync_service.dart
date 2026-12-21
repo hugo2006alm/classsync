@@ -11,6 +11,7 @@ import 'academic_account_guard.dart';
 import '../integrations/integration_exception.dart';
 import '../integrations/moodle/moodle_client.dart';
 import '../integrations/portal/isep_portal_client.dart';
+import '../integrations/portal/portal_edition_exam_calendar.dart';
 import '../notifications/classsync_notification_service.dart';
 import '../security/secure_credential_store.dart';
 import '../security/trusted_url_launcher.dart';
@@ -300,9 +301,9 @@ class AcademicSyncService implements AcademicHubActions {
         problem != null && (last == null || !problem.isBefore(last));
     if (key == 'absences' && focusedSection == 3 && !unresolved) {
       // A background aggregate-only poll is not a term-plan attempt. Entering
-      // Absences must still fetch the plans, including on upgrade from 0.4.2.
+      // Absences must still fetch the plans, including on upgrade from 0.4.3.
       final planAttempt = await _database.readCursor(
-        'academic_attempt_attendancePlan_v2',
+        'academic_attempt_attendancePlan_v3',
       );
       final incomplete = await _database.readCursor(
         'academic_incomplete_attendancePlan',
@@ -395,6 +396,7 @@ class AcademicSyncService implements AcademicHubActions {
           saved += count;
           await _database.clearCursor('academic_authrefused_moodle');
           await _database.clearCursor('academic_problem_moodle');
+          await _database.clearCursor('academic_partial_moodle');
           await _database.saveCursor(
             'academic_success_moodle',
             DateTime.now().toUtc(),
@@ -540,6 +542,10 @@ class AcademicSyncService implements AcademicHubActions {
                   (row) => row.source.isIn([
                     'academic_success_$stage',
                     'academic_attempt_$stage',
+                    if (record.kind == AcademicRecordKind.examRegistration) ...[
+                      'academic_success_examRegistrations',
+                      'academic_partial_examRegistrations',
+                    ],
                   ]),
                 ))
                 .go();
@@ -655,6 +661,7 @@ class AcademicSyncService implements AcademicHubActions {
         final registrations = <ExamRegistration>[];
         var evaluationsVerified = false;
         var registrationsVerified = false;
+        var registrationsPartial = false;
         try {
           evaluations.addAll(await _read(_portal.getExams));
           evaluationsVerified = true;
@@ -668,6 +675,10 @@ class AcademicSyncService implements AcademicHubActions {
         try {
           registrations.addAll(await _read(_portal.getExamRegistrations));
           registrationsVerified = true;
+        } on PartialExamRegistrationRead catch (error) {
+          registrationsPartial = true;
+          registrations.addAll(error.registrations);
+          errors.add('Exam registrations: ${error.userMessage}');
         } on IntegrationException catch (error) {
           await _database.saveCursor(
             'academic_problem_examRegistrations',
@@ -676,8 +687,16 @@ class AcademicSyncService implements AcademicHubActions {
           errors.add('Exam registrations: ${error.userMessage}');
         }
         if (evaluationsVerified) {
+          final enrollment = await _database.readAcademicRecords(
+            source: AcademicSource.portal,
+            kind: AcademicRecordKind.enrollment,
+          );
           final mapped = evaluations.map((item) {
-            final registration = _matchingRegistration(item, registrations);
+            final registration = _matchingRegistration(
+              item,
+              registrations,
+              enrollment,
+            );
             return item.copyWith(
               subjectId: _mapSubject(
                 item.subjectCode ?? '',
@@ -690,34 +709,14 @@ class AcademicSyncService implements AcademicHubActions {
           final records = mapped
               .map((item) => _evaluationRecord(item, AcademicSource.portal))
               .toList();
-          bool fromTimetable(EvaluationEvent event) =>
-              event.provenance.isNotEmpty &&
-              event.provenance.every(
-                (source) =>
-                    source.source == AcademicSource.portal &&
-                    Uri.tryParse(
-                          source.url ?? '',
-                        )?.path.toLowerCase().contains('/ver_horario/') ==
-                        true,
-              );
-          final onlyTimetable =
-              mapped.isNotEmpty && mapped.every(fromTimetable);
-          if (onlyTimetable) {
+          if (mapped.any(isPartialPortalExam)) {
             final existing = await _database.readAcademicRecords(
               source: AcademicSource.portal,
               kind: AcademicRecordKind.evaluation,
             );
-            final merged = {for (final row in existing) row.key: row};
-            for (final record in records) {
-              final old = merged[record.key];
-              if (old == null ||
-                  fromTimetable(EvaluationEvent.fromJson(old.payload))) {
-                merged[record.key] = record;
-              }
-            }
             await _replaceEvaluations(
               AcademicSource.portal,
-              merged.values.toList(),
+              mergePartialPortalExams(existing, records),
             );
             await _database.saveCursor(
               'academic_problem_examSchedule',
@@ -728,7 +727,7 @@ class AcademicSyncService implements AcademicHubActions {
               DateTime.now().toUtc(),
             );
             errors.add(
-              'Only timetable events were available. The saved exam calendar was kept.',
+              'Only partial exam evidence was available. The saved exam calendar was kept.',
             );
           } else {
             await _replaceEvaluations(AcademicSource.portal, records);
@@ -741,7 +740,7 @@ class AcademicSyncService implements AcademicHubActions {
           }
           saved += records.length;
         }
-        if (registrationsVerified) {
+        if (registrationsVerified || registrationsPartial) {
           final previousRegistrations = await _database.readAcademicRecords(
             source: AcademicSource.portal,
             kind: AcademicRecordKind.examRegistration,
@@ -769,21 +768,45 @@ class AcademicSyncService implements AcademicHubActions {
               syncedAt: DateTime.now().toUtc(),
             );
           }).toList();
+          final freshKeys = records.map((record) => record.key).toSet();
+          // An empty view is not proof that an automatic Normal registration
+          // was withdrawn, and an incomplete list must never delete old rows.
+          final preserved = previousRegistrations.where(
+            (record) =>
+                !freshKeys.contains(record.key) &&
+                (registrationsPartial ||
+                    _examSeason(record.payload['examType']?.toString() ?? '') ==
+                        'normal'),
+          );
+          final retained = [...preserved, ...records];
           await _database.replaceAcademicRecords(
             source: AcademicSource.portal,
             kind: AcademicRecordKind.examRegistration,
-            records: records,
+            records: retained,
           );
-          await _database.clearCursor('academic_problem_examRegistrations');
-          await _database.saveCursor(
-            'academic_success_examRegistrations',
-            DateTime.now().toUtc(),
-          );
-          final incomingKeys = records.map((record) => record.key).toSet();
-          for (final removed in previousRegistrations.where(
-            (record) => !incomingKeys.contains(record.key),
-          )) {
-            await _notifications.cancelAcademicReminder(removed.key);
+          if (registrationsVerified) {
+            await _database.clearCursor('academic_problem_examRegistrations');
+            await _database.clearCursor('academic_partial_examRegistrations');
+            await _database.saveCursor(
+              'academic_success_examRegistrations',
+              DateTime.now().toUtc(),
+            );
+            final retainedKeys = retained.map((record) => record.key).toSet();
+            for (final removed in previousRegistrations.where(
+              (record) => !retainedKeys.contains(record.key),
+            )) {
+              await _notifications.cancelAcademicReminder(removed.key);
+            }
+          } else {
+            final now = DateTime.now().toUtc();
+            await _database.saveCursor(
+              'academic_partial_examRegistrations',
+              now,
+            );
+            await _database.saveCursor(
+              'academic_problem_examRegistrations',
+              now,
+            );
           }
           saved += records.length;
           for (final registration in records) {
@@ -1067,7 +1090,7 @@ class AcademicSyncService implements AcademicHubActions {
           };
           final now = DateTime.now().toUtc();
           final triedPlans = await _database.readCursor(
-            'academic_attempt_attendancePlan_v2',
+            'academic_attempt_attendancePlan_v3',
           );
           final planInterval =
               prior.isNotEmpty &&
@@ -1087,7 +1110,7 @@ class AcademicSyncService implements AcademicHubActions {
                       now.difference(triedPlans) >= planInterval));
           if (refreshPlans) {
             await _database.saveCursor(
-              'academic_attempt_attendancePlan_v2',
+              'academic_attempt_attendancePlan_v3',
               now,
             );
           }
@@ -1699,6 +1722,12 @@ class AcademicSyncService implements AcademicHubActions {
       );
     }
     if (!bundle.assignmentsVerified) {
+      if (evaluationRecords.isNotEmpty) {
+        await _database.saveCursor(
+          'academic_partial_moodle',
+          DateTime.now().toUtc(),
+        );
+      }
       throw const IntegrationException(
         integration: 'Moodle',
         code: 'partial_assignment_snapshot',
@@ -2120,30 +2149,91 @@ class AcademicSyncService implements AcademicHubActions {
   ExamRegistration? _matchingRegistration(
     EvaluationEvent event,
     Iterable<ExamRegistration> registrations,
+    Iterable<AcademicRecord> enrollment,
   ) {
     final exact = registrations
         .where(
           (r) =>
-              event.externalId.isNotEmpty && r.externalId == event.externalId,
+              event.externalId.isNotEmpty &&
+              r.externalId == event.externalId &&
+              (r.examAt == null || _sameExamDate(event.start, r.examAt!)),
         )
         .toList();
     if (exact.isNotEmpty) return exact.length == 1 ? exact.single : null;
-    // A student can take the same course exam in several periods. A name or
-    // type alone is never proof of a particular registration.
+
+    // The timetable publishes a UC code and a decorated exam season. The
+    // registration grid can publish only the UC name and the bare season.
+    // Join only with the same date, same season and an unambiguous UC identity.
     final code = SubjectMapper.normalize(event.subjectCode ?? '');
-    final type = SubjectMapper.normalize(event.type);
-    if (code.isEmpty || type.isEmpty) return null;
-    final start = event.start.toLocal();
+    final type = _examSeason(event.type);
+    final names = {
+      SubjectMapper.normalize(event.subjectName ?? ''),
+      for (final row in enrollment)
+        if (SubjectMapper.normalize(row.payload['code']?.toString() ?? '') ==
+            code)
+          SubjectMapper.normalize(row.payload['name']?.toString() ?? ''),
+    }..remove('');
+    if (type.isEmpty || (code.isEmpty && names.isEmpty)) return null;
     final matches = registrations.where((r) {
-      final exam = r.examAt?.toLocal();
-      return exam != null &&
-          exam.year == start.year &&
-          exam.month == start.month &&
-          exam.day == start.day &&
-          SubjectMapper.normalize(r.subjectCode) == code &&
-          SubjectMapper.normalize(r.examType) == type;
+      final exam = r.examAt;
+      if (exam == null ||
+          !_sameExamDate(event.start, exam) ||
+          _examSeason(r.examType) != type) {
+        return false;
+      }
+      final registrationCode = SubjectMapper.normalize(r.subjectCode);
+      if (registrationCode.isNotEmpty && code.isNotEmpty) {
+        return registrationCode == code;
+      }
+      final registrationName = SubjectMapper.normalize(r.subjectName);
+      if (!names.contains(registrationName)) return false;
+      // Homonymous enrolments cannot establish the missing UC code.
+      final otherCodes = enrollment
+          .where(
+            (row) =>
+                SubjectMapper.normalize(
+                  row.payload['name']?.toString() ?? '',
+                ) ==
+                registrationName,
+          )
+          .map(
+            (row) =>
+                SubjectMapper.normalize(row.payload['code']?.toString() ?? ''),
+          )
+          .where((value) => value.isNotEmpty)
+          .toSet();
+      return otherCodes.length <= 1;
     }).toList();
     return matches.length == 1 ? matches.single : null;
+  }
+
+  static bool _sameExamDate(DateTime a, DateTime b) {
+    final left = a.toLocal();
+    final right = b.toLocal();
+    return left.year == right.year &&
+        left.month == right.month &&
+        left.day == right.day;
+  }
+
+  static String _examSeason(String value) {
+    final type = SubjectMapper.normalize(value);
+    return switch (type) {
+      'normal' ||
+      'epoca normal' ||
+      'exame normal' ||
+      'exame epoca normal' => 'normal',
+      'recurso' ||
+      'epoca recurso' ||
+      'epoca de recurso' ||
+      'exame epoca recurso' ||
+      'exame epoca de recurso' => 'recurso',
+      'especial' ||
+      'epoca especial' ||
+      'exame epoca especial' ||
+      'epoca especial de setembro' ||
+      'exame epoca especial de setembro' => 'especial',
+      _ => type,
+    };
   }
 
   AcademicRecord _enrollmentRecord(EnrollmentSubject item) => AcademicRecord(
@@ -2222,13 +2312,26 @@ class AcademicSectionHealth {
     required this.failed,
     required this.maxAge,
     this.timetableChecked,
+    this.moodlePartial,
+    this.registrationPartial,
   });
   final DateTime? timetableChecked;
-  DateTime? get evidenceDate =>
-      timetableChecked != null &&
-          (updated == null || timetableChecked!.isAfter(updated!))
-      ? timetableChecked
-      : updated;
+  final DateTime? moodlePartial;
+  final DateTime? registrationPartial;
+  DateTime? get evidenceDate {
+    var evidence = updated;
+    for (final checked in [
+      timetableChecked,
+      moodlePartial,
+      registrationPartial,
+    ]) {
+      if (checked != null && (evidence == null || checked.isAfter(evidence))) {
+        evidence = checked;
+      }
+    }
+    return evidence;
+  }
+
   final DateTime? updated;
   final DateTime? failed;
   final Duration maxAge;
@@ -2238,9 +2341,25 @@ class AcademicSectionHealth {
     if (partial != null && (updated == null || !partial.isBefore(updated!))) {
       if ((failed != null && failed!.isAfter(partial)) ||
           now.difference(partial) >= maxAge) {
-        return 'Saved timetable exams · full calendar unconfirmed';
+        return 'Saved exams · full calendar unconfirmed';
       }
-      return 'Timetable exams checked · full calendar unconfirmed';
+      return 'Some exams checked · full calendar unconfirmed';
+    }
+    final assignments = moodlePartial;
+    if (assignments != null &&
+        (updated == null || !assignments.isBefore(updated!))) {
+      return now.toUtc().difference(assignments.toUtc()) >= maxAge
+          ? 'Partial assignment copy · refresh due'
+          : 'Some assignments checked · full list unconfirmed';
+    }
+    final registrations = registrationPartial;
+    if (registrations != null &&
+        (updated == null || !registrations.isBefore(updated!))) {
+      if ((failed != null && failed!.isAfter(registrations)) ||
+          now.difference(registrations) >= maxAge) {
+        return 'Saved registrations · full list unconfirmed';
+      }
+      return 'Some registrations checked · full list unconfirmed';
     }
     if (failed != null && (updated == null || !failed!.isBefore(updated!))) {
       return updated == null

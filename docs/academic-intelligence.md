@@ -19,17 +19,17 @@ projects that directly contribute to a subject grade.
 
 ## Absences and school calendar
 
-Absence data is read-only Portal data and remains separate from timetable
-exceptions. When the Portal does not expose a complete denominator, automatic
-refresh keeps the count without requesting a whole semester of timetables.
-An explicit attendance-section refresh can estimate the denominator from the
-exact matching UC and a complete active teaching interval; estimates are
-identified separately from Portal-reported values.
-The UI labels whether the ratio is measured in sessions or hours and does not
-invent a percentage when a reliable full-period denominator is unavailable.
-When Portal identifies TP and PL lesson types, ClassSync also shows how many
-more TP + PL sessions or hours fit inside the one-third absence limit. Session
-allowances round down because a student cannot miss a fraction of a class.
+Absences come from the read-only Portal record, not from assumptions about
+attendance. Opening or explicitly refreshing Absences can complete missing
+plans by counting the registered student's dated sessions across the matching
+semester. In the annual calendar, a dated semester row bounds the search even
+if the teaching periods are separate rows. Cancelled or duplicated lessons
+do not count twice; exam events are not TP/PL lessons.
+
+The one-third limit rounds down **separately** for TP, PL and field classes.
+A verified plan still shows each cap if only aggregate absences are available;
+remaining or exceeded classes require an official missed count for that type.
+Hours alone are never converted into a guessed number of classes.
 
 The school calendar is also read-only and is presented as an operational
 timeline of teaching periods, breaks, exams, and other official date ranges.

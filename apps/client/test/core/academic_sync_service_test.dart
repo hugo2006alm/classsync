@@ -204,6 +204,64 @@ void main() {
     },
   );
 
+  test(
+    'repairs registration placeholders without invalidating the exam schedule',
+    () async {
+      final now = DateTime.utc(2027, 1, 1);
+      Future<void> cache(String key, Map<String, dynamic> evidence) =>
+          database.upsertAcademicRecord(
+            AcademicRecord(
+              key: key,
+              source: AcademicSource.portal,
+              kind: AcademicRecordKind.examRegistration,
+              externalId: key,
+              title: 'Época Normal · Sample subject',
+              payload: {
+                'subjectName': 'Sample subject',
+                'examType': 'Época Normal',
+                'fee': '0,00 EUR',
+                'state': 'unknown',
+                ...evidence,
+              },
+              syncedAt: now,
+            ),
+          );
+      await cache('roster-placeholder', {});
+      await cache('legacy-dated', {'examAt': '2027-01-15T09:30:00'});
+      await cache('legacy-window', {'registrationClosesAt': '2027-01-14'});
+      await cache('legacy-registered', {'state': 'registered'});
+      for (final cursor in [
+        'academic_success_exams',
+        'academic_attempt_exams',
+        'academic_success_examRegistrations',
+        'academic_partial_examRegistrations',
+        'academic_success_examSchedule',
+      ]) {
+        await database.saveCursor(cursor, now);
+      }
+      await service.repairPortalCache();
+      expect(
+        (await database.readAcademicRecords()).map((record) => record.key),
+        unorderedEquals(['legacy-dated', 'legacy-window', 'legacy-registered']),
+      );
+      expect(notifications.cancelled, ['roster-placeholder']);
+      expect(await database.readCursor('academic_success_exams'), isNull);
+      expect(await database.readCursor('academic_attempt_exams'), isNull);
+      expect(
+        await database.readCursor('academic_success_examRegistrations'),
+        isNull,
+      );
+      expect(
+        await database.readCursor('academic_partial_examRegistrations'),
+        isNull,
+      );
+      expect(
+        (await database.readCursor('academic_success_examSchedule'))?.toUtc(),
+        now,
+      );
+    },
+  );
+
   test('task state changes are timestamped and sync immediately', () async {
     var syncCalls = 0;
     service = AcademicSyncService(
@@ -706,6 +764,73 @@ void main() {
   );
 
   test(
+    'partial season evidence never replaces the full check or saved rows',
+    () async {
+      await service.synchronize(onlyStages: {'exams'});
+      final lastGood = await database.readCursor(
+        'academic_success_examRegistrations',
+      );
+      portal.partialRegistrationFixture = [
+        ExamRegistration(
+          externalId: 'special-only',
+          subjectCode: 'BDAD',
+          subjectName: 'Bases de Dados',
+          examType: 'Época Especial de Setembro',
+          state: ExamRegistrationState.registered,
+          sourceUrl:
+              'https://portal.isep.ipp.pt/intranet/exames/inscricao.aspx',
+          examAt: DateTime(2027, 9, 15, 9, 30),
+        ),
+      ];
+      final result = await service.synchronize(onlyStages: {'exams'});
+      final partial = await database.readCursor(
+        'academic_partial_examRegistrations',
+      );
+      expect(partial, isNotNull);
+      expect(
+        result.errors.single,
+        contains('confirmed only some exam registration seasons'),
+      );
+      expect(
+        await database.readCursor('academic_success_examRegistrations'),
+        lastGood,
+      );
+      final rows = await database.readAcademicRecords(
+        kind: AcademicRecordKind.examRegistration,
+      );
+      expect(
+        rows.map((row) => row.externalId),
+        unorderedEquals(['exam-1', 'special-only']),
+      );
+      final health = AcademicSectionHealth(
+        updated: lastGood,
+        failed: partial,
+        registrationPartial: partial,
+        maxAge: const Duration(minutes: 30),
+      );
+      expect(
+        health.at(partial!),
+        'Some registrations checked · full list unconfirmed',
+      );
+      expect(
+        health.at(partial.add(const Duration(minutes: 30))),
+        'Saved registrations · full list unconfirmed',
+      );
+      portal.partialRegistrationFixture = null;
+      final recovered = await service.synchronize(onlyStages: {'exams'});
+      expect(recovered.errors, isEmpty);
+      expect(
+        await database.readCursor('academic_partial_examRegistrations'),
+        isNull,
+      );
+      expect(
+        await database.readCursor('academic_problem_examRegistrations'),
+        isNull,
+      );
+    },
+  );
+
+  test(
     'account replacement purges source data and never uses an old password for a new identity',
     () async {
       await service.synchronize();
@@ -785,7 +910,7 @@ void main() {
           timetableChecked: partial,
           maxAge: const Duration(hours: 6),
         ).at(DateTime.now().toUtc()),
-        'Timetable exams checked · full calendar unconfirmed',
+        'Some exams checked · full calendar unconfirmed',
       );
       portal.timetableExam = false;
       portal.registrationFails = false;
@@ -802,12 +927,102 @@ void main() {
   );
 
   test(
+    'edition exam fallback keeps verified calendar and its reminder keys',
+    () async {
+      portal.seasonRegistration = true;
+      await service.synchronize(onlyStages: {'exams'});
+      final fullTimestamp = await database.readCursor(
+        'academic_success_examSchedule',
+      );
+      expect(fullTimestamp, isNotNull);
+      final first = (await database.readAcademicRecords(
+        source: AcademicSource.portal,
+        kind: AcademicRecordKind.evaluation,
+      )).single;
+      await service.setEvaluationReminder(first, 45);
+      EvaluationEvent edition(
+        String season,
+        DateTime start,
+        String id,
+      ) => EvaluationEvent(
+        externalId: id,
+        title: season,
+        type: season,
+        subjectCode: 'BDAD',
+        start: start,
+        provenance: [
+          AcademicProvenance(
+            source: AcademicSource.portal,
+            externalId: id,
+            url:
+                'https://portal.isep.ipp.pt/intranet/educacao/ver_edicoes_disciplina.aspx?id=42',
+          ),
+        ],
+      );
+      final date = EvaluationEvent.fromJson(first.payload).start;
+      portal.examFixture = [
+        edition('Época Normal', date, 'edition-duplicate'),
+        edition(
+          'Época de Recurso',
+          date.add(const Duration(days: 14)),
+          'edition-extra',
+        ),
+      ];
+      await service.synchronize(onlyStages: {'exams'});
+      final rows = await database.readAcademicRecords(
+        source: AcademicSource.portal,
+        kind: AcademicRecordKind.evaluation,
+      );
+      expect(
+        rows.map((row) => row.externalId),
+        unorderedEquals(['exam-1', 'edition-extra']),
+      );
+      expect(
+        rows
+            .singleWhere((row) => row.key == first.key)
+            .payload['reminderMinutes'],
+        45,
+      );
+      expect(
+        await database.readCursor('academic_partial_examSchedule'),
+        isNotNull,
+      );
+      expect(
+        await database.readCursor('academic_success_examSchedule'),
+        fullTimestamp,
+      );
+    },
+  );
+
+  test(
+    'matches a named Portal registration to its coded exam and season',
+    () async {
+      portal.seasonRegistration = true;
+      portal.timetableExam = true;
+      await service.synchronize(onlyStages: {'enrollment'});
+      await service.synchronize(onlyStages: {'exams'});
+      Future<ExamRegistrationState> registrationState() async {
+        final rows = await database.readAcademicRecords(
+          source: AcademicSource.portal,
+          kind: AcademicRecordKind.evaluation,
+        );
+        return EvaluationEvent.fromJson(rows.single.payload).registrationState;
+      }
+
+      expect(await registrationState(), ExamRegistrationState.registered);
+      portal.wrongExamPeriod = true;
+      await service.synchronize(onlyStages: {'exams'});
+      expect(await registrationState(), ExamRegistrationState.unknown);
+    },
+  );
+
+  test(
     'opening Absences after a background poll runs the full plan on upgrade',
     () async {
       portal.aggregateAttendance = true;
       await service.synchronize(onlyStages: {'absences', 'grades'});
       await database.saveCursor(
-        'academic_attempt_attendancePlan',
+        'academic_attempt_attendancePlan_v2',
         DateTime.now().toUtc(),
       );
       service.focusedSection = 3;
@@ -821,7 +1036,7 @@ void main() {
         14,
       );
       expect(
-        await database.readCursor('academic_attempt_attendancePlan_v2'),
+        await database.readCursor('academic_attempt_attendancePlan_v3'),
         isNotNull,
       );
     },
@@ -850,6 +1065,43 @@ void main() {
         cached.payload['attendancePlanCheckedAt'],
         original.payload['attendancePlanCheckedAt'],
       );
+    },
+  );
+
+  test(
+    'Moodle partial receipt retains deadlines without certifying a full list',
+    () async {
+      moodle.assignmentsVerified = false;
+      final result = await service.synchronize(onlyStages: {'moodle'});
+      final saved = await database.readCursor('academic_partial_moodle');
+      expect(saved, isNotNull);
+      expect(await database.readCursor('academic_success_moodle'), isNull);
+      expect(result.errors.single, contains('Verified changes were saved'));
+      final records = await database.readAcademicRecords(
+        source: AcademicSource.moodle,
+        kind: AcademicRecordKind.evaluation,
+      );
+      expect(records.single.externalId, 'assignment-1');
+      String health(DateTime now) => AcademicSectionHealth(
+        updated: null,
+        failed: now,
+        moodlePartial: saved,
+        maxAge: const Duration(hours: 24),
+      ).at(now);
+      expect(
+        health(saved!),
+        'Some assignments checked · full list unconfirmed',
+      );
+      expect(
+        health(saved.add(const Duration(hours: 24))),
+        'Partial assignment copy · refresh due',
+      );
+      moodle.assignmentsVerified = true;
+      final recovered = await service.synchronize(onlyStages: {'moodle'});
+      expect(recovered.errors, isEmpty);
+      expect(await database.readCursor('academic_partial_moodle'), isNull);
+      expect(await database.readCursor('academic_problem_moodle'), isNull);
+      expect(await database.readCursor('academic_success_moodle'), isNotNull);
     },
   );
 
@@ -973,9 +1225,11 @@ class _FakePortal implements PortalAdapter {
   bool emptyWeek = false;
   bool emptyEnrollment = false;
   bool registrationFails = false;
+  List<ExamRegistration>? partialRegistrationFixture;
   int transientRegistrationFailures = 0;
   int registrationReads = 0;
   bool wrongExamPeriod = false;
+  bool seasonRegistration = false;
   bool denyAuth = false;
   int validations = 0;
   int authenticationCount = 0;
@@ -984,6 +1238,7 @@ class _FakePortal implements PortalAdapter {
   final requests = <String>[];
   final timetableStarted = Completer<void>();
   bool timetableExam = false;
+  List<EvaluationEvent>? examFixture;
   bool aggregateAttendance = false;
   Completer<void>? timetableGate;
   DateTime? timetableFrom;
@@ -1063,29 +1318,34 @@ class _FakePortal implements PortalAdapter {
   }
 
   @override
-  Future<List<EvaluationEvent>> getExams() async => [
-    EvaluationEvent(
-      externalId: 'exam-1',
-      title: 'Exam · Bases de Dados',
-      type: 'Exam',
-      subjectCode: 'BDAD',
-      subjectName: 'Bases de Dados',
-      start: DateTime.now().add(const Duration(days: 5)),
-      provenance: [
-        AcademicProvenance(
-          source: AcademicSource.portal,
+  Future<List<EvaluationEvent>> getExams() async =>
+      examFixture ??
+      [
+        EvaluationEvent(
           externalId: 'exam-1',
-          url: timetableExam
-              ? 'https://portal.isep.ipp.pt/intranet/ver_horario/ver_horario.aspx?user=42'
-              : null,
+          title: 'Exam · Bases de Dados',
+          type: seasonRegistration ? 'Exame · Época Normal' : 'Exam',
+          subjectCode: 'BDAD',
+          subjectName: seasonRegistration ? 'BDAD' : 'Bases de Dados',
+          start: DateTime.now().add(const Duration(days: 5)),
+          provenance: [
+            AcademicProvenance(
+              source: AcademicSource.portal,
+              externalId: 'exam-1',
+              url: timetableExam
+                  ? 'https://portal.isep.ipp.pt/intranet/ver_horario/ver_horario.aspx?user=42'
+                  : null,
+            ),
+          ],
         ),
-      ],
-    ),
-  ];
+      ];
 
   @override
   Future<List<ExamRegistration>> getExamRegistrations() async {
     registrationReads++;
+    if (partialRegistrationFixture case final partial?) {
+      throw PartialExamRegistrationRead(partial);
+    }
     if (transientRegistrationFailures > 0) {
       transientRegistrationFailures--;
       throw const IntegrationException(
@@ -1102,6 +1362,20 @@ class _FakePortal implements PortalAdapter {
         userMessage: 'Cannot verify registration.',
         retryable: false,
       );
+    }
+    if (seasonRegistration) {
+      return [
+        ExamRegistration(
+          externalId: 'official-list-row',
+          subjectCode: '',
+          subjectName: 'Bases de Dados',
+          examType: wrongExamPeriod ? 'Época de Recurso' : 'Normal',
+          examAt: DateTime.now().add(const Duration(days: 5)),
+          state: ExamRegistrationState.registered,
+          sourceUrl:
+              'https://portal.isep.ipp.pt/intranet/exames/inscricao.aspx',
+        ),
+      ];
     }
     if (wrongExamPeriod) {
       return [
@@ -1250,6 +1524,7 @@ class _FakePortal implements PortalAdapter {
 }
 
 class _FakeMoodle extends MoodleClient {
+  bool assignmentsVerified = true;
   bool incremental = false;
   int synchronizationCount = 0;
   DateTime? lastSince;
@@ -1292,6 +1567,7 @@ class _FakeMoodle extends MoodleClient {
     await onCourses?.call(courses);
     return MoodleSyncBundle(
       courses: courses,
+      assignmentsVerified: assignmentsVerified,
       assignments: [
         MoodleAssignment(
           externalId: incremental ? 'assignment-2' : 'assignment-1',

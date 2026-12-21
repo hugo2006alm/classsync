@@ -154,7 +154,24 @@ void main() {
           'https://portal.isep.ipp.pt/intranet/areapessoal/estudante.aspx',
     );
     expect(roster.single.name, 'Subject A');
-    expect(roster.single.editionUrl, isNull);
+    expect(
+      roster.single.editionUrl,
+      'https://portal.isep.ipp.pt/intranet/educacao/ver_edicoes_disciplina.aspx?id=21',
+    );
+    for (final unsafe in [
+      '../educacao/ver_edicoes_disciplina.aspx?id=21&amp;ID=22',
+      'https://elsewhere.invalid/intranet/educacao/ver_edicoes_disciplina.aspx?id=21',
+      'https://notallowed@portal.isep.ipp.pt/intranet/educacao/ver_edicoes_disciplina.aspx?id=21',
+    ]) {
+      expect(
+        () => parser.parseEnrollment(
+          '<a href="#tabDiscNew">2026/27</a><div id="tabDiscNew"><a href="$unsafe">Subject A</a></div>',
+          sourceUrl:
+              'https://portal.isep.ipp.pt/intranet/areapessoal/estudante.aspx',
+        ),
+        throwsA(isA<IntegrationException>()),
+      );
+    }
   });
 
   test('imports only current enrollment from the returned year tabs', () {
@@ -223,6 +240,78 @@ void main() {
     expect(value.examAt, DateTime(2027, 2, 12));
     expect(value.fee, '3 EUR');
   });
+
+  test(
+    'filters selected official roster rows without date or explicit state',
+    () {
+      const source =
+          'https://portal.isep.ipp.pt/intranet/exames/inscricao.aspx';
+      String grid(String rows) => '''
+      <table id="ContentPlaceHolderMain_gvExames">
+      <tr><th></th><th>Ano</th><th>Período</th><th>Disciplina</th><th>Data de exame</th>
+      <th>Tipo de Exame</th><th>Valor</th><th>Multa</th><th>Obs</th></tr>
+      $rows</table>''';
+      String row(String subject, String date, String remarks) =>
+          '''
+      <tr><td><input type="checkbox" checked disabled></td><td>2026/2027</td><td>1</td>
+      <td>$subject</td><td>$date</td><td>Normal</td><td>0,00 EUR</td>
+      <td>–</td><td>$remarks</td></tr>''';
+      final placeholders =
+          row('Fee only course', '—', '') +
+          row('Disabled roster course', '0', 'Consulte a inscrição') +
+          row('Undated course', '&nbsp;', '') +
+          row('Unscheduled course', 'Sem data indicada', '');
+      final found = parser.parseExamRegistrations(
+        grid(
+          placeholders +
+              row('Dated course', '15/01/2027 09:30', 'Consulte a inscrição') +
+              row('Status only course', '–', 'Inscrição efetuada'),
+        ),
+        sourceUrl: source,
+        verifiedSeason: 'Época Normal',
+      );
+      expect(found.map((item) => item.subjectName), [
+        'Dated course',
+        'Status only course',
+      ]);
+      expect(found.first.examAt, DateTime(2027, 1, 15, 9, 30));
+      expect(found.first.state, ExamRegistrationState.unknown);
+      expect(found.last.examAt, isNull);
+      expect(found.last.state, ExamRegistrationState.registered);
+      expect(
+        parser.parseExamRegistrations(
+          grid(placeholders),
+          sourceUrl: source,
+          verifiedSeason: 'Época Especial',
+        ),
+        isEmpty,
+      );
+      expect(
+        () => parser.parseExamRegistrations(
+          grid('<tr><td>Not an official row</td></tr>'),
+          sourceUrl: source,
+          verifiedSeason: 'Época Especial',
+        ),
+        throwsA(isA<IntegrationException>()),
+      );
+    },
+  );
+
+  test(
+    'legacy season and fee alone are not verified registration evidence',
+    () {
+      expect(
+        () => parser.parseExamRegistrations(
+          '''<table><tr><th>UC</th><th>Época</th><th>Valor</th></tr>
+        <tr><td>Sample subject</td><td>Época Normal</td><td>0 EUR</td></tr>
+        </table>''',
+          sourceUrl:
+              'https://portal.isep.ipp.pt/intranet/exames/inscricao.aspx',
+        ),
+        throwsA(isA<IntegrationException>()),
+      );
+    },
+  );
 
   test('accepts explicit no-registration-period Portal message', () {
     final values = parser.parseExamRegistrations(
