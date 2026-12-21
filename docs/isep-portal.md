@@ -226,7 +226,11 @@ the authoritative Portal page. The parser accepts WebForms grids whose first
 row is a title followed by the real headers, including Portal labels such as
 `Época de exame`, `Situação da inscrição`, and `Data limite de inscrição`.
 An explicit no-active-registration-period message is treated as an empty valid
-result; unrelated layout or menu tables still fail closed.
+result; unrelated layout or menu tables still fail closed. An authenticated selected
+season's exact official grid may contain roster placeholders even without
+exams. ClassSync keeps only rows with a valid date, registration window or
+explicit registration state. Fees, season labels and checkboxes alone do not
+establish an exam or registration.
 
 ## Tuition, fees, and payments
 

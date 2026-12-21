@@ -204,6 +204,64 @@ void main() {
     },
   );
 
+  test(
+    'repairs registration placeholders without invalidating the exam schedule',
+    () async {
+      final now = DateTime.utc(2027, 1, 1);
+      Future<void> cache(String key, Map<String, dynamic> evidence) =>
+          database.upsertAcademicRecord(
+            AcademicRecord(
+              key: key,
+              source: AcademicSource.portal,
+              kind: AcademicRecordKind.examRegistration,
+              externalId: key,
+              title: 'Época Normal · Sample subject',
+              payload: {
+                'subjectName': 'Sample subject',
+                'examType': 'Época Normal',
+                'fee': '0,00 EUR',
+                'state': 'unknown',
+                ...evidence,
+              },
+              syncedAt: now,
+            ),
+          );
+      await cache('roster-placeholder', {});
+      await cache('legacy-dated', {'examAt': '2027-01-15T09:30:00'});
+      await cache('legacy-window', {'registrationClosesAt': '2027-01-14'});
+      await cache('legacy-registered', {'state': 'registered'});
+      for (final cursor in [
+        'academic_success_exams',
+        'academic_attempt_exams',
+        'academic_success_examRegistrations',
+        'academic_partial_examRegistrations',
+        'academic_success_examSchedule',
+      ]) {
+        await database.saveCursor(cursor, now);
+      }
+      await service.repairPortalCache();
+      expect(
+        (await database.readAcademicRecords()).map((record) => record.key),
+        unorderedEquals(['legacy-dated', 'legacy-window', 'legacy-registered']),
+      );
+      expect(notifications.cancelled, ['roster-placeholder']);
+      expect(await database.readCursor('academic_success_exams'), isNull);
+      expect(await database.readCursor('academic_attempt_exams'), isNull);
+      expect(
+        await database.readCursor('academic_success_examRegistrations'),
+        isNull,
+      );
+      expect(
+        await database.readCursor('academic_partial_examRegistrations'),
+        isNull,
+      );
+      expect(
+        (await database.readCursor('academic_success_examSchedule'))?.toUtc(),
+        now,
+      );
+    },
+  );
+
   test('task state changes are timestamped and sync immediately', () async {
     var syncCalls = 0;
     service = AcademicSyncService(

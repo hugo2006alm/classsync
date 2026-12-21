@@ -542,6 +542,10 @@ class AcademicSyncService implements AcademicHubActions {
                   (row) => row.source.isIn([
                     'academic_success_$stage',
                     'academic_attempt_$stage',
+                    if (record.kind == AcademicRecordKind.examRegistration) ...[
+                      'academic_success_examRegistrations',
+                      'academic_partial_examRegistrations',
+                    ],
                   ]),
                 ))
                 .go();

@@ -173,38 +173,40 @@ class StrictIsepPortalParser extends IsepPortalParser {
     required String sourceUrl,
     String? verifiedSeason,
   }) {
-    var source = _filterTables(html, [
+    final source = _filterTables(html, [
       _subjectHeaders,
       _examRegistrationHeaders,
     ]);
-    String? gridSeason;
-    if (verifiedSeason != null) {
-      final selectedGrid = _verifiedRegistrationGrid(source);
-      if (selectedGrid != null) {
-        final (grid, hasActionableRows) = selectedGrid;
-        if (!hasActionableRows) return const [];
-        source = grid;
-        gridSeason = verifiedSeason;
-      }
-    }
-    final values = super.parseExamRegistrations(
-      source,
+    final verifiedGrid = verifiedSeason == null
+        ? null
+        : _verifiedRegistrationGrid(source);
+    if (verifiedGrid case (_, false)) return const [];
+    final parsed = super.parseExamRegistrations(
+      verifiedGrid?.$1 ?? source,
       sourceUrl: sourceUrl,
-      verifiedSeason: gridSeason,
+      verifiedSeason: verifiedGrid == null ? null : verifiedSeason,
     );
-    if (values.any((item) => !isValidPortalRegistration(item.toJson()))) {
-      throw _invalidRows('exam registration');
-    }
-    return _rejectMarkupNoise(
-      values,
+    final values = _rejectMarkupNoise(
+      parsed,
       (item) => '${item.subjectCode} ${item.subjectName} ${item.examType}',
       'exam registration',
     );
+    bool evidenced(ExamRegistration item) =>
+        isValidPortalRegistration(item.toJson());
+    if (verifiedGrid != null) {
+      // An authenticated, selected roster can legitimately contain no exams.
+      // Filter after parsing instead of guessing every possible placeholder.
+      return values.where(evidenced).toList();
+    }
+    if (!values.every(evidenced)) {
+      throw _invalidRows('exam registration');
+    }
+    return values;
   }
 
-  /// The official selected-season grid lists the entire roster even when
-  /// there is no exam. Only drop its explicit inactive placeholders. A
-  /// disabled checkbox on an actual exam never establishes enrolment status.
+  /// The official selected-season grid lists the roster even when no exams
+  /// exist. Its season, fee, remarks and checkbox are not evidence by
+  /// themselves. The parser filters out rows with no positive evidence.
   static (String, bool)? _verifiedRegistrationGrid(String html) {
     final doc = html_parser.parse(html);
     List<Element> directRows(Element t) => t.querySelectorAll('tr').where((r) {
@@ -239,20 +241,38 @@ class StrictIsepPortalParser extends IsepPortalParser {
     final grids = doc.querySelectorAll('table').where(hasHeader).toList();
     if (grids.length != 1) return null;
     final grid = grids.single;
-    final rows = directRows(grid).skip(1).toList();
-    if (rows.isEmpty) return null;
-    for (final row in rows) {
+    final gridRows = directRows(grid);
+    final dataRows = gridRows.skip(1);
+    // The final column is free-form notes. Forward only explicit status text,
+    // never infer registration from a checkbox, fee or a note fragment.
+    const explicitStatuses = {
+      'inscrito',
+      'inscrita',
+      'nao inscrito',
+      'nao inscrita',
+      'inscricao efetuada',
+      'inscricao nao efetuada',
+      'inscricao por efetuar',
+      'inscricao validada',
+      'inscricao aberta',
+      'inscricao disponivel',
+      'inscricao encerrada',
+      'exame agendado',
+      'exame marcado',
+    };
+    for (final row in dataRows) {
       final cells = row.children;
       if (cells.length != expected.length) return null;
-      final box = cells[0].querySelector('input[type="checkbox"]');
-      final placeholder =
-          box != null &&
-          box.attributes.containsKey('disabled') &&
-          !box.attributes.containsKey('checked') &&
-          cells[3].text.trim().isNotEmpty &&
-          cells.skip(4).every((cell) => cell.text.trim().isEmpty);
-      if (placeholder) row.remove();
+      final subject = cells[3].text.trim();
+      if (subject.isEmpty ||
+          subject.length > 240 ||
+          isPortalInterfaceText(subject)) {
+        return null;
+      }
+      final status = SubjectMapper.normalize(cells[8].text);
+      cells[8].text = explicitStatuses.contains(status) ? status : '';
     }
+    gridRows.first.children.last.text = 'Estado da inscrição';
     return (grid.outerHtml, directRows(grid).length > 1);
   }
 

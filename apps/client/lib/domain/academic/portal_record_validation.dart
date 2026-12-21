@@ -66,11 +66,8 @@ bool isValidPortalRegistration(Map<String, dynamic> payload) {
       ['examAt', 'registrationOpensAt', 'registrationClosesAt'].any(
         (key) =>
             payload[key] is String &&
-            DateTime.tryParse(payload[key] as String) != null,
-      ) ||
-      RegExp(
-        r'\b(normal|recurso|especial|extraordinaria|epoca)\b',
-      ).hasMatch(SubjectMapper.normalize(type));
+            (DateTime.tryParse(payload[key] as String)?.year ?? 0) > 0,
+      );
 }
 
 bool isInvalidPortalRecord(AcademicRecord record) {
