@@ -53,7 +53,10 @@ void main() {
           title: 'Saved lecture',
           meetingDate: DateTime.utc(2026),
         );
-        // Recreate the complete previous schema by removing the v9/v10 columns.
+        // Recreate the complete previous schema by removing the v9/v10/v11 columns.
+        await upgraded.customStatement(
+          'ALTER TABLE sync_jobs DROP COLUMN publication_attempt_source',
+        );
         await upgraded.customStatement(
           'ALTER TABLE sync_jobs DROP COLUMN summary_replacement_json',
         );
@@ -110,6 +113,9 @@ void main() {
         );
         final before = (await db.readJob('old'))!;
         await db.customStatement(
+          'ALTER TABLE sync_jobs DROP COLUMN publication_attempt_source',
+        );
+        await db.customStatement(
           'ALTER TABLE sync_jobs DROP COLUMN summary_replacement_json',
         );
         await db.customStatement('PRAGMA user_version=9');
@@ -133,6 +139,51 @@ void main() {
         expect(journal.oldSummaryJson, before.summaryJson);
         expect(journal.newPageId, 'candidate');
         expect(journal.createAttempted, isTrue);
+      } finally {
+        await db.close();
+        await directory.delete(recursive: true);
+      }
+    },
+  );
+
+  test(
+    'v10 interrupted initial publication migrates to lookup-only checkpoint',
+    () async {
+      final directory = await Directory.systemTemp.createTemp('classsync-v10-');
+      final file = File('${directory.path}/upgrade.sqlite');
+      var db = ClassSyncDatabase(NativeDatabase(file));
+      try {
+        await db.initialize();
+        await db.saveSettings(
+          AppSettings.defaults.copyWith(
+            notionSummariesDataSourceId: 'original-source',
+          ),
+        );
+        await db.discoverJob(
+          id: 'old',
+          firefliesId: 'recording-old',
+          title: 'Saved',
+          meetingDate: DateTime.utc(2026),
+        );
+        await db.setJobStatus('old', SyncJobStatus.publishing, 'Interrupted');
+        await db.customStatement(
+          'ALTER TABLE sync_jobs DROP COLUMN publication_attempt_source',
+        );
+        await db.customStatement('PRAGMA user_version=10');
+        await db.close();
+        db = ClassSyncDatabase(NativeDatabase(file));
+        expect(
+          (await db.readJob('old'))!.publicationAttemptSource,
+          'original-source',
+        );
+        await db.close();
+        db = ClassSyncDatabase(NativeDatabase(file));
+        expect(
+          (await db.readJob('old'))!.publicationAttemptSource,
+          'original-source',
+        );
+        await db.saveNotionPage('old', 'recovered-page', null);
+        expect((await db.readJob('old'))!.publicationAttemptSource, isNull);
       } finally {
         await db.close();
         await directory.delete(recursive: true);

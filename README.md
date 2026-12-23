@@ -261,13 +261,18 @@ existing installation:
 - Automatic cleanup can remove completed transcript payloads while retaining
   audit metadata.
 - Relay loss falls back to overlap-window Fireflies polling.
-- Ambiguous or manual-only classifications stop in **Needs review**. A selected
-  class can be changed later without creating a second Notion page.
+- Ambiguous or manual-only classifications stop in **Needs review** before
+  publishing or attributing tasks. A changed class or regenerated summary uses
+  a verified replacement and archives the prior page, leaving one active
+  canonical summary.
 - Terminal and retryable failures are distinct. Successful transitions clear
   obsolete errors; repeated Gemini failures can offer a named alternative model
   while the durable retry schedule remains active.
-- Generated Notion content lives in revision-marked ClassSync-owned toggles.
-  Retries reconcile markers; regeneration never deletes user/template blocks.
+- Generated Notion content lives in revision-marked ClassSync-owned containers.
+  Retries reconcile the existing recording/page; an uncertain create remains
+  lookup-only. The reader never mutates Notion. User/template blocks outside
+  owned containers remain intact. Coordinated publication requires the current
+  relay and upgraded paired clients; see [sync flow](docs/sync-flow.md).
 - Transcript and summary checkpoints are plaintext inside OS-protected app data.
   Completed payloads are removed by default; abandoned content follows retention
   settings and can be purged manually.

@@ -10,6 +10,71 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   test(
+    'long lecture resumes persisted chunks without requesting them again',
+    () async {
+      final transcript = LectureTranscript(
+        firefliesId: 'long-fixture',
+        title: 'Long synthetic lecture',
+        date: DateTime.utc(2026),
+        sentences: List.generate(
+          3,
+          (i) => TranscriptSentence(
+            text: List.filled(26000, String.fromCharCode(65 + i)).join(),
+          ),
+        ),
+      );
+      final prompts = <String>[];
+      GeminiClient create() => GeminiClient(
+        dio: _stubDio((request, handler) {
+          prompts.add(
+            request.data['contents'][0]['parts'][0]['text'] as String,
+          );
+          handler.resolve(_summaryResponse(request));
+        }),
+      );
+      List<Map<String, dynamic>> checkpoint = [];
+      await expectLater(
+        create().summarizeResumable(
+          apiKey: 'fixture',
+          model: 'gemini-3.8-flash',
+          transcript: transcript,
+          subject: _subject,
+          settings: AppSettings.defaults,
+          onCheckpoint: (partials) async {
+            checkpoint = partials;
+            throw StateError('synthetic process interruption');
+          },
+        ),
+        throwsA(isA<StateError>()),
+      );
+      expect(checkpoint, hasLength(1));
+      expect(prompts, hasLength(1));
+      expect(prompts.single, contains('Chunk 1/3:'));
+      prompts.clear();
+      var leaseCheckpoints = 0;
+      final result = await create().summarizeResumable(
+        apiKey: 'fixture',
+        model: 'gemini-3.8-flash',
+        transcript: transcript,
+        subject: _subject,
+        settings: AppSettings.defaults,
+        completedPartials: checkpoint,
+        onCheckpoint: (partials) async {
+          checkpoint = partials;
+          leaseCheckpoints++;
+        },
+      );
+      expect(prompts, hasLength(3));
+      expect(prompts[0], contains('Chunk 2/3:'));
+      expect(prompts[1], contains('Chunk 3/3:'));
+      expect(prompts[2], contains('Synthesize chunk notes'));
+      expect(leaseCheckpoints, 3);
+      expect(checkpoint, hasLength(3));
+      expect(result.sections, isNotEmpty);
+    },
+  );
+
+  test(
     'connection test uses model catalogue without generating tokens',
     () async {
       final requests = <RequestOptions>[];

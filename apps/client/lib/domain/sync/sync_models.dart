@@ -303,6 +303,7 @@ class SyncJob {
     this.leaseExpiresAt,
     this.summaryPartialsJson,
     this.summaryReplacementJson,
+    this.publicationAttemptSource,
   });
 
   final String id;
@@ -334,6 +335,7 @@ class SyncJob {
   final DateTime? leaseExpiresAt;
   final String? summaryPartialsJson;
   final String? summaryReplacementJson;
+  final String? publicationAttemptSource;
 
   SummaryReplacement? get summaryReplacement =>
       SummaryReplacement.decode(summaryReplacementJson);
@@ -351,7 +353,10 @@ class SyncJob {
       (leaseOwner != null && leaseExpiresAt?.isAfter(now) == true);
 
   bool canDiscardAt(DateTime now) =>
-      !hasPublishedSummary && status != SyncJobStatus.ignored && !isBusyAt(now);
+      !hasPublishedSummary &&
+      publicationAttemptSource == null &&
+      status != SyncJobStatus.ignored &&
+      !isBusyAt(now);
 
   String? get summaryLanguageOverride {
     final encoded = summaryPartialsJson;

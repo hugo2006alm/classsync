@@ -808,6 +808,17 @@ class $SyncJobsTable extends SyncJobs
         type: DriftSqlType.string,
         requiredDuringInsert: false,
       );
+  static const VerificationMeta _publicationAttemptSourceMeta =
+      const VerificationMeta('publicationAttemptSource');
+  @override
+  late final GeneratedColumn<String> publicationAttemptSource =
+      GeneratedColumn<String>(
+        'publication_attempt_source',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
   static const VerificationMeta _notionPageIdMeta = const VerificationMeta(
     'notionPageId',
   );
@@ -971,6 +982,7 @@ class $SyncJobsTable extends SyncJobs
     summaryJson,
     summaryPartialsJson,
     summaryReplacementJson,
+    publicationAttemptSource,
     notionPageId,
     notionUrl,
     reprocessMode,
@@ -1131,6 +1143,15 @@ class $SyncJobsTable extends SyncJobs
         summaryReplacementJson.isAcceptableOrUnknown(
           data['summary_replacement_json']!,
           _summaryReplacementJsonMeta,
+        ),
+      );
+    }
+    if (data.containsKey('publication_attempt_source')) {
+      context.handle(
+        _publicationAttemptSourceMeta,
+        publicationAttemptSource.isAcceptableOrUnknown(
+          data['publication_attempt_source']!,
+          _publicationAttemptSourceMeta,
         ),
       );
     }
@@ -1316,6 +1337,10 @@ class $SyncJobsTable extends SyncJobs
         DriftSqlType.string,
         data['${effectivePrefix}summary_replacement_json'],
       ),
+      publicationAttemptSource: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}publication_attempt_source'],
+      ),
       notionPageId: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}notion_page_id'],
@@ -1394,6 +1419,7 @@ class SyncJobRow extends DataClass implements Insertable<SyncJobRow> {
   final String? summaryJson;
   final String? summaryPartialsJson;
   final String? summaryReplacementJson;
+  final String? publicationAttemptSource;
   final String? notionPageId;
   final String? notionUrl;
   final String? reprocessMode;
@@ -1424,6 +1450,7 @@ class SyncJobRow extends DataClass implements Insertable<SyncJobRow> {
     this.summaryJson,
     this.summaryPartialsJson,
     this.summaryReplacementJson,
+    this.publicationAttemptSource,
     this.notionPageId,
     this.notionUrl,
     this.reprocessMode,
@@ -1481,6 +1508,11 @@ class SyncJobRow extends DataClass implements Insertable<SyncJobRow> {
     if (!nullToAbsent || summaryReplacementJson != null) {
       map['summary_replacement_json'] = Variable<String>(
         summaryReplacementJson,
+      );
+    }
+    if (!nullToAbsent || publicationAttemptSource != null) {
+      map['publication_attempt_source'] = Variable<String>(
+        publicationAttemptSource,
       );
     }
     if (!nullToAbsent || notionPageId != null) {
@@ -1558,6 +1590,9 @@ class SyncJobRow extends DataClass implements Insertable<SyncJobRow> {
       summaryReplacementJson: summaryReplacementJson == null && nullToAbsent
           ? const Value.absent()
           : Value(summaryReplacementJson),
+      publicationAttemptSource: publicationAttemptSource == null && nullToAbsent
+          ? const Value.absent()
+          : Value(publicationAttemptSource),
       notionPageId: notionPageId == null && nullToAbsent
           ? const Value.absent()
           : Value(notionPageId),
@@ -1624,6 +1659,9 @@ class SyncJobRow extends DataClass implements Insertable<SyncJobRow> {
       summaryReplacementJson: serializer.fromJson<String?>(
         json['summaryReplacementJson'],
       ),
+      publicationAttemptSource: serializer.fromJson<String?>(
+        json['publicationAttemptSource'],
+      ),
       notionPageId: serializer.fromJson<String?>(json['notionPageId']),
       notionUrl: serializer.fromJson<String?>(json['notionUrl']),
       reprocessMode: serializer.fromJson<String?>(json['reprocessMode']),
@@ -1665,6 +1703,9 @@ class SyncJobRow extends DataClass implements Insertable<SyncJobRow> {
       'summaryReplacementJson': serializer.toJson<String?>(
         summaryReplacementJson,
       ),
+      'publicationAttemptSource': serializer.toJson<String?>(
+        publicationAttemptSource,
+      ),
       'notionPageId': serializer.toJson<String?>(notionPageId),
       'notionUrl': serializer.toJson<String?>(notionUrl),
       'reprocessMode': serializer.toJson<String?>(reprocessMode),
@@ -1698,6 +1739,7 @@ class SyncJobRow extends DataClass implements Insertable<SyncJobRow> {
     Value<String?> summaryJson = const Value.absent(),
     Value<String?> summaryPartialsJson = const Value.absent(),
     Value<String?> summaryReplacementJson = const Value.absent(),
+    Value<String?> publicationAttemptSource = const Value.absent(),
     Value<String?> notionPageId = const Value.absent(),
     Value<String?> notionUrl = const Value.absent(),
     Value<String?> reprocessMode = const Value.absent(),
@@ -1738,6 +1780,9 @@ class SyncJobRow extends DataClass implements Insertable<SyncJobRow> {
     summaryReplacementJson: summaryReplacementJson.present
         ? summaryReplacementJson.value
         : this.summaryReplacementJson,
+    publicationAttemptSource: publicationAttemptSource.present
+        ? publicationAttemptSource.value
+        : this.publicationAttemptSource,
     notionPageId: notionPageId.present ? notionPageId.value : this.notionPageId,
     notionUrl: notionUrl.present ? notionUrl.value : this.notionUrl,
     reprocessMode: reprocessMode.present
@@ -1804,6 +1849,9 @@ class SyncJobRow extends DataClass implements Insertable<SyncJobRow> {
       summaryReplacementJson: data.summaryReplacementJson.present
           ? data.summaryReplacementJson.value
           : this.summaryReplacementJson,
+      publicationAttemptSource: data.publicationAttemptSource.present
+          ? data.publicationAttemptSource.value
+          : this.publicationAttemptSource,
       notionPageId: data.notionPageId.present
           ? data.notionPageId.value
           : this.notionPageId,
@@ -1861,6 +1909,7 @@ class SyncJobRow extends DataClass implements Insertable<SyncJobRow> {
           ..write('summaryJson: $summaryJson, ')
           ..write('summaryPartialsJson: $summaryPartialsJson, ')
           ..write('summaryReplacementJson: $summaryReplacementJson, ')
+          ..write('publicationAttemptSource: $publicationAttemptSource, ')
           ..write('notionPageId: $notionPageId, ')
           ..write('notionUrl: $notionUrl, ')
           ..write('reprocessMode: $reprocessMode, ')
@@ -1896,6 +1945,7 @@ class SyncJobRow extends DataClass implements Insertable<SyncJobRow> {
     summaryJson,
     summaryPartialsJson,
     summaryReplacementJson,
+    publicationAttemptSource,
     notionPageId,
     notionUrl,
     reprocessMode,
@@ -1931,6 +1981,7 @@ class SyncJobRow extends DataClass implements Insertable<SyncJobRow> {
           other.summaryJson == this.summaryJson &&
           other.summaryPartialsJson == this.summaryPartialsJson &&
           other.summaryReplacementJson == this.summaryReplacementJson &&
+          other.publicationAttemptSource == this.publicationAttemptSource &&
           other.notionPageId == this.notionPageId &&
           other.notionUrl == this.notionUrl &&
           other.reprocessMode == this.reprocessMode &&
@@ -1963,6 +2014,7 @@ class SyncJobsCompanion extends UpdateCompanion<SyncJobRow> {
   final Value<String?> summaryJson;
   final Value<String?> summaryPartialsJson;
   final Value<String?> summaryReplacementJson;
+  final Value<String?> publicationAttemptSource;
   final Value<String?> notionPageId;
   final Value<String?> notionUrl;
   final Value<String?> reprocessMode;
@@ -1994,6 +2046,7 @@ class SyncJobsCompanion extends UpdateCompanion<SyncJobRow> {
     this.summaryJson = const Value.absent(),
     this.summaryPartialsJson = const Value.absent(),
     this.summaryReplacementJson = const Value.absent(),
+    this.publicationAttemptSource = const Value.absent(),
     this.notionPageId = const Value.absent(),
     this.notionUrl = const Value.absent(),
     this.reprocessMode = const Value.absent(),
@@ -2026,6 +2079,7 @@ class SyncJobsCompanion extends UpdateCompanion<SyncJobRow> {
     this.summaryJson = const Value.absent(),
     this.summaryPartialsJson = const Value.absent(),
     this.summaryReplacementJson = const Value.absent(),
+    this.publicationAttemptSource = const Value.absent(),
     this.notionPageId = const Value.absent(),
     this.notionUrl = const Value.absent(),
     this.reprocessMode = const Value.absent(),
@@ -2063,6 +2117,7 @@ class SyncJobsCompanion extends UpdateCompanion<SyncJobRow> {
     Expression<String>? summaryJson,
     Expression<String>? summaryPartialsJson,
     Expression<String>? summaryReplacementJson,
+    Expression<String>? publicationAttemptSource,
     Expression<String>? notionPageId,
     Expression<String>? notionUrl,
     Expression<String>? reprocessMode,
@@ -2099,6 +2154,8 @@ class SyncJobsCompanion extends UpdateCompanion<SyncJobRow> {
         'summary_partials_json': summaryPartialsJson,
       if (summaryReplacementJson != null)
         'summary_replacement_json': summaryReplacementJson,
+      if (publicationAttemptSource != null)
+        'publication_attempt_source': publicationAttemptSource,
       if (notionPageId != null) 'notion_page_id': notionPageId,
       if (notionUrl != null) 'notion_url': notionUrl,
       if (reprocessMode != null) 'reprocess_mode': reprocessMode,
@@ -2133,6 +2190,7 @@ class SyncJobsCompanion extends UpdateCompanion<SyncJobRow> {
     Value<String?>? summaryJson,
     Value<String?>? summaryPartialsJson,
     Value<String?>? summaryReplacementJson,
+    Value<String?>? publicationAttemptSource,
     Value<String?>? notionPageId,
     Value<String?>? notionUrl,
     Value<String?>? reprocessMode,
@@ -2168,6 +2226,8 @@ class SyncJobsCompanion extends UpdateCompanion<SyncJobRow> {
       summaryPartialsJson: summaryPartialsJson ?? this.summaryPartialsJson,
       summaryReplacementJson:
           summaryReplacementJson ?? this.summaryReplacementJson,
+      publicationAttemptSource:
+          publicationAttemptSource ?? this.publicationAttemptSource,
       notionPageId: notionPageId ?? this.notionPageId,
       notionUrl: notionUrl ?? this.notionUrl,
       reprocessMode: reprocessMode ?? this.reprocessMode,
@@ -2244,6 +2304,11 @@ class SyncJobsCompanion extends UpdateCompanion<SyncJobRow> {
         summaryReplacementJson.value,
       );
     }
+    if (publicationAttemptSource.present) {
+      map['publication_attempt_source'] = Variable<String>(
+        publicationAttemptSource.value,
+      );
+    }
     if (notionPageId.present) {
       map['notion_page_id'] = Variable<String>(notionPageId.value);
     }
@@ -2310,6 +2375,7 @@ class SyncJobsCompanion extends UpdateCompanion<SyncJobRow> {
           ..write('summaryJson: $summaryJson, ')
           ..write('summaryPartialsJson: $summaryPartialsJson, ')
           ..write('summaryReplacementJson: $summaryReplacementJson, ')
+          ..write('publicationAttemptSource: $publicationAttemptSource, ')
           ..write('notionPageId: $notionPageId, ')
           ..write('notionUrl: $notionUrl, ')
           ..write('reprocessMode: $reprocessMode, ')
@@ -6641,6 +6707,7 @@ typedef $$SyncJobsTableCreateCompanionBuilder =
       Value<String?> summaryJson,
       Value<String?> summaryPartialsJson,
       Value<String?> summaryReplacementJson,
+      Value<String?> publicationAttemptSource,
       Value<String?> notionPageId,
       Value<String?> notionUrl,
       Value<String?> reprocessMode,
@@ -6674,6 +6741,7 @@ typedef $$SyncJobsTableUpdateCompanionBuilder =
       Value<String?> summaryJson,
       Value<String?> summaryPartialsJson,
       Value<String?> summaryReplacementJson,
+      Value<String?> publicationAttemptSource,
       Value<String?> notionPageId,
       Value<String?> notionUrl,
       Value<String?> reprocessMode,
@@ -6799,6 +6867,11 @@ class $$SyncJobsTableFilterComposer
 
   ColumnFilters<String> get summaryReplacementJson => $composableBuilder(
     column: $table.summaryReplacementJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get publicationAttemptSource => $composableBuilder(
+    column: $table.publicationAttemptSource,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -6983,6 +7056,11 @@ class $$SyncJobsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get publicationAttemptSource => $composableBuilder(
+    column: $table.publicationAttemptSource,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get notionPageId => $composableBuilder(
     column: $table.notionPageId,
     builder: (column) => ColumnOrderings(column),
@@ -7133,6 +7211,11 @@ class $$SyncJobsTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<String> get publicationAttemptSource => $composableBuilder(
+    column: $table.publicationAttemptSource,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<String> get notionPageId => $composableBuilder(
     column: $table.notionPageId,
     builder: (column) => column,
@@ -7263,6 +7346,7 @@ class $$SyncJobsTableTableManager
                 Value<String?> summaryJson = const Value.absent(),
                 Value<String?> summaryPartialsJson = const Value.absent(),
                 Value<String?> summaryReplacementJson = const Value.absent(),
+                Value<String?> publicationAttemptSource = const Value.absent(),
                 Value<String?> notionPageId = const Value.absent(),
                 Value<String?> notionUrl = const Value.absent(),
                 Value<String?> reprocessMode = const Value.absent(),
@@ -7294,6 +7378,7 @@ class $$SyncJobsTableTableManager
                 summaryJson: summaryJson,
                 summaryPartialsJson: summaryPartialsJson,
                 summaryReplacementJson: summaryReplacementJson,
+                publicationAttemptSource: publicationAttemptSource,
                 notionPageId: notionPageId,
                 notionUrl: notionUrl,
                 reprocessMode: reprocessMode,
@@ -7328,6 +7413,7 @@ class $$SyncJobsTableTableManager
                 Value<String?> summaryJson = const Value.absent(),
                 Value<String?> summaryPartialsJson = const Value.absent(),
                 Value<String?> summaryReplacementJson = const Value.absent(),
+                Value<String?> publicationAttemptSource = const Value.absent(),
                 Value<String?> notionPageId = const Value.absent(),
                 Value<String?> notionUrl = const Value.absent(),
                 Value<String?> reprocessMode = const Value.absent(),
@@ -7359,6 +7445,7 @@ class $$SyncJobsTableTableManager
                 summaryJson: summaryJson,
                 summaryPartialsJson: summaryPartialsJson,
                 summaryReplacementJson: summaryReplacementJson,
+                publicationAttemptSource: publicationAttemptSource,
                 notionPageId: notionPageId,
                 notionUrl: notionUrl,
                 reprocessMode: reprocessMode,

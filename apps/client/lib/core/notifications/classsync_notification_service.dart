@@ -118,8 +118,8 @@ class ClassSyncNotificationService implements SyncNotifier {
     title: 'ClassSync',
     body: 'Resumo de $subjectName sincronizado.',
     payload: jobId,
-    notificationDetails: const NotificationDetails(
-      android: AndroidNotificationDetails(
+    notificationDetails: NotificationDetails(
+      android: const AndroidNotificationDetails(
         'classsync_success',
         'Synced summaries',
         channelDescription: 'Silent ClassSync success notifications',
@@ -128,9 +128,11 @@ class ClassSyncNotificationService implements SyncNotifier {
         playSound: false,
         enableVibration: false,
       ),
-      iOS: DarwinNotificationDetails(presentSound: false),
-      macOS: DarwinNotificationDetails(presentSound: false),
-      windows: WindowsNotificationDetails(),
+      iOS: const DarwinNotificationDetails(presentSound: false),
+      macOS: const DarwinNotificationDetails(presentSound: false),
+      windows: WindowsNotificationDetails(
+        audio: WindowsNotificationAudio.silent(),
+      ),
     ),
   );
 

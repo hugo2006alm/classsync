@@ -282,6 +282,9 @@ Evidence: ${jsonEncode(bounded)}
     while (level.length > 1) {
       final next = <Map<String, dynamic>>[];
       for (var offset = 0; offset < level.length; offset += 5) {
+        // Synthesis can itself take several long requests. Retain the
+        // original chunk checkpoint and renew processing ownership.
+        await onCheckpoint?.call(List.unmodifiable(partials));
         final batch = level.skip(offset).take(5).toList();
         next.add(
           await _summaryRequest(

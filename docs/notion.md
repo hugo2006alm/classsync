@@ -48,7 +48,15 @@ API. A token alone does not authorize access to arbitrary private pages.
 Generated blocks live in revision-marked ClassSync-owned paragraph containers.
 The marker is an invisible link used only as a resumable publication checkpoint;
 the summary children stay visible in Notion instead of being hidden in collapsed
-toggles. Opening or re-publishing a legacy ClassSync page migrates its old toggle
-wrapper to the visible format. Regenerate, reclassify, and republish keep the
-persisted page ID and replace only ClassSync-owned content, preserving user notes
-and template blocks.
+toggles. Opening a page is read-only. Explicit publication verifies the complete new
+revision before cleaning older ClassSync-owned containers. Regeneration or a
+class change uses the journalled replacement page, validates its recording
+identity and content, then archives the previous page rather than trashing it.
+User/template blocks outside ClassSync-owned sections remain untouched; the
+archived previous page retains its original content.
+
+A recording lookup only establishes absence from a complete Notion list with
+no next page. A single reusable page must be live, belong to the configured
+data source, and carry the exact Fireflies recording marker. Incomplete,
+inconsistent, conflicting or unscoped results stop before creating or editing
+a page; a temporary provider response is not evidence that a summary is missing.

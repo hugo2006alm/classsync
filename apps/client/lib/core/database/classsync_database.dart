@@ -48,6 +48,7 @@ class SyncJobs extends Table {
   TextColumn get summaryJson => text().nullable()();
   TextColumn get summaryPartialsJson => text().nullable()();
   TextColumn get summaryReplacementJson => text().nullable()();
+  TextColumn get publicationAttemptSource => text().nullable()();
   TextColumn get notionPageId => text().nullable()();
   TextColumn get notionUrl => text().nullable()();
   TextColumn get reprocessMode => text().nullable()();
@@ -182,7 +183,7 @@ class ClassSyncDatabase extends _$ClassSyncDatabase {
     : super(executor ?? driftDatabase(name: 'classsync'));
 
   @override
-  int get schemaVersion => 10;
+  int get schemaVersion => 11;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -249,6 +250,23 @@ class ClassSyncDatabase extends _$ClassSyncDatabase {
         ).getSingleOrNull();
         if (table != null) {
           await migrator.addColumn(syncJobs, syncJobs.summaryReplacementJson);
+        }
+      }
+      if (from < 11) {
+        final table = await customSelect(
+          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_jobs' LIMIT 1",
+        ).getSingleOrNull();
+        if (table != null) {
+          await migrator.addColumn(syncJobs, syncJobs.publicationAttemptSource);
+          // Older interrupted initial publications have no create journal.
+          // Reconcile rather than issuing another possibly duplicate POST.
+          await customStatement(
+            "UPDATE sync_jobs SET publication_attempt_source = "
+            "COALESCE((SELECT notion_summaries_data_source_id FROM settings_records WHERE id=1), '') "
+            "WHERE notion_page_id IS NULL AND summary_replacement_json IS NULL "
+            "AND (status='publishing' OR (summary_json IS NOT NULL AND "
+            "status IN ('failed_retryable','failed_terminal') AND last_error_type LIKE 'Notion.%'))",
+          );
         }
       }
     },
@@ -699,7 +717,11 @@ class ClassSyncDatabase extends _$ClassSyncDatabase {
       );
       local = await readJobByFirefliesId(remote.firefliesId);
     }
-    if (local == null || local.summaryReplacementJson != null) return;
+    if (local == null ||
+        local.summaryReplacementJson != null ||
+        local.publicationAttemptSource != null) {
+      return;
+    }
     if (local.leaseOwner != null &&
         local.leaseExpiresAt?.isAfter(DateTime.now().toUtc()) == true) {
       return;
@@ -1045,11 +1067,36 @@ class ClassSyncDatabase extends _$ClassSyncDatabase {
     ),
   );
 
+  Future<void> checkpointPublicationAttempt(String id, String? dataSourceId) =>
+      (update(syncJobs)..where((row) => row.id.equals(id))).write(
+        SyncJobsCompanion(publicationAttemptSource: Value(dataSourceId)),
+      );
+
+  Future<void> deferContendedJob(String id, DateTime retryAt) async {
+    await (update(syncJobs)..where((row) => row.id.equals(id))).write(
+      SyncJobsCompanion(
+        status: Value(SyncJobStatus.queued.wireName),
+        nextRetryAt: Value(retryAt),
+        leaseOwner: const Value(null),
+        leaseExpiresAt: const Value(null),
+        lastErrorType: const Value(null),
+        lastErrorMessage: const Value(null),
+        updatedAt: Value(DateTime.now().toUtc()),
+      ),
+    );
+    await addJobEvent(
+      id,
+      SyncJobStatus.queued,
+      'Waiting for another device to finish this lecture',
+    );
+  }
+
   Future<void> saveNotionPage(String id, String pageId, String? url) =>
       (update(syncJobs)..where((row) => row.id.equals(id))).write(
         SyncJobsCompanion(
           notionPageId: Value(pageId),
           notionUrl: Value(url),
+          publicationAttemptSource: const Value(null),
           updatedAt: Value(DateTime.now().toUtc()),
         ),
       );
@@ -1419,6 +1466,7 @@ class ClassSyncDatabase extends _$ClassSyncDatabase {
     leaseExpiresAt: row.leaseExpiresAt,
     summaryPartialsJson: row.summaryPartialsJson,
     summaryReplacementJson: row.summaryReplacementJson,
+    publicationAttemptSource: row.publicationAttemptSource,
   );
 
   AcademicRecord _academicRecordFromRow(AcademicCacheRow row) => AcademicRecord(
