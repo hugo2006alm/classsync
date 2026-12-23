@@ -163,6 +163,167 @@ void main() {
   );
 
   test(
+    'finance failure preserves prior verification without blocking calendar or notices',
+    () async {
+      await service.synchronize(onlyStages: {'finance'});
+      final saved = await database.readCursor('academic_success_finance');
+      final charge = (await database.readAcademicRecords(
+        kind: AcademicRecordKind.tuitionCharge,
+      )).single;
+      portal.financeFails = true;
+      final result = await service.synchronize(
+        onlyStages: {'finance', 'schoolCalendar', 'notices'},
+      );
+      expect(result.errors, hasLength(1));
+      expect(await database.readCursor('academic_success_finance'), saved);
+      expect(await database.readCursor('academic_problem_finance'), isNotNull);
+      expect(
+        await database.readCursor('academic_success_schoolCalendar'),
+        isNotNull,
+      );
+      expect(await database.readCursor('academic_success_notices'), isNotNull);
+      expect(await database.readAcademicRecord(charge.key), isNotNull);
+    },
+  );
+
+  test(
+    'removed tuition charge retains cancellation retry identity; paid/update stop old reminders',
+    () async {
+      await service.synchronize(onlyStages: {'finance'});
+      final charge = (await database.readAcademicRecords(
+        kind: AcademicRecordKind.tuitionCharge,
+      )).single;
+      await service.setTuitionReminder(charge, 1440, overdueReminder: true);
+      expect(
+        notifications.activeReminders.keys,
+        containsAll(['${charge.key}:due', '${charge.key}:daily']),
+      );
+      portal.tuitionCharges = [
+        TuitionCharge(
+          id: 'fee-1',
+          title: 'Tuition fee',
+          state: TuitionPaymentState.pending,
+          sourceUrl: 'https://portal.isep.ipp.pt/payments',
+          amount: 120.5,
+          dueAt: DateTime.now().add(const Duration(days: 12)),
+        ),
+      ];
+      await service.synchronize(onlyStages: {'finance'});
+      expect(
+        notifications.activeReminders['${charge.key}:due'],
+        portal.tuitionCharges.single.dueAt!.subtract(const Duration(days: 1)),
+      );
+      portal.tuitionCharges = [];
+      notifications.failCancel = true;
+      final failed = await service.synchronize(onlyStages: {'finance'});
+      expect(failed.errors, isNotEmpty);
+      expect(await database.readAcademicRecord(charge.key), isNotNull);
+      notifications.failCancel = false;
+      final recovered = await service.synchronize(onlyStages: {'finance'});
+      expect(recovered.errors, isEmpty);
+      expect(await database.readAcademicRecord(charge.key), isNull);
+      expect(notifications.activeReminders, isEmpty);
+      await expectLater(
+        service.setTuitionReminder(charge, 60, overdueReminder: true),
+        throwsA(isA<AcademicActionFailure>()),
+      );
+    },
+  );
+
+  test(
+    'offline local repair cancels both tuition reminder variants and preserves other sources',
+    () async {
+      final bad = AcademicRecord(
+        key: 'bad-finance',
+        source: AcademicSource.portal,
+        kind: AcademicRecordKind.tuitionCharge,
+        externalId: 'bad-finance',
+        title: 'Malformed charge',
+        payload: const {'title': 20262027},
+        syncedAt: DateTime.now().toUtc(),
+      );
+      await database.upsertAcademicRecord(bad);
+      await database.saveCursor(
+        'academic_success_finance',
+        DateTime.now().toUtc(),
+      );
+      await database.saveCursor(
+        'academic_success_schoolCalendar',
+        DateTime.now().toUtc(),
+      );
+      service = AcademicSyncService(
+        database: database,
+        credentials: credentials,
+        portal: portal,
+        moodle: moodle,
+        notifications: notifications,
+        networkAvailable: () => false,
+      );
+      await service.synchronize(onlyStages: {'finance'});
+      expect(portal.authenticationCount, 0);
+      expect(await database.readAcademicRecord(bad.key), isNull);
+      expect(
+        notifications.cancelled,
+        containsAll([bad.key, '${bad.key}:due', '${bad.key}:daily']),
+      );
+      expect(await database.readCursor('academic_success_finance'), isNull);
+      expect(
+        await database.readCursor('academic_success_schoolCalendar'),
+        isNotNull,
+      );
+    },
+  );
+
+  test(
+    'official summaries stay separate from ambiguous or date-only local lectures',
+    () async {
+      final day = DateTime(2026, 10, 5);
+      Future<void> localLecture(String id, int hour) async {
+        await database.discoverJob(
+          id: id,
+          firefliesId: 'fixture-$id',
+          title: 'Synthetic lecture',
+          meetingDate: DateTime(day.year, day.month, day.day, hour),
+        );
+        await database.prepareManualSubject(id, _subjectOne);
+      }
+
+      await localLecture('lecture-a', 10);
+      await localLecture('lecture-b', 11);
+      await localLecture('lecture-c', 16);
+      OfficialLessonSummary summary(String id, int hour) =>
+          OfficialLessonSummary(
+            id: id,
+            subjectCode: 'BDAD',
+            subjectName: 'Bases de Dados',
+            date: DateTime(day.year, day.month, day.day, hour),
+            text: 'Official fixture content',
+            sourceUrl: 'https://portal.isep.ipp.pt/summaries',
+          );
+      portal.summaryFixture = [
+        summary('date-only', 0),
+        summary('ambiguous', 10),
+        summary('unique', 16),
+      ];
+      final result = await service.synchronize(onlyStages: {'summaries'});
+      expect(result.errors, isEmpty);
+      final records = await database.readAcademicRecords(
+        kind: AcademicRecordKind.lessonSummary,
+      );
+      expect(records, hasLength(3));
+      final byId = {for (final item in records) item.externalId: item.payload};
+      expect(byId['date-only']!['matchedLectureId'], isNull);
+      expect(byId['ambiguous']!['matchedLectureId'], isNull);
+      expect(byId['unique']!['matchedLectureId'], 'lecture-c');
+      expect(byId['unique']!['coverageNeedsReview'], isFalse);
+      expect(
+        (await database.readJobs()).every((job) => job.summaryJson == null),
+        isTrue,
+      );
+    },
+  );
+
+  test(
     'disabled ISEP sources make no requests and cancel imported reminders',
     () async {
       final now = DateTime.now().toUtc();
@@ -277,7 +438,7 @@ void main() {
       expect((await database.watchAcademicChanges().first), isEmpty);
       expect(await database.readCursor('academic_success_finance'), isNull);
       expect(await database.readCursor('academic_attempt_finance'), isNull);
-      expect(notifications.cancelled, ['bad']);
+      expect(notifications.cancelled, ['bad', 'bad:due', 'bad:daily']);
     },
   );
 
@@ -973,6 +1134,10 @@ void main() {
     'account replacement purges source data and never uses an old password for a new identity',
     () async {
       await service.synchronize();
+      final charge = (await database.readAcademicRecords(
+        kind: AcademicRecordKind.tuitionCharge,
+      )).single;
+      await service.setTuitionReminder(charge, 1440, overdueReminder: true);
       final old = (await database.readAcademicRecords(
         kind: AcademicRecordKind.grade,
       )).single;
@@ -1016,6 +1181,19 @@ void main() {
         isNotEmpty,
       );
       expect(await database.readCursor('academic_success_grades'), isNull);
+      expect(await database.readCursor('academic_success_finance'), isNull);
+      expect(
+        notifications.activeReminders.keys,
+        isNot(contains('${charge.key}:due')),
+      );
+      expect(
+        notifications.activeReminders.keys,
+        isNot(contains('${charge.key}:daily')),
+      );
+      await expectLater(
+        service.setTuitionReminder(charge, 60, overdueReminder: true),
+        throwsA(isA<AcademicActionFailure>()),
+      );
       expect(await database.readCursor('academic_success_moodle'), isNotNull);
     },
   );
@@ -1718,6 +1896,8 @@ class _FakePortal implements PortalAdapter {
   bool authenticated = false;
   bool emptyWeek = false;
   bool emptyEnrollment = false;
+  bool financeFails = false;
+  List<OfficialLessonSummary> summaryFixture = [];
   bool registrationFails = false;
   List<ExamRegistration>? partialRegistrationFixture;
   List<ExamRegistration>? registrationFixture;
@@ -1977,10 +2157,21 @@ class _FakePortal implements PortalAdapter {
   Future<List<PortalNotification>> getNotifications() async => const [];
 
   @override
-  Future<List<OfficialLessonSummary>> getLessonSummaries() async => const [];
+  Future<List<OfficialLessonSummary>> getLessonSummaries() async =>
+      summaryFixture;
 
   @override
-  Future<List<TuitionCharge>> getTuitionCharges() async => tuitionCharges;
+  Future<List<TuitionCharge>> getTuitionCharges() async {
+    if (financeFails) {
+      throw const IntegrationException(
+        integration: 'fixture',
+        code: 'portal_layout_changed',
+        userMessage: 'Finance could not be verified.',
+        retryable: false,
+      );
+    }
+    return tuitionCharges;
+  }
 
   @override
   Future<List<AbsenceSummary>> getAbsences({
@@ -2123,6 +2314,7 @@ class _FakeMoodle extends MoodleClient {
 class _FakeNotifications extends ClassSyncNotificationService {
   bool failCancel = false;
   final scheduled = <String>[];
+  final activeReminders = <String, DateTime>{};
   final daily = <String>[];
   final cancelled = <String>[];
   final shown = <String>[];
@@ -2139,6 +2331,7 @@ class _FakeNotifications extends ClassSyncNotificationService {
     bool repeatDaily = false,
   }) async {
     scheduled.add(id);
+    activeReminders[id] = scheduledAt;
     if (repeatDaily) daily.add(id);
   }
 
@@ -2146,6 +2339,7 @@ class _FakeNotifications extends ClassSyncNotificationService {
   Future<void> cancelAcademicReminder(String id) async {
     if (failCancel) throw StateError('Notification service unavailable');
     cancelled.add(id);
+    activeReminders.remove(id);
   }
 
   @override

@@ -343,6 +343,10 @@ class AcademicSyncService implements AcademicHubActions {
       _report(running: false, errors: const []);
       return const AcademicSyncResult(saved: 0, sources: {}, errors: []);
     }
+    if (!_repairedDuringSession) {
+      // Local repair is useful even if the device has no network connection.
+      await repairPortalCache();
+    }
     if (!_online()) {
       _report(
         running: false,
@@ -353,9 +357,6 @@ class AcademicSyncService implements AcademicHubActions {
       return const AcademicSyncResult(saved: 0, sources: {}, errors: []);
     }
     _report();
-    if (!_repairedDuringSession) {
-      await repairPortalCache();
-    }
     final errors = <String>[];
     final sources = <AcademicSource>{};
     var saved = 0;
@@ -520,7 +521,11 @@ class AcademicSyncService implements AcademicHubActions {
     for (final record in records) {
       if (isInvalidPortalRecord(record)) {
         try {
-          await _notifications.cancelAcademicReminder(record.key);
+          if (record.kind == AcademicRecordKind.tuitionCharge) {
+            await _cancelTuitionReminders(record.key);
+          } else {
+            await _notifications.cancelAcademicReminder(record.key);
+          }
         } catch (_) {
           complete = false;
           // Keep the row for cancellation retry; UI/search exclude it meanwhile.
@@ -1328,42 +1333,27 @@ class AcademicSyncService implements AcademicHubActions {
               item.subjectName,
               subjects,
             );
-            final candidates =
-                jobs.where((job) {
-                  final sameSubject =
-                      subjectId != null && job.subjectId == subjectId;
-                  final deltaSeconds = job.meetingDate
-                      .difference(item.date)
-                      .inSeconds
-                      .abs();
-                  return sameSubject &&
-                      deltaSeconds <= const Duration(hours: 12).inSeconds;
-                }).toList()..sort(
-                  (a, b) => a.meetingDate
-                      .difference(item.date)
-                      .inSeconds
-                      .abs()
-                      .compareTo(
-                        b.meetingDate.difference(item.date).inSeconds.abs(),
-                      ),
-                );
-            final match = candidates.firstOrNull;
-            final matchConfidence = match == null
-                ? 0.0
-                : match.meetingDate.difference(item.date).inMinutes.abs() <= 120
-                ? 0.95
-                : 0.80;
-            final generatedText = match?.summaryJson == null
-                ? ''
-                : LectureSummary.decode(
-                    match!.summaryJson!,
-                  ).toJson().toString();
+            final candidates = jobs.where((job) {
+              final sameSubject =
+                  subjectId != null && job.subjectId == subjectId;
+              final deltaSeconds = job.meetingDate
+                  .difference(item.date)
+                  .inSeconds
+                  .abs();
+              // Date-only rows remain official text but cannot establish a lecture match.
+              return sameSubject &&
+                  (item.date.hour != 0 || item.date.minute != 0) &&
+                  deltaSeconds <= const Duration(hours: 2).inSeconds;
+            }).toList();
+            final match = candidates.length == 1 ? candidates.single : null;
+            final matchConfidence = match == null ? 0.0 : 0.95;
+            final generatedText = _cachedSummaryText(match?.summaryJson);
             final officialTerms = SubjectMapper.normalize(
               item.text,
-            ).split(' ').toSet();
+            ).split(' ').where((term) => term.isNotEmpty).toSet();
             final generatedTerms = SubjectMapper.normalize(
               generatedText,
-            ).split(' ').toSet();
+            ).split(' ').where((term) => term.isNotEmpty).toSet();
             final overlap = officialTerms.isEmpty
                 ? 0.0
                 : officialTerms.intersection(generatedTerms).length /
@@ -1386,7 +1376,10 @@ class AcademicSyncService implements AcademicHubActions {
                 'matchedLectureId': match?.id,
                 'matchConfidence': matchConfidence,
                 'coverage': overlap,
-                'coverageNeedsReview': match != null && overlap < 0.25,
+                'coverageNeedsReview':
+                    match != null &&
+                    generatedTerms.isNotEmpty &&
+                    overlap < 0.25,
               },
               syncedAt: DateTime.now().toUtc(),
             );
@@ -2016,38 +2009,59 @@ class AcademicSyncService implements AcademicHubActions {
     AcademicRecord record,
     int? minutes, {
     required bool overdueReminder,
-  }) async {
-    final charge = TuitionCharge.fromJson(record.payload).copyWith(
-      reminderMinutes: minutes,
-      clearReminder: minutes == null,
-      overdueReminder: overdueReminder,
-    );
-    final updated = AcademicRecord(
-      key: record.key,
-      source: record.source,
-      kind: record.kind,
-      externalId: record.externalId,
-      title: record.title,
-      startsAt: charge.dueAt,
-      payload: {...charge.toJson(), 'overdueReminderConfigured': true},
-      syncedAt: DateTime.now().toUtc(),
-    );
-    await _database.upsertAcademicRecord(updated);
-    if (minutes != null || overdueReminder) {
-      await _notifications.requestPermissions();
-    }
-    await _scheduleTuitionReminder(updated.key, charge);
-    final settings = await _database.readSettings();
-    if (overdueReminder &&
-        charge.isOverdueAt(DateTime.now()) &&
-        settings.notificationsEnabled) {
-      await _notifications.showAcademicUpdate(
-        id: updated.key,
-        title: 'Payment overdue · ${updated.title}',
-        body:
-            'Review this read-only Portal charge. ClassSync cannot make payments.',
-        section: 5,
+  }) => AcademicAccountGuard.exclusive(
+    () => _database.withAcademicAccountEpoch(() async {
+      final current = await _database.readAcademicRecord(record.key);
+      if (current == null ||
+          current.source != AcademicSource.portal ||
+          current.kind != AcademicRecordKind.tuitionCharge ||
+          current.syncedAt != record.syncedAt) {
+        throw const AcademicActionFailure(
+          'This saved charge has changed. Reopen it before setting a reminder.',
+        );
+      }
+      final charge = TuitionCharge.fromJson(current.payload).copyWith(
+        reminderMinutes: minutes,
+        clearReminder: minutes == null,
+        overdueReminder: overdueReminder,
       );
+      final updated = AcademicRecord(
+        key: current.key,
+        source: current.source,
+        kind: current.kind,
+        externalId: current.externalId,
+        title: current.title,
+        startsAt: charge.dueAt,
+        payload: {...charge.toJson(), 'overdueReminderConfigured': true},
+        syncedAt: current.syncedAt,
+      );
+      await _database.upsertAcademicRecord(updated);
+      if (minutes != null || overdueReminder) {
+        await _notifications.requestPermissions();
+      }
+      await _scheduleTuitionReminder(updated.key, charge);
+      final settings = await _database.readSettings();
+      if (overdueReminder &&
+          charge.isOverdueAt(DateTime.now()) &&
+          settings.notificationsEnabled) {
+        await _notifications.showAcademicUpdate(
+          id: updated.key,
+          title: 'Payment overdue · ${updated.title}',
+          body:
+              'Review this read-only Portal charge. ClassSync cannot make payments.',
+          section: 5,
+        );
+      }
+    }),
+  );
+
+  static String _cachedSummaryText(String? summaryJson) {
+    if (summaryJson == null) return '';
+    try {
+      return LectureSummary.decode(summaryJson).toJson().toString();
+    } catch (_) {
+      // Malformed local generated notes must not block importing official text.
+      return '';
     }
   }
 
@@ -2057,16 +2071,18 @@ class AcademicSyncService implements AcademicHubActions {
       kind: AcademicRecordKind.tuitionCharge,
     );
     final incomingKeys = records.map((item) => item.key).toSet();
-    await _database.replaceAcademicRecords(
-      source: AcademicSource.portal,
-      kind: AcademicRecordKind.tuitionCharge,
-      records: records,
-    );
+    // Cancel removed reminders while their record still exists. If
+    // cancellation fails, keep the previous batch and its retry identity.
     for (final removed in old.where(
       (item) => !incomingKeys.contains(item.key),
     )) {
       await _cancelTuitionReminders(removed.key);
     }
+    await _database.replaceAcademicRecords(
+      source: AcademicSource.portal,
+      kind: AcademicRecordKind.tuitionCharge,
+      records: records,
+    );
     final saved = await _database.readAcademicRecords(
       source: AcademicSource.portal,
       kind: AcademicRecordKind.tuitionCharge,
@@ -2085,7 +2101,9 @@ class AcademicSyncService implements AcademicHubActions {
   ) async {
     await _cancelTuitionReminders(key);
     final now = DateTime.now();
-    if (!charge.isOpenAt(now) || charge.dueAt == null) {
+    if (!(await _database.readSettings()).notificationsEnabled ||
+        !charge.isOpenAt(now) ||
+        charge.dueAt == null) {
       return;
     }
     if (charge.reminderMinutes != null) {

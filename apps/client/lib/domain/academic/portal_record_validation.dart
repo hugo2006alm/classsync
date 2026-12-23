@@ -28,7 +28,7 @@ bool isPortalInterfaceText(String value) {
 }
 
 bool isValidPortalTuition(Map<String, dynamic> payload) {
-  final title = payload['title'] as String? ?? '';
+  final title = _portalText(payload['title']);
   if (title.trim().isEmpty ||
       title.length > 240 ||
       isPortalInterfaceText(title)) {
@@ -47,9 +47,9 @@ bool isValidPortalTuition(Map<String, dynamic> payload) {
 }
 
 bool isValidPortalRegistration(Map<String, dynamic> payload) {
-  final subject = payload['subjectName'] as String? ?? '';
-  final code = payload['subjectCode'] as String? ?? '';
-  final type = payload['examType'] as String? ?? '';
+  final subject = _portalText(payload['subjectName']);
+  final code = _portalText(payload['subjectCode']);
+  final type = _portalText(payload['examType']);
   if ((subject.trim().isEmpty && code.trim().isEmpty) ||
       [
         subject,
@@ -77,8 +77,8 @@ bool isInvalidPortalRecord(AcademicRecord record) {
   }
   if ([
     record.title,
-    record.payload['subjectName'] as String? ?? '',
-    record.payload['subjectCode'] as String? ?? '',
+    _portalText(record.payload['subjectName']),
+    _portalText(record.payload['subjectCode']),
   ].any(isPortalInterfaceText)) {
     return true;
   }
@@ -90,3 +90,5 @@ bool isInvalidPortalRecord(AcademicRecord record) {
     _ => false,
   };
 }
+
+String _portalText(Object? value) => value is String ? value : '';

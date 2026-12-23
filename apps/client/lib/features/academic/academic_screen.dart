@@ -9,6 +9,7 @@ import 'package:intl/intl.dart';
 import 'package:collection/collection.dart';
 
 import '../../core/providers.dart';
+import '../../domain/academic/academic_hub_actions.dart';
 import '../../domain/academic/academic_hub_models.dart';
 import '../../domain/academic/academic_models.dart';
 import '../../domain/academic/portal_record_validation.dart';
@@ -332,11 +333,15 @@ class _SourceDetails extends ConsumerWidget {
       'context': 'Official course fiches',
       'finance': 'Portal tuition and fees',
       'schoolCalendar': 'Portal school calendar',
+      'notices': 'Official electronic notices',
+      'summaries': 'Official lesson summaries',
     };
     final stages = academicStagesForSection(section);
     final keys = [
       for (final stage in stages) stage == 'exams' ? 'examSchedule' : stage,
       if (stages.contains('exams')) 'examRegistrations',
+      if (!stages.contains('notices')) 'notices',
+      if (!stages.contains('summaries')) 'summaries',
     ];
     return IconButton(
       tooltip: 'Sources and freshness',
@@ -882,14 +887,7 @@ class _ProgressSection extends StatelessWidget {
     final enrolled = records
         .where((item) => item.kind == AcademicRecordKind.enrollment)
         .toList();
-    final earned = history
-        .where((item) {
-          final status = SubjectMapper.normalize(item.academicStatus ?? '');
-          return (item.value != null && item.value! >= 10) ||
-              status.contains('aprov') ||
-              status.contains('credit');
-        })
-        .fold<double>(0, (sum, item) => sum + (item.ects ?? 0));
+    final earned = confirmedEarnedEcts(history);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1117,6 +1115,13 @@ class _FinanceSection extends ConsumerWidget {
       0,
       (sum, charge) => sum + (charge.outstandingAmount ?? charge.amount ?? 0),
     );
+    final unknownCount = charges
+        .where(
+          (record) =>
+              TuitionCharge.fromJson(record.payload).state ==
+              TuitionPaymentState.unknown,
+        )
+        .length;
     final overdueCount = open.where((charge) => charge.isOverdueAt(now)).length;
     final upcomingCount = open
         .where((charge) => charge.dueAt?.isAfter(now) == true)
@@ -1143,7 +1148,9 @@ class _FinanceSection extends ConsumerWidget {
                       Text(
                         charges.isEmpty
                             ? 'No finance data cached'
-                            : '${_euro(outstanding)} across ${open.length} open payment${open.length == 1 ? '' : 's'}',
+                            : unknownCount > 0 && open.isEmpty
+                            ? 'Payment state unconfirmed'
+                            : '${_euro(outstanding)} across ${open.length} confirmed open payment${open.length == 1 ? '' : 's'}',
                         style: Theme.of(context).textTheme.titleLarge,
                       ),
                       Text(
@@ -1158,6 +1165,12 @@ class _FinanceSection extends ConsumerWidget {
             ),
           ),
         ),
+        if (unknownCount > 0)
+          _Banner(
+            icon: Icons.info_outline,
+            text:
+                '$unknownCount payment state(s) unconfirmed · verify in Portal.',
+          ),
         const SizedBox(height: 14),
         const _Banner(
           icon: Icons.lock_outline_rounded,
@@ -1255,19 +1268,38 @@ class _TuitionChargeTile extends ConsumerWidget {
               ? Icons.notifications_none_rounded
               : Icons.notifications_active_rounded,
         ),
-        onSelected: (value) => unawaited(
-          ref.read(academicHubActionsProvider).setTuitionReminder(
-            record,
-            switch (value) {
-              'day' => 1440,
-              'week' => 10080,
-              _ => null,
-            },
-            overdueReminder: value == 'overdue'
-                ? !charge.overdueReminder
-                : charge.overdueReminder,
-          ),
-        ),
+        onSelected: (value) async {
+          try {
+            await ref.read(academicHubActionsProvider).setTuitionReminder(
+              record,
+              switch (value) {
+                'day' => 1440,
+                'week' => 10080,
+                'overdue' => charge.reminderMinutes,
+                _ => null,
+              },
+              overdueReminder: value == 'overdue'
+                  ? !charge.overdueReminder
+                  : charge.overdueReminder,
+            );
+          } on AcademicActionFailure catch (error) {
+            if (context.mounted) {
+              ScaffoldMessenger.of(
+                context,
+              ).showSnackBar(SnackBar(content: Text(error.message)));
+            }
+          } catch (_) {
+            if (context.mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text(
+                    'Could not update the payment reminder. Try again.',
+                  ),
+                ),
+              );
+            }
+          }
+        },
         itemBuilder: (context) => [
           const PopupMenuItem(value: 'day', child: Text('1 day before')),
           const PopupMenuItem(value: 'week', child: Text('1 week before')),
@@ -2868,9 +2900,7 @@ class _GradesSection extends ConsumerWidget {
     final manualCount = grades
         .where((item) => item.source == GradeValueSource.manual)
         .length;
-    final earnedEcts = grades
-        .where((item) => item.isHistorical && item.ects != null)
-        .fold<double>(0, (sum, item) => sum + item.ects!);
+    final earnedEcts = confirmedEarnedEcts(grades);
     final changes =
         ref
             .watch(academicChangesProvider)
@@ -2915,7 +2945,7 @@ class _GradesSection extends ConsumerWidget {
                               ),
                               if (choice == 'history') ...[
                                 Text(
-                                  '${_compactNumber(earnedEcts)} earned ECTS',
+                                  '${_compactNumber(earnedEcts)} confirmed earned ECTS',
                                 ),
                                 for (final year
                                     in (history.keys.toList()

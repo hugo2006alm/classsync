@@ -461,13 +461,33 @@ class TuitionCharge {
   final int? reminderMinutes;
   final bool overdueReminder;
 
-  bool isOpenAt(DateTime instant) =>
-      state != TuitionPaymentState.paid &&
-      state != TuitionPaymentState.cancelled;
+  bool isOpenAt(DateTime instant) => switch (state) {
+    TuitionPaymentState.pending ||
+    TuitionPaymentState.partial ||
+    TuitionPaymentState.overdue => true,
+    _ => false,
+  };
 
-  bool isOverdueAt(DateTime instant) =>
-      state == TuitionPaymentState.overdue ||
-      (isOpenAt(instant) && dueAt != null && dueAt!.isBefore(instant));
+  bool isOverdueAt(DateTime instant) {
+    if (state == TuitionPaymentState.overdue) return true;
+    final due = dueAt;
+    if (!isOpenAt(instant) || due == null) return false;
+    // Portal date-only deadlines remain payable throughout the due day.
+    final local = due.toLocal();
+    if (local.hour != 0 || local.minute != 0 || local.second != 0) {
+      return instant.isAfter(due);
+    }
+    final nextDay = DateTime(local.year, local.month, local.day + 1);
+    return !instant.isBefore(nextDay);
+  }
+
+  static String? _safeReferenceHint(String? hint) {
+    // Accept only the already-masked representation. Never serialize a raw
+    // reference, even if a future adapter accidentally passes it here.
+    return hint != null && RegExp(r'^•••• [0-9]{4}$').hasMatch(hint)
+        ? hint
+        : null;
+  }
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -483,7 +503,7 @@ class TuitionCharge {
     'hasLateInterest': hasLateInterest,
     // Never persist the full Portal payment reference.
     'paymentReferenceAvailable': paymentReferenceAvailable,
-    'paymentReferenceHint': paymentReferenceHint,
+    'paymentReferenceHint': _safeReferenceHint(paymentReferenceHint),
     'reminderMinutes': reminderMinutes,
     'overdueReminder': overdueReminder,
   };
@@ -505,7 +525,9 @@ class TuitionCharge {
     hasLateInterest: json['hasLateInterest'] as bool? ?? false,
     paymentReferenceAvailable:
         json['paymentReferenceAvailable'] as bool? ?? false,
-    paymentReferenceHint: json['paymentReferenceHint'] as String?,
+    paymentReferenceHint: _safeReferenceHint(
+      json['paymentReferenceHint'] as String?,
+    ),
     reminderMinutes: (json['reminderMinutes'] as num?)?.toInt(),
     overdueReminder: json['overdueReminder'] as bool? ?? false,
   );
@@ -1446,6 +1468,66 @@ class SubjectMatch {
   bool get isExact => candidates.length == 1;
   bool get isAmbiguous => candidates.length > 1;
   AcademicSubject? get subject => isExact ? candidates.single : null;
+}
+
+/// Confirmed earned credits only. A failed, pending or undated grade row
+/// listing curriculum ECTS does not establish that the credits were earned.
+double confirmedEarnedEcts(Iterable<GradeComponent> grades) {
+  final creditsByCourse = <String, Set<double>>{};
+  final eligible = grades
+      .where(
+        (item) =>
+            item.source == GradeValueSource.officialPortal &&
+            item.isHistorical &&
+            item.isFinal &&
+            item.confirmed,
+      )
+      .toList();
+  final codesByLabel = <String, Set<String>>{};
+  String label(GradeComponent item) =>
+      '${SubjectMapper.normalize(item.courseContext ?? '')}:${SubjectMapper.normalize(item.subjectName)}';
+  for (final item in eligible) {
+    final code = SubjectMapper.normalize(item.subjectCode ?? '');
+    if (code.isNotEmpty) {
+      codesByLabel.putIfAbsent(label(item), () => {}).add(code);
+    }
+  }
+  for (final item in eligible) {
+    final credits = item.ects;
+    if (credits == null || !credits.isFinite || credits <= 0) continue;
+    final status = SubjectMapper.normalize(item.academicStatus ?? '');
+    const positiveStatuses = {
+      'aprovado',
+      'aprovada',
+      'creditado',
+      'creditada',
+      'creditacao',
+      'equivalencia',
+    };
+    final grade = item.value;
+    if (grade != null && (!grade.isFinite || grade < 10 || grade > 20)) {
+      continue;
+    }
+    if (!positiveStatuses.contains(status) &&
+        !(status.isEmpty && grade != null)) {
+      continue;
+    }
+    final code = SubjectMapper.normalize(item.subjectCode ?? '');
+    final name = SubjectMapper.normalize(item.subjectName);
+    final aliases = codesByLabel[label(item)] ?? const <String>{};
+    if (code.isEmpty && aliases.length > 1) continue;
+    final identity = code.isNotEmpty
+        ? 'code:$code'
+        : aliases.length == 1
+        ? 'code:${aliases.single}'
+        : 'name:$name';
+    if (code.isEmpty && name.isEmpty) continue;
+    final context = SubjectMapper.normalize(item.courseContext ?? '');
+    creditsByCourse.putIfAbsent('$context:$identity', () => {}).add(credits);
+  }
+  return creditsByCourse.values
+      .where((set) => set.length == 1)
+      .fold<double>(0, (total, set) => total + set.single);
 }
 
 class SubjectMapper {
