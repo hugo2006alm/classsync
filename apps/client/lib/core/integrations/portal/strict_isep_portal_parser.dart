@@ -48,11 +48,22 @@ class StrictIsepPortalParser extends IsepPortalParser {
       sourceUrl: sourceUrl,
       forceHistorical: forceHistorical,
     );
-    return _rejectMarkupNoise(
+    final checked = _rejectMarkupNoise(
       values,
       (item) => '${item.subjectCode} ${item.subjectName} ${item.name}',
       forceHistorical ? 'academic history' : 'grades',
     );
+    if (!forceHistorical) return checked;
+    final byId = <String, GradeComponent>{};
+    for (final item in checked) {
+      final old = byId[item.externalId];
+      if (old != null &&
+          jsonEncode(old.toJson()) != jsonEncode(item.toJson())) {
+        throw _invalidRows('academic history');
+      }
+      byId[item.externalId] = item;
+    }
+    return byId.values.toList();
   }
 
   static String _latestDatedStudentFileSection(String html) {
@@ -73,8 +84,11 @@ class StrictIsepPortalParser extends IsepPortalParser {
       if (match == null) continue;
       candidates.add((year: int.parse(match.group(1)!), section: child));
     }
-    if (candidates.isEmpty) return html;
+    if (candidates.isEmpty) throw _invalidRows('academic history');
     candidates.sort((a, b) => b.year.compareTo(a.year));
+    if (candidates.length > 1 && candidates.first.year == candidates[1].year) {
+      throw _invalidRows('academic history');
+    }
     return candidates.first.section.outerHtml;
   }
 
@@ -140,18 +154,23 @@ class StrictIsepPortalParser extends IsepPortalParser {
           throw _invalidRows('enrolment');
         }
         final id = uri.queryParameters['id']!;
-        rows.putIfAbsent(
-          id,
-          () => EnrollmentSubject(
-            externalId: id,
-            code: '',
-            name: a.text.trim(),
-            academicYear: tab.text.trim(),
-            semester: a.parent?.querySelector('strong')?.text ?? '',
-            sourceUrl: sourceUrl,
-            editionUrl: uri.toString(),
-          ),
+        final candidate = EnrollmentSubject(
+          externalId: id,
+          code: '',
+          name: a.text.trim(),
+          academicYear: tab.text.trim(),
+          semester: a.parent?.querySelector('strong')?.text ?? '',
+          sourceUrl: sourceUrl,
+          editionUrl: uri.toString(),
         );
+        final previous = rows[id];
+        if (previous != null &&
+            (previous.name != candidate.name ||
+                previous.semester != candidate.semester ||
+                previous.editionUrl != candidate.editionUrl)) {
+          throw _invalidRows('enrolment');
+        }
+        rows[id] = candidate;
       }
       if (rows.isEmpty) throw _invalidRows('enrolment');
       return rows.values.toList();
@@ -160,11 +179,21 @@ class StrictIsepPortalParser extends IsepPortalParser {
       _filterTables(html, [_subjectHeaders, _enrollmentHeaders]),
       sourceUrl: sourceUrl,
     );
-    return _rejectMarkupNoise(
+    final checked = _rejectMarkupNoise(
       values,
       (item) => '${item.code} ${item.name}',
       'enrolment',
     );
+    final byId = <String, EnrollmentSubject>{};
+    for (final item in checked) {
+      final old = byId[item.externalId];
+      if (old != null &&
+          jsonEncode(old.toJson()) != jsonEncode(item.toJson())) {
+        throw _invalidRows('enrolment');
+      }
+      byId[item.externalId] = item;
+    }
+    return byId.values.toList();
   }
 
   @override
@@ -294,7 +323,44 @@ class StrictIsepPortalParser extends IsepPortalParser {
     String html, {
     required String sourceUrl,
   }) {
-    final values = super.parseSchoolCalendar(html, sourceUrl: sourceUrl);
+    final document = html_parser.parse(html);
+    final hasLiveGrid = document
+        .querySelectorAll('table')
+        .any(
+          (table) => _directRows(table).take(6).any((row) {
+            final headers = _directCells(
+              row,
+            ).map((cell) => SubjectMapper.normalize(cell.text)).toList();
+            return headers.length >= 3 &&
+                headers[1] == 'data inicio' &&
+                headers[2] == 'data fim';
+          }),
+        );
+    final checked = hasLiveGrid
+        ? html
+        : _filterTables(html, [
+            [
+              'atividade',
+              'tipo de atividade',
+              'descricao',
+              'designacao',
+              'evento',
+              'periodo letivo',
+              'periodo',
+            ],
+            ['inicio', 'data inicio', 'de', 'datas', 'data'],
+            [
+              'fim',
+              'data fim',
+              'ate',
+              'termino',
+              'datas',
+              'data',
+              'categoria',
+              'tipo',
+            ],
+          ]);
+    final values = super.parseSchoolCalendar(checked, sourceUrl: sourceUrl);
     return _rejectMarkupNoise(values, (item) => item.title, 'school calendar');
   }
 
@@ -312,14 +378,69 @@ class StrictIsepPortalParser extends IsepPortalParser {
   }
 
   @override
+  List<PortalNotification> parseNotifications(
+    String html, {
+    required String sourceUrl,
+  }) => super.parseNotifications(
+    _filterTables(html, [
+      ['assunto', 'titulo', 'notificacao', 'mensagem', 'conteudo', 'texto'],
+      ['data', 'enviado em'],
+      [
+        'remetente',
+        'emissor',
+        'de',
+        'mensagem',
+        'conteudo',
+        'texto',
+        'assunto',
+        'titulo',
+      ],
+    ]),
+    sourceUrl: sourceUrl,
+  );
+
+  @override
+  List<OfficialLessonSummary> parseLessonSummaries(
+    String html, {
+    required String sourceUrl,
+  }) => super.parseLessonSummaries(
+    _filterTables(html, [
+      [
+        'unidade curricular',
+        'disciplina',
+        'uc',
+        'codigo',
+        'sigla',
+        'codigo uc',
+      ],
+      ['sumario', 'conteudo', 'descricao'],
+      ['data', 'dia'],
+    ]),
+    sourceUrl: sourceUrl,
+  );
+
+  @override
   List<TuitionCharge> parseTuitionCharges(
     String html, {
     required String sourceUrl,
   }) {
-    final values = super.parseTuitionCharges(
-      _filterTables(html, [_tuitionIdentityHeaders, _tuitionEvidenceHeaders]),
-      sourceUrl: sourceUrl,
-    );
+    final filtered = _filterTables(html, [
+      _tuitionIdentityHeaders,
+      _tuitionEvidenceHeaders,
+    ]);
+    final plans = html_parser
+        .parse(html)
+        .querySelectorAll('#tbPlanoPagamentosTotal');
+    if (plans.length > 1 ||
+        (plans.isNotEmpty &&
+            html_parser
+                    .parse(filtered)
+                    .querySelectorAll('#tbPlanoPagamentosTotal')
+                    .length !=
+                1)) {
+      throw _invalidRows('tuition and payments');
+    }
+    final values = super.parseTuitionCharges(filtered, sourceUrl: sourceUrl);
     if (values.any((item) => !isValidPortalTuition(item.toJson()))) {
       throw _invalidRows('tuition and payments');
     }
@@ -497,8 +618,8 @@ class StrictIsepPortalParser extends IsepPortalParser {
         })
         .map((table) => table.outerHtml);
 
-    // Preserve harmless page text so the base payments parser can still
-    // recognise official empty-state messages such as "não existem dívidas".
+    // Retain readable page text as provenance for existing parse diagnostics.
+    // A debt-free notice by itself does not establish an empty payment plan.
     final pageText = (document.body?.text ?? '')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();

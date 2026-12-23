@@ -3275,18 +3275,46 @@ class IsepPortalParser {
           gradeIndex,
           ectsIndex,
         ].reduce((left, right) => left > right ? left : right);
-        if (cells.length <= requiredIndex) continue;
+        if (cells.every((cell) => cell.text.trim().isEmpty)) continue;
+        if (cells.length <= requiredIndex) {
+          throw _unverifiedSecondary('academic history');
+        }
         final subject = cells[subjectIndex].text
             .replaceAll(RegExp(r'\s+'), ' ')
             .trim();
-        if (subject.isEmpty || _looksLikeHeader(subject)) continue;
-        final value = _number(cells[gradeIndex].text);
-        final ects = _number(cells[ectsIndex].text);
-        if (value == null && ects == null) continue;
+        if (const {'total', 'subtotal'}.contains(_normalize(subject))) continue;
+        if (subject.isEmpty || _looksLikeHeader(subject)) {
+          throw _unverifiedSecondary('academic history');
+        }
+        final rawGrade = cells[gradeIndex].text.trim();
+        final rawEcts = cells[ectsIndex].text.trim();
+        final value = _number(rawGrade);
+        final ects = _number(rawEcts);
+        if ((value != null && (!value.isFinite || value < 0 || value > 20)) ||
+            (rawEcts.isNotEmpty &&
+                (ects == null || !ects.isFinite || ects < 0)) ||
+            (value == null && ects == null)) {
+          throw _unverifiedSecondary('academic history');
+        }
         final published = dateIndex >= 0 && cells.length > dateIndex
-            ? cells[dateIndex].text.replaceAll(RegExp(r'\s+'), '').trim()
+            ? cells[dateIndex].text.trim()
             : '';
-        final publishedAt = DateTime.tryParse(published);
+        final publishedAt = _secondaryDateTime(published, '');
+        if (published.isNotEmpty && publishedAt == null) {
+          throw _unverifiedSecondary('academic history');
+        }
+        final historyStatus =
+            value == null &&
+                const {
+                  'aprovado',
+                  'aprovada',
+                  'creditado',
+                  'creditada',
+                  'creditacao',
+                  'equivalencia',
+                }.contains(_normalize(rawGrade))
+            ? rawGrade
+            : null;
         final academicYear = publishedAt == null
             ? null
             : publishedAt.month >= DateTime.september
@@ -3306,13 +3334,19 @@ class IsepPortalParser {
             isFinal: true,
             isHistorical: true,
             ects: ects,
+            academicStatus: historyStatus,
             source: GradeValueSource.officialPortal,
             sourceUrl: sourceUrl,
           ),
         );
       }
     }
-    return _dedupe(result, (item) => item.externalId);
+    return _consistentSecondaryRows(
+      result,
+      (item) => item.externalId,
+      (item) => item.toJson(),
+      'academic history',
+    );
   }
 
   static List<Element> _directRows(Element table) {
@@ -3935,11 +3969,14 @@ class IsepPortalParser {
     for (final row in _tableRows(html)) {
       final title = _value(row, const ['assunto', 'titulo', 'notificacao']);
       final message = _value(row, const ['mensagem', 'conteudo', 'texto']);
-      final created = _dateTime(
+      if (row.values.every((value) => value.trim().isEmpty)) continue;
+      final created = _secondaryDateTime(
         _value(row, const ['data', 'enviado em']),
         _value(row, const ['hora']),
       );
-      if ((title.isEmpty && message.isEmpty) || created == null) continue;
+      if ((title.isEmpty && message.isEmpty) || created == null) {
+        throw _unverifiedSecondary('notifications');
+      }
       final sender = _value(row, const ['remetente', 'emissor', 'de']);
       final id = _value(row, const ['id']).ifEmpty(
         '${created.toIso8601String()}:${_normalize(title.ifEmpty(message))}',
@@ -3956,7 +3993,15 @@ class IsepPortalParser {
         ),
       );
     }
-    return _requireParsed(_dedupe(result, (item) => item.id), 'notifications');
+    return _requireParsed(
+      _consistentSecondaryRows(
+        result,
+        (item) => item.id,
+        (item) => item.toJson(),
+        'notifications',
+      ),
+      'notifications',
+    );
   }
 
   List<AbsenceSummary> parseAttendanceData(
@@ -4250,7 +4295,14 @@ class IsepPortalParser {
     required String sourceUrl,
   }) {
     final result = _schoolCalendarGrid(html, sourceUrl: sourceUrl);
-    if (result.isNotEmpty) return _dedupe(result, (item) => item.id);
+    if (result.isNotEmpty) {
+      return _consistentSecondaryRows(
+        result,
+        (item) => item.id,
+        (item) => item.toJson(),
+        'school calendar',
+      );
+    }
     for (final row in _tableRows(html)) {
       final title = _value(row, const [
         'atividade',
@@ -4262,17 +4314,24 @@ class IsepPortalParser {
         'periodo',
       ]);
       final dateRange = _value(row, const ['datas', 'data', 'periodo']);
-      final start =
-          _dateTime(_value(row, const ['inicio', 'data inicio', 'de']), '') ??
-          _datesIn(dateRange).firstOrNull;
+      final rawStart = _value(row, const ['inicio', 'data inicio', 'de']);
+      final rawEnd = _value(row, const ['fim', 'data fim', 'ate', 'termino']);
       final dates = _datesIn(dateRange);
-      final end =
-          _dateTime(
-            _value(row, const ['fim', 'data fim', 'ate', 'termino']),
-            '',
-          ) ??
-          (dates.length > 1 ? dates.last : start);
-      if (title.isEmpty || start == null || end == null) continue;
+      final start = rawStart.isNotEmpty
+          ? _secondaryDateTime(rawStart, '')
+          : dates.firstOrNull;
+      final end = rawEnd.isNotEmpty
+          ? _secondaryDateTime(rawEnd, '')
+          : dates.length > 1
+          ? dates.last
+          : start;
+      if (row.values.every((value) => value.trim().isEmpty)) continue;
+      if (title.isEmpty ||
+          start == null ||
+          end == null ||
+          end.isBefore(start)) {
+        throw _unverifiedSecondary('school calendar');
+      }
       final category = _nullable(
         _value(row, const ['tipo', 'categoria', 'fase']),
       );
@@ -4297,7 +4356,12 @@ class IsepPortalParser {
       );
     }
     return _requireParsed(
-      _dedupe(result, (item) => item.id),
+      _consistentSecondaryRows(
+        result,
+        (item) => item.id,
+        (item) => item.toJson(),
+        'school calendar',
+      ),
       'school calendar',
     );
   }
@@ -4322,7 +4386,10 @@ class IsepPortalParser {
           break;
         }
       }
-      if (headerIndex < 0 || rows.length - headerIndex > 200) continue;
+      if (headerIndex < 0) continue;
+      if (rows.length - headerIndex > 200) {
+        throw _unverifiedSecondary('school calendar');
+      }
       final previous = table.previousElementSibling;
       final heading =
           previous != null &&
@@ -4349,31 +4416,46 @@ class IsepPortalParser {
       ].map(_teachingTerm).whereType<int>().toSet();
       int? sectionTerm = tableTerms.length == 1 ? tableTerms.single : null;
       String? currentTitle;
+      var continuations = 0;
       for (final row in rows.skip(headerIndex + 1)) {
         final cells = _directCells(row).toList();
+        if (cells.every((cell) => cell.text.trim().isEmpty)) continue;
         if (cells.length == 1) {
+          if (continuations != 0) throw _unverifiedSecondary('school calendar');
           sectionTerm = _teachingTerm(cells.single.text);
           currentTitle = null;
           continue;
         }
-        if (cells.length < 2 || cells.length > 3) continue;
+        if (cells.length < 2 || cells.length > 3) {
+          throw _unverifiedSecondary('school calendar');
+        }
         late final String startText;
         late final String endText;
         if (cells.length == 3) {
+          if (continuations != 0) throw _unverifiedSecondary('school calendar');
+          final span = cells[0].attributes['rowspan'];
+          final count = span == null ? 1 : int.tryParse(span);
+          if (count == null || count < 1 || count > 200) {
+            throw _unverifiedSecondary('school calendar');
+          }
+          continuations = count - 1;
           currentTitle = _compactText(cells[0].text);
           startText = _compactText(cells[1].text);
           endText = _compactText(cells[2].text);
         } else {
+          if (continuations <= 0) throw _unverifiedSecondary('school calendar');
+          continuations--;
           startText = _compactText(cells[0].text);
           endText = _compactText(cells[1].text);
         }
-        final start = _dateTime(startText, '');
-        final end = _dateTime(endText, '');
+        final start = _secondaryDateTime(startText, '');
+        final end = _secondaryDateTime(endText, '');
         if (currentTitle == null ||
             currentTitle.isEmpty ||
             start == null ||
-            end == null) {
-          continue;
+            end == null ||
+            end.isBefore(start)) {
+          throw _unverifiedSecondary('school calendar');
         }
         final id = [
           _normalize(currentTitle),
@@ -4393,6 +4475,7 @@ class IsepPortalParser {
           ),
         );
       }
+      if (continuations != 0) throw _unverifiedSecondary('school calendar');
     }
     return result;
   }
@@ -4410,12 +4493,13 @@ class IsepPortalParser {
       ]);
       final code = _value(row, const ['codigo', 'sigla', 'codigo uc']);
       final text = _value(row, const ['sumario', 'conteudo', 'descricao']);
-      final date = _dateTime(
+      if (row.values.every((value) => value.trim().isEmpty)) continue;
+      final date = _secondaryDateTime(
         _value(row, const ['data', 'dia']),
         _value(row, const ['hora', 'inicio']),
       );
       if ((name.isEmpty && code.isEmpty) || text.isEmpty || date == null) {
-        continue;
+        throw _unverifiedSecondary('lesson summaries');
       }
       final id = _value(row, const [
         'id',
@@ -4435,7 +4519,12 @@ class IsepPortalParser {
       );
     }
     return _requireParsed(
-      _dedupe(result, (item) => item.id),
+      _consistentSecondaryRows(
+        result,
+        (item) => item.id,
+        (item) => item.toJson(),
+        'lesson summaries',
+      ),
       'lesson summaries',
     );
   }
@@ -4470,14 +4559,15 @@ class IsepPortalParser {
           'n prestacao',
         ]),
       );
-      final dueAt = _dateTime(
-        _value(row, const [
-          'data limite',
-          'data vencimento',
-          'vencimento',
-          'prazo pagamento',
-          'limite pagamento',
-        ]),
+      final rawDue = _value(row, const [
+        'data limite',
+        'data vencimento',
+        'vencimento',
+        'prazo pagamento',
+        'limite pagamento',
+      ]);
+      final dueAt = _secondaryDateTime(
+        rawDue,
         _value(row, const ['hora limite', 'hora vencimento']),
       );
       final status = _paymentState(
@@ -4513,11 +4603,13 @@ class IsepPortalParser {
         'mora',
         'em atraso',
       ]);
-      if (title.isEmpty &&
-          academicYear == null &&
-          installment == null &&
-          dueAt == null) {
-        continue;
+      if (row.values.every((value) => value.trim().isEmpty)) continue;
+      if (title.isEmpty ||
+          (rawDue.isNotEmpty && dueAt == null) ||
+          (status == TuitionPaymentState.paid &&
+              outstanding != null &&
+              outstanding > 0)) {
+        throw _unverifiedSecondary('tuition and payments');
       }
       final explicitId = _value(row, const [
         'nº documento',
@@ -4527,7 +4619,22 @@ class IsepPortalParser {
         'numero documento',
         'documento',
       ]);
-      final id = explicitId.ifEmpty(
+      final compactRef = rawReference.replaceAll(RegExp(r'\s+'), '');
+      final containsReference =
+          compactRef.length > 4 &&
+          [title, academicYear ?? '', installment ?? ''].any(
+            (value) =>
+                value.replaceAll(RegExp(r'\s+'), '').contains(compactRef),
+          );
+      if (containsReference) throw _unverifiedSecondary('tuition and payments');
+      final compactId = explicitId.replaceAll(RegExp(r'\s+'), '');
+      final safeExplicitId =
+          compactRef.isNotEmpty &&
+              (compactId == compactRef ||
+                  (compactRef.length > 4 && compactId.contains(compactRef)))
+          ? ''
+          : explicitId;
+      final id = safeExplicitId.ifEmpty(
         _financialIdentity(
           title: title,
           academicYear: academicYear,
@@ -4545,7 +4652,7 @@ class IsepPortalParser {
           amount: amount,
           outstandingAmount: outstanding,
           dueAt: dueAt,
-          paidAt: _dateTime(
+          paidAt: _secondaryDateTime(
             _value(row, const [
               'data pagamento',
               'pago em',
@@ -4555,36 +4662,97 @@ class IsepPortalParser {
             _value(row, const ['hora pagamento', 'hora liquidacao']),
           ),
           hasLateInterest:
-              _money(lateInterest) != null ||
-              _normalize(lateInterest).contains('sim') ||
-              _normalize(lateInterest).contains('atraso'),
+              (_money(lateInterest) ?? 0) > 0 ||
+              const {
+                'sim',
+                'em atraso',
+                'atraso',
+              }.contains(_normalize(lateInterest)),
           paymentReferenceAvailable: rawReference.isNotEmpty,
           paymentReferenceHint: _maskedReference(rawReference),
         ),
       );
     }
-    final deduped = _dedupe(result, (item) => item.id);
-    final values = deduped.where((candidate) {
-      if (!candidate.id.startsWith('plan:') || candidate.dueAt == null) {
-        return true;
+    final deduped = _consistentSecondaryRows(
+      result,
+      (item) => item.id,
+      (item) => item.toJson(),
+      'tuition and payments',
+    );
+    final values = <TuitionCharge>[];
+    final mergedDocuments = <String>{};
+    for (final plan in deduped.where((item) => item.id.startsWith('plan:'))) {
+      final matches = deduped
+          .where(
+            (doc) =>
+                !doc.id.startsWith('plan:') &&
+                doc.dueAt != null &&
+                plan.dueAt != null &&
+                _sameCalendarDay(doc.dueAt!, plan.dueAt!) &&
+                doc.amount != null &&
+                plan.amount != null &&
+                (doc.amount! - plan.amount!).abs() < 0.01,
+          )
+          .toList();
+      final explicit = matches
+          .where(
+            (doc) =>
+                doc.installment != null &&
+                plan.installment != null &&
+                _normalize(doc.installment!) == _normalize(plan.installment!) &&
+                _normalize(doc.title).contains('propina'),
+          )
+          .toList();
+      if (matches.isNotEmpty && explicit.length != 1) {
+        // Equal dates and amounts alone do not prove a document belongs to a
+        // payment-plan installment. Keep the saved cache rather than merging
+        // or counting a possibly duplicated payment.
+        throw _unverifiedSecondary('tuition and payments');
       }
-      return !deduped.any(
-        (other) =>
-            !other.id.startsWith('plan:') &&
-            other.dueAt != null &&
-            _sameCalendarDay(other.dueAt!, candidate.dueAt!) &&
-            (other.amount == null ||
-                candidate.amount == null ||
-                (other.amount! - candidate.amount!).abs() < 0.01),
+      if (explicit.isEmpty) {
+        values.add(plan);
+        continue;
+      }
+      final doc = explicit.single;
+      if (!mergedDocuments.add(doc.id) ||
+          (doc.outstandingAmount != null &&
+              plan.outstandingAmount != null &&
+              (doc.outstandingAmount! - plan.outstandingAmount!).abs() >=
+                  0.01) ||
+          (doc.state != TuitionPaymentState.unknown &&
+              plan.state != TuitionPaymentState.unknown &&
+              doc.state != plan.state)) {
+        throw _unverifiedSecondary('tuition and payments');
+      }
+      values.add(
+        TuitionCharge(
+          id: plan.id,
+          title: plan.title,
+          installment: plan.installment,
+          sourceUrl: plan.sourceUrl,
+          academicYear: doc.academicYear,
+          amount: plan.amount,
+          dueAt: plan.dueAt,
+          state: doc.state == TuitionPaymentState.unknown
+              ? plan.state
+              : doc.state,
+          outstandingAmount: doc.outstandingAmount ?? plan.outstandingAmount,
+          paidAt: doc.paidAt ?? plan.paidAt,
+          hasLateInterest: doc.hasLateInterest || plan.hasLateInterest,
+          paymentReferenceAvailable: doc.paymentReferenceAvailable,
+          paymentReferenceHint: doc.paymentReferenceHint,
+        ),
       );
-    }).toList();
-    if (values.isNotEmpty) return values;
-    final normalizedPage = _normalize(html);
-    if (normalizedPage.contains('nao existem pagamentos') ||
-        normalizedPage.contains('nao existem dividas') ||
-        normalizedPage.contains('sem valores a pagamento')) {
-      return const [];
     }
+    values.addAll(
+      deduped.where(
+        (item) =>
+            !item.id.startsWith('plan:') && !mergedDocuments.contains(item.id),
+      ),
+    );
+    if (values.isNotEmpty) return values;
+    // A message about currently outstanding debt does not prove that the
+    // installment plan or paid history is empty. Require a verified grid.
     return _requireParsed(values, 'tuition and payments');
   }
 
@@ -4595,7 +4763,9 @@ class IsepPortalParser {
     final table = document.querySelector('#tbPlanoPagamentosTotal');
     if (table == null) return <TuitionCharge>[];
     final rows = _directRows(table);
-    if (rows.length < 2 || rows.length > 100) return <TuitionCharge>[];
+    if (rows.length < 2 || rows.length > 100) {
+      throw _unverifiedSecondary('tuition and payments');
+    }
     final headers = _directCells(
       rows.first,
     ).map((cell) => _normalize(cell.text)).toList();
@@ -4607,21 +4777,28 @@ class IsepPortalParser {
         headers[5] != 'propina paga' ||
         headers[6] != 'juros de mora pago' ||
         headers[7] != 'em divida') {
-      return <TuitionCharge>[];
+      throw _unverifiedSecondary('tuition and payments');
     }
     final result = <TuitionCharge>[];
     for (final row in rows.skip(1)) {
       final cells = _directCells(row).toList();
-      if (cells.length < 8) continue;
+      if (cells.every((cell) => cell.text.trim().isEmpty)) continue;
+      if (cells.length < 8) throw _unverifiedSecondary('tuition and payments');
       String cell(int index) =>
           cells[index].text.replaceAll(RegExp(r'\s+'), ' ').trim();
       final installment = cell(0);
       final amount = _money(cell(1));
-      final dueAt = _dateTime(cell(3), '');
-      final paidAt = _dateTime(cell(4), '');
+      final dueAt = _secondaryDateTime(cell(3), '');
+      final paidAt = _secondaryDateTime(cell(4), '');
       final paidAmount = _money(cell(5));
       final outstanding = _money(cell(7));
-      if (installment.isEmpty || amount == null || dueAt == null) {
+      if (installment.isEmpty ||
+          amount == null ||
+          amount < 0 ||
+          dueAt == null ||
+          (cell(4).isNotEmpty && paidAt == null) ||
+          (cell(5).isNotEmpty && (paidAmount == null || paidAmount < 0)) ||
+          (cell(7).isNotEmpty && (outstanding == null || outstanding < 0))) {
         throw const IntegrationException(
           integration: 'ISEP Portal',
           code: 'portal_layout_changed',
@@ -4630,28 +4807,44 @@ class IsepPortalParser {
           retryable: false,
         );
       }
-      final paid =
-          paidAt != null ||
-          (paidAmount != null && paidAmount + 0.001 >= amount);
+      final paid = paidAmount != null && paidAmount + 0.001 >= amount;
+      if (paid && outstanding != null && outstanding > 0) {
+        throw _unverifiedSecondary('tuition and payments');
+      }
+      final state = paid
+          ? TuitionPaymentState.paid
+          : paidAmount != null && paidAmount > 0
+          ? TuitionPaymentState.partial
+          : paidAt != null
+          ? TuitionPaymentState.unknown
+          : TuitionPaymentState.pending;
       result.add(
         TuitionCharge(
           // Installment labels are unique within the Portal payment plan. Keep
           // the identity stable if ISEP changes a due date after publication.
           id: 'plan:${_normalize(installment)}',
           title: installment,
-          state: paid ? TuitionPaymentState.paid : TuitionPaymentState.pending,
+          state: state,
           sourceUrl: sourceUrl,
           installment: installment,
           amount: amount,
           outstandingAmount: outstanding != null && outstanding > 0
               ? outstanding
+              : state == TuitionPaymentState.partial && paidAmount != null
+              ? amount - paidAmount
               : null,
           dueAt: dueAt,
           paidAt: paidAt,
         ),
       );
     }
-    return result;
+    if (result.isEmpty) throw _unverifiedSecondary('tuition and payments');
+    return _consistentSecondaryRows(
+      result,
+      (item) => item.id,
+      (item) => item.toJson(),
+      'tuition and payments',
+    );
   }
 
   static bool _sameCalendarDay(DateTime left, DateTime right) =>
@@ -4797,6 +4990,58 @@ class IsepPortalParser {
     );
   }
 
+  static IntegrationException _unverifiedSecondary(
+    String feature,
+  ) => IntegrationException(
+    integration: 'ISEP Portal',
+    code: 'portal_layout_changed',
+    userMessage:
+        'ISEP Portal could not confirm $feature. No partial data was saved.',
+    retryable: false,
+  );
+
+  static DateTime? _secondaryDateTime(String date, String time) {
+    final value = [
+      date.trim(),
+      time.trim(),
+    ].where((v) => v.isNotEmpty).join(' ');
+    final normalized = value.replaceFirst('T', ' ');
+    for (final datePattern in const [
+      'dd/MM/yyyy',
+      'dd-MM-yyyy',
+      'yyyy-MM-dd',
+    ]) {
+      for (final suffix in const ['', ' HH:mm', ' HH:mm:ss']) {
+        try {
+          return DateFormat('$datePattern$suffix').parseStrict(normalized);
+        } on FormatException {
+          // A DateTime.tryParse fallback would roll invalid dates into next
+          // month, silently inventing a deadline.
+        }
+      }
+    }
+    return null;
+  }
+
+  static List<T> _consistentSecondaryRows<T>(
+    Iterable<T> rows,
+    String Function(T) key,
+    Map<String, dynamic> Function(T) payload,
+    String feature,
+  ) {
+    final values = <String, T>{};
+    for (final row in rows) {
+      final id = key(row);
+      final previous = values[id];
+      if (previous != null &&
+          jsonEncode(payload(previous)) != jsonEncode(payload(row))) {
+        throw _unverifiedSecondary(feature);
+      }
+      values[id] = row;
+    }
+    return values.values.toList();
+  }
+
   static List<DateTime> _datesIn(String value) {
     final result = <DateTime>[];
     for (final match in RegExp(
@@ -4805,10 +5050,12 @@ class IsepPortalParser {
       final day = int.parse(match.group(1)!);
       final month = int.parse(match.group(2)!);
       final year = int.parse(match.group(3)!);
-      final parsed = DateTime.tryParse(
+      final parsed = _secondaryDateTime(
         '$year-${month.toString().padLeft(2, '0')}-${day.toString().padLeft(2, '0')}',
+        '',
       );
-      if (parsed != null) result.add(parsed);
+      if (parsed == null) throw _unverifiedSecondary('school calendar');
+      result.add(parsed);
     }
     return result;
   }
@@ -4832,25 +5079,63 @@ class IsepPortalParser {
 
   static TuitionPaymentState _paymentState(String value) {
     final normalized = _normalize(value);
-    if (normalized.contains('anulad') || normalized.contains('cancel')) {
+    if (const {
+      'anulado',
+      'anulada',
+      'cancelado',
+      'cancelada',
+    }.contains(normalized)) {
       return TuitionPaymentState.cancelled;
     }
-    if (normalized.contains('atras') || normalized.contains('vencid')) {
+    if (const {
+      'em atraso',
+      'atrasado',
+      'atrasada',
+      'vencido',
+      'vencida',
+      'pagamento em atraso',
+      'pagamento vencido',
+    }.contains(normalized)) {
       return TuitionPaymentState.overdue;
     }
-    if (normalized.contains('parcial')) return TuitionPaymentState.partial;
-    if (normalized.contains('pend') ||
-        normalized.contains('abert') ||
-        normalized.contains('por pagar') ||
-        normalized.contains('nao pag') ||
-        normalized.contains('nao liquid') ||
-        normalized.contains('pagamento')) {
+    if (const {
+      'parcial',
+      'pagamento parcial',
+      'parcialmente pago',
+      'parcialmente paga',
+      'pago parcialmente',
+      'paga parcialmente',
+      'parcialmente liquidado',
+      'parcialmente liquidada',
+    }.contains(normalized)) {
+      return TuitionPaymentState.partial;
+    }
+    if (const {
+      'pendente',
+      'pagamento pendente',
+      'aberto',
+      'aberta',
+      'por pagar',
+      'nao pago',
+      'nao paga',
+      'nao liquidado',
+      'nao liquidada',
+      'nao regularizado',
+      'nao regularizada',
+      'por liquidar',
+    }.contains(normalized)) {
       return TuitionPaymentState.pending;
     }
-    if (normalized.contains('liquid') ||
-        normalized.contains('pago') ||
-        normalized.contains('paga') ||
-        normalized.contains('regulariz')) {
+    if (const {
+      'pago',
+      'paga',
+      'liquidado',
+      'liquidada',
+      'regularizado',
+      'regularizada',
+      'pagamento efetuado',
+      'pagamento confirmado',
+    }.contains(normalized)) {
       return TuitionPaymentState.paid;
     }
     return TuitionPaymentState.unknown;
@@ -4868,11 +5153,9 @@ class IsepPortalParser {
 
   static String? _maskedReference(String value) {
     final compact = value.replaceAll(RegExp(r'\s+'), '');
-    if (compact.isEmpty) return null;
-    final suffix = compact.length <= 4
-        ? compact
-        : compact.substring(compact.length - 4);
-    return '•••• $suffix';
+    // Never expose the entire value when a malformed short reference arrives.
+    if (!RegExp(r'^\d{5,}$').hasMatch(compact)) return null;
+    return '•••• ${compact.substring(compact.length - 4)}';
   }
 
   static List<String> _splitList(String value) => value
