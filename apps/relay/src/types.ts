@@ -34,6 +34,7 @@ export interface ProcessingClaimRow {
   lease_expires_at: string;
   status: string;
   notion_page_id: string | null;
+  publication_intent?: string | null;
   updated_at: string;
 }
 

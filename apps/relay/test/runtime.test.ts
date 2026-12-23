@@ -24,7 +24,7 @@ describe("real Worker and D1", () => {
       modules: true,
       scriptPath: "dist/entrypoint.js",
       compatibilityDate: "2026-09-01",
-      d1Databases: ["DB"],
+      d1Databases: ["DB", "UPGRADE"],
       bindings: { DEVICE_API_TOKEN: bootstrap, FIREFLIES_WEBHOOK_SECRET: "local-test-only" },
       }],
     }));
@@ -42,6 +42,24 @@ describe("real Worker and D1", () => {
     }
   }, 30000);
   afterAll(async () => { await runtime?.dispose(); });
+
+  it("migration 0009 preserves v8 legacy and account canonical claims", async () => {
+    const upgrade = await runtime.getD1Database("UPGRADE");
+    const names = readdirSync("migrations").filter((name) => name.endsWith(".sql")).sort();
+    const apply = async (name: string) => {
+      for (const sql of readFileSync(`migrations/${name}`, "utf8").split(";").filter((sql) => sql.trim())) {
+        await upgrade.prepare(sql).run();
+      }
+    };
+    for (const name of names.filter((name) => name < "0009")) await apply(name);
+    await upgrade.prepare("INSERT INTO relay_device_auth (id,credential_hash,created_at,updated_at) VALUES ('old-device','synthetic','2026','2026')").run();
+    await upgrade.prepare("INSERT INTO processing_claims (fireflies_transcript_id,device_id,lease_expires_at,status,notion_page_id,updated_at) VALUES ('old-recording','old-device','2026','completed','old-page','2026')").run();
+    await upgrade.prepare("INSERT INTO sync_accounts (id,auth_hash,created_at) VALUES ('old-account','synthetic','2026')").run();
+    await upgrade.prepare("INSERT INTO account_processing_claims (account_id,fireflies_transcript_id,device_id,lease_expires_at,status,notion_page_id,updated_at) VALUES ('old-account','old-recording','old-device','2026','completed','old-account-page','2026')").run();
+    await apply(names.find((name)=>name.startsWith("0009"))!);
+    expect(await upgrade.prepare("SELECT status,notion_page_id,publication_intent FROM processing_claims").first()).toEqual({status:"completed",notion_page_id:"old-page",publication_intent:null});
+    expect(await upgrade.prepare("SELECT status,notion_page_id,publication_intent FROM account_processing_claims").first()).toEqual({status:"completed",notion_page_id:"old-account-page",publication_intent:null});
+  });
 
   it("rejects malformed route escapes without a runtime exception", async () => {
     expect((await request("/claims/%ZZ", { method: "POST", headers: headers("device-one") })).status).toBe(400);
@@ -133,6 +151,59 @@ describe("real Worker and D1", () => {
     expect((await request("/claims/lecture-concurrent/complete", {
       method: "POST", headers: headers(loser), body: JSON.stringify({ notionPageId: "page-one" }),
     })).status).toBe(409);
+  });
+
+  it("reserves initial publication exactly once across lease takeover", async () => {
+    const path = "/claims/publication-loss";
+    const intent = "12345678-1234-4234-8234-123456789abc";
+    const different = "12345678-1234-4234-8234-123456789abd";
+    const op = (device: string, action: string, id: string) => request(path + "/publication", {
+      method: "POST", headers: headers(device), body: JSON.stringify({ action, intent: id }),
+    });
+    await request(path, { method: "POST", headers: headers("device-one") });
+    expect(await (await op("device-one", "reserve", intent)).json()).toEqual({ createAllowed: true });
+    expect(await (await op("device-one", "reserve", intent)).json()).toEqual({ createAllowed: false });
+    expect((await op("device-two", "release", intent)).status).toBe(409);
+    expect((await op("device-one", "release", different)).status).toBe(409);
+    await db.prepare("UPDATE processing_claims SET lease_expires_at='2020-01-01' WHERE fireflies_transcript_id=?").bind("publication-loss").run();
+    const old = await request(path, { method: "POST", headers: headers("device-two") });
+    expect((await old.json() as { acquired: boolean }).acquired).toBe(false);
+    expect((await request(path + "/complete", { method: "POST", headers: headers("device-one"),
+      body: JSON.stringify({ notionPageId: "stale-client-page" }) })).status).toBe(409);
+    const guarded = { ...headers("device-two"), "x-classsync-publication-guard": "1" };
+    const takeover = await request(path, { method: "POST", headers: guarded });
+    expect((await takeover.json() as { acquired: boolean }).acquired).toBe(true);
+    expect(await (await op("device-two", "reserve", different)).json()).toEqual({ createAllowed: false });
+    expect((await op("device-one", "release", intent)).status).toBe(409);
+    expect((await request(path + "/complete", { method: "POST", headers: guarded,
+      body: JSON.stringify({ notionPageId: "reconciled-page" }) })).status).toBe(200);
+    expect((await request(path + "/complete", { method: "POST", headers: guarded,
+      body: JSON.stringify({ notionPageId: "reconciled-page" }) })).status).toBe(200);
+    expect((await request(path + "/complete", { method: "POST", headers: guarded,
+      body: JSON.stringify({ notionPageId: "different-page" }) })).status).toBe(409);
+  });
+
+  it("scopes publication reservation to account and permits exact rejected intent release", async () => {
+    const create = async () => {
+      const account = await (await request("/accounts", { method: "POST", headers: { authorization: `Bearer ${bootstrap}` } })).json() as { accountId: string; authSecret: string };
+      return { authorization: `Bearer ${account.authSecret}`, "x-classsync-account-id": account.accountId,
+        "x-classsync-device-id": "account-device", "content-type": "application/json" };
+    };
+    const first = await create();
+    const second = await create();
+    const path = "/account/claims/identical-recording";
+    const intent = "12345678-1234-4234-8234-123456789abc";
+    const op = (accountHeaders: typeof first, action: string) => request(path + "/publication", {
+      method: "POST", headers: accountHeaders, body: JSON.stringify({ action, intent }),
+    });
+    await request(path, { method: "POST", headers: first });
+    expect(await (await op(first, "reserve")).json()).toEqual({ createAllowed: true });
+    expect((await op(second, "release")).status).toBe(409);
+    await request(path, { method: "POST", headers: second });
+    expect(await (await op(second, "reserve")).json()).toEqual({ createAllowed: true });
+    expect(await (await op(first, "release")).json()).toEqual({ released: true });
+    expect(await (await op(first, "reserve")).json()).toEqual({ createAllowed: true });
+    expect(await (await op(second, "reserve")).json()).toEqual({ createAllowed: false });
   });
 
   it("rejects empty completion page IDs", async () => {
