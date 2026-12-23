@@ -90,6 +90,138 @@ void main() {
     expect(values, isEmpty);
   });
 
+  group('attendance and timetable completeness (#119)', () {
+    const source = 'https://portal.isep.ipp.pt/intranet/timetable';
+    const slot =
+        '<div data-id="slot-1" data-start="2026-09-14T09:00:00" '
+        'data-end="2026-09-14T10:00:00" data-subject-code="SYN" '
+        'data-subject="Synthetic class" data-type="TP"></div>';
+    const item = """{'start': new Date(2026,8,14,9,0),
+       'end': new Date(2026,8,14,10,0), 'title':'Synthetic TP',
+       'body':'A room [1] and {note}', 'footer':''}""";
+    String script(String array) =>
+        '<script>function getEventData() '
+        '{ return {events:[$array]}; }</script>';
+    test('a malformed sibling cannot masquerade as a complete week', () {
+      for (final html in [
+        '$slot<div data-id="slot-2" data-start="invalid" '
+            'data-end="2026-09-15T10:00:00" data-subject="Synthetic class"></div>',
+        '$slot<div data-id="slot-2" data-start="2026-09-15T09:00:00" '
+            'data-subject="Synthetic class"></div>',
+        script('$item, error'),
+        script('$item $item'),
+        '$slot${script('')}',
+      ]) {
+        expect(
+          () => parser.parseTimetable(html, sourceUrl: source),
+          throwsA(isA<IntegrationException>()),
+          reason: html,
+        );
+      }
+      expect(
+        parser.parseTimetable(script(item), sourceUrl: source),
+        hasLength(1),
+      );
+    });
+    test(
+      'same external id with contradictory slots is not a verified week',
+      () {
+        expect(
+          () => parser.parseTimetable(
+            '$slot${slot.replaceFirst('10:00:00', '11:00:00')}',
+            sourceUrl: source,
+          ),
+          throwsA(isA<IntegrationException>()),
+        );
+      },
+    );
+    test('recurring row IDs are distinct across dated occurrences', () {
+      final values = parser.parseTimetable(
+        '$slot${slot.replaceAll('2026-09-14', '2026-09-21')}',
+        sourceUrl: source,
+      );
+      expect(values, hasLength(2));
+      expect(values.map((v) => v.externalId).toSet(), hasLength(2));
+    });
+    test('simultaneous same-title course editions are distinct', () {
+      final a = _fixture('timetable_script');
+      final b = a.replaceFirst('id=85433', 'id=85434');
+      final values = parser.parseTimetable('$a$b', sourceUrl: source);
+      expect(values.map((row) => row.portalSubjectId).toSet(), {
+        '85433',
+        '85434',
+      });
+      expect(values.map((row) => row.externalId).toSet(), hasLength(2));
+    });
+    Map<String, Object?> course(
+      int edition,
+      List<Map<String, Object?>> types,
+    ) => {
+      'CDE': edition,
+      'Name': 'Synthetic class',
+      'FaltasEmHoras': false,
+      'TiposAula': types,
+    };
+    Map<String, Object?> type(
+      String id,
+      int group,
+      int count, {
+      int? planned,
+    }) => {
+      'Id': id,
+      'CDET': group,
+      'ResumoFaltas': {'Numero': count},
+      'AulasPrevistas': ?planned,
+    };
+    List<AbsenceSummary> attendance(List<Map<String, Object?>> courses) =>
+        parser.parseAttendanceData(
+          {
+            'PeriodosLetivos': [
+              {'Name': '1.º Semestre', 'UCs': courses},
+            ],
+          },
+          sourceUrl: source,
+          academicYear: '2026/2027',
+        );
+    test('same-name course editions never overwrite attendance', () {
+      final rows = attendance([
+        course(91, [type('TP', 1, 0)]),
+        course(92, [type('TP', 2, 1)]),
+      ]);
+      expect(rows.map((row) => row.subjectCode).toSet(), {'91', '92'});
+      expect(rows.map((row) => row.id).toSet(), hasLength(2));
+    });
+    test(
+      'duplicated attendance group never double counts a recorded absence',
+      () {
+        final group = type('TP', 1, 1);
+        expect(
+          () => attendance([
+            course(91, [group, group]),
+          ]),
+          throwsA(isA<IntegrationException>()),
+        );
+      },
+    );
+    test('known nonattendance Id cannot be relabelled TC', () {
+      final row = attendance([
+        course(91, [
+          {...type('T', 1, 1), 'Sigla': 'TC'},
+        ]),
+      ]).single;
+      expect(row.absences, 1);
+      expect(row.byType, isEmpty);
+    });
+    test('recorded count is independent of contradictory planned value', () {
+      final row = attendance([
+        course(91, [type('TC', 1, 5, planned: 3)]),
+      ]).single.byType.single;
+      expect(row.missedClasses, 5);
+      expect(row.plannedClasses, isNull);
+      expect(row.limit, isNull);
+    });
+  });
+
   test('keeps schedule separate from registration proof', () {
     final values = parser.parseExams(
       _fixture('exams'),
@@ -857,9 +989,11 @@ void main() {
               String type, [
               bool cancelled = false,
               int id = 99,
+              String startTime = '10:00:00',
+              String endTime = '11:00:00',
             ]) =>
-                '<div data-id="$tag" data-start="2026-09-${(day + delta).toString().padLeft(2, '0')}T10:00:00" '
-                'data-end="2026-09-${(day + delta).toString().padLeft(2, '0')}T11:00:00" '
+                '<div data-id="$tag" data-start="2026-09-${(day + delta).toString().padLeft(2, '0')}T$startTime" '
+                'data-end="2026-09-${(day + delta).toString().padLeft(2, '0')}T$endTime" '
                 'data-subject-code="$id" data-subject="Synthetic class" '
                 'data-type="$type" data-cancelled="$cancelled"></div>';
             body = jsonEncode({
@@ -869,7 +1003,20 @@ void main() {
                 if (index == 2) slot('copy', 1, 'PL'),
                 if (index == 2) slot('wrong-edition', 2, 'PL', false, 100),
                 if (index == 3) slot('cancelled', 1, 'PL', true),
-                if (index == 3) slot('make-up', 2, 'PL'),
+                if (index == 3)
+                  slot(
+                    'make-up',
+                    2,
+                    weekMode == 'makeup' ? 'PL reposição' : 'PL',
+                  ),
+                if (weekMode == 'overlap' && index == 2)
+                  slot('overlap', 1, 'PL', false, 99, '10:30:00', '11:30:00'),
+                if (weekMode == 'unknown' && index == 2)
+                  slot('unknown', 3, 'Unknown category'),
+                if (weekMode == 'theory' && index == 2) slot('theory', 3, 'T'),
+                if (weekMode == 'tc' && index == 1) slot('field1', 3, 'TC'),
+                if (weekMode == 'tc' && index == 3) slot('field2', 3, 'TC'),
+                if (weekMode == 'tc' && index == 3) slot('field3', 4, 'TC'),
               ].join(),
             });
             if (index == 2 && (weekMode == 'bad' || weekMode == 'empty')) {
@@ -974,6 +1121,32 @@ void main() {
         mode == 'empty' ? [2, 2] : [null, null],
         reason: mode,
       );
+    }
+    for (final mode in ['makeup', 'overlap', 'tc', 'unknown', 'theory']) {
+      prior.clear();
+      weekMode = mode;
+      final result = (await client.getAbsences(estimateTotals: true)).single;
+      final plans = {
+        for (final row in result.byType) row.type: row.plannedClasses,
+      };
+      expect(
+        plans[AttendanceLessonType.theoreticalPractical],
+        mode == 'unknown' ? null : 3,
+        reason: mode,
+      );
+      expect(
+        plans[AttendanceLessonType.laboratory],
+        mode == 'overlap' || mode == 'unknown' ? null : 3,
+        reason: mode,
+      );
+      if (mode == 'tc') {
+        final field = result.byType.singleWhere(
+          (r) => r.type == AttendanceLessonType.field,
+        );
+        expect(field.plannedClasses, 3);
+        expect(field.limit, 1);
+        expect(field.missedClasses, isNull);
+      }
     }
     defaultRoute = true;
     weekMode = 'ordinary';
@@ -1689,6 +1862,7 @@ void main() {
   test('loads the requested timetable week and four weeks forward', () async {
     var authenticated = false;
     var weekIndex = 0;
+    var firstWeek = DateTime(2026, 9, 14);
     final requestedDates = <String>[];
     final dio = Dio(
       BaseOptions(baseUrl: 'https://portal.isep.ipp.pt/intranet/'),
@@ -1718,10 +1892,10 @@ void main() {
           }
           if (path.endsWith('/mudar_semana')) {
             final start = DateTime(
-              2026,
-              9,
-              14,
-            ).add(Duration(days: weekIndex * 7));
+              firstWeek.year,
+              firstWeek.month,
+              firstWeek.day + weekIndex * 7,
+            );
             final script =
                 '''<script>function getEventData() { return { events: [{
               'start': new Date(${start.year},${start.month - 1},${start.day},9,10),
@@ -1774,6 +1948,28 @@ void main() {
       'Mon Oct 05 2026',
       'Mon Oct 12 2026',
     ]);
+    requestedDates.clear();
+    weekIndex = 0;
+    firstWeek = DateTime(2026, 10, 19);
+    expect(
+      await client.getTimetable(from: DateTime(2026, 10, 21), weeks: 5),
+      hasLength(5),
+    );
+    expect(requestedDates, [
+      'Mon Oct 19 2026',
+      'Mon Oct 26 2026',
+      'Mon Nov 02 2026',
+      'Mon Nov 09 2026',
+      'Mon Nov 16 2026',
+    ]);
+    requestedDates.clear();
+    weekIndex = 0;
+    firstWeek = DateTime(2027, 3, 22);
+    expect(
+      await client.getTimetable(from: DateTime(2027, 3, 28), weeks: 2),
+      hasLength(2),
+    );
+    expect(requestedDates, ['Mon Mar 22 2027', 'Mon Mar 29 2027']);
   });
 
   test(
