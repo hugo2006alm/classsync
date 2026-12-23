@@ -608,6 +608,68 @@ void main() {
     },
   );
 
+  test(
+    'verified timetable is retained offline on a semester rollover',
+    () async {
+      var online = true;
+      service = AcademicSyncService(
+        database: database,
+        credentials: credentials,
+        portal: portal,
+        moodle: moodle,
+        notifications: notifications,
+        networkAvailable: () => online,
+      );
+      final oldWeek = DateTime(2026, 12, 28);
+      final newWeek = DateTime(2027, 1, 4);
+      portal.timetableFixture = [
+        TimetableSlot(
+          externalId: 'old-slot',
+          subjectCode: 'SYN',
+          subjectName: 'Synthetic module',
+          start: DateTime(2026, 12, 29, 9),
+          end: DateTime(2026, 12, 29, 10),
+        ),
+      ];
+      Future<AcademicSyncResult> load(DateTime week, {bool force = true}) =>
+          service.synchronize(
+            onlyStages: {'timetable'},
+            timetableFrom: week,
+            force: force,
+          );
+      await load(oldWeek);
+      final verified = await database.readCursor(academicWeekKey(oldWeek));
+      expect(verified, isNotNull);
+      portal.timetableFails = true;
+      expect((await load(oldWeek)).errors, isNotEmpty);
+      expect(await database.readCursor(academicWeekKey(oldWeek)), verified);
+      final requestCount = portal.requests.length;
+      online = false;
+      await load(newWeek, force: false);
+      expect(portal.requests.length, requestCount);
+      expect(await database.readCursor(academicWeekKey(newWeek)), isNull);
+      expect(
+        (await database.readAcademicRecords(
+          kind: AcademicRecordKind.timetable,
+        )).single.externalId,
+        'old-slot',
+      );
+      online = true;
+      portal.timetableFails = false;
+      portal.timetableFixture = [];
+      await load(newWeek);
+      expect(portal.timetableFrom, newWeek);
+      expect(portal.timetableWeeks, 1);
+      expect(await database.readCursor(academicWeekKey(newWeek)), isNotNull);
+      expect(
+        (await database.readAcademicRecords(
+          kind: AcademicRecordKind.timetable,
+        )).single.externalId,
+        'old-slot',
+      );
+    },
+  );
+
   test('identical overlapping refreshes share one network request', () async {
     portal.timetableGate = Completer<void>();
     final week = DateTime(2026, 12, 14);
@@ -1069,6 +1131,70 @@ void main() {
   );
 
   test(
+    'a failed explicit plan recheck does not reaffirm a stale plan',
+    () async {
+      portal.aggregateAttendance = true;
+      await service.synchronize(onlyStages: {'absences'});
+      portal.planAvailable = false;
+      await service.synchronize(onlyStages: {'absences'});
+      final cached = (await database.readAcademicRecords(
+        kind: AcademicRecordKind.absence,
+      )).single;
+      final row = AbsenceSummary.fromJson(cached.payload).byType.single;
+      expect(row.missedClasses, 3);
+      expect(row.plannedClasses, isNull);
+      expect(cached.payload['attendancePlanCheckedAt'], isNull);
+      expect(
+        await database.readCursor('academic_incomplete_attendancePlan'),
+        isNotNull,
+      );
+    },
+  );
+
+  test('old attendance IDs migrate only a same-edition proven plan', () async {
+    portal.aggregateAttendance = true;
+    await service.synchronize(onlyStages: {'absences'});
+    final original = (await database.readAcademicRecords(
+      kind: AcademicRecordKind.absence,
+    )).single;
+    portal.attendanceId = 'attendance-1:991';
+    await service.synchronize(onlyStages: {'absences', 'grades'});
+    final updated = (await database.readAcademicRecords(
+      kind: AcademicRecordKind.absence,
+    )).single;
+    expect(updated.externalId, 'attendance-1:991');
+    expect(
+      AbsenceSummary.fromJson(updated.payload).byType.single.plannedClasses,
+      14,
+    );
+    expect(
+      AbsenceSummary.fromJson(updated.payload).byType.single.missedClasses,
+      isNull,
+    );
+    expect(
+      updated.payload['attendancePlanCheckedAt'],
+      original.payload['attendancePlanCheckedAt'],
+    );
+  });
+
+  test('semester rollover never inherits a prior term denominator', () async {
+    portal.aggregateAttendance = true;
+    await service.synchronize(onlyStages: {'absences'});
+    portal.attendancePeriod = '2';
+    await service.synchronize(onlyStages: {'absences', 'grades'});
+    final cached = (await database.readAcademicRecords(
+      kind: AcademicRecordKind.absence,
+    )).single;
+    expect(AbsenceSummary.fromJson(cached.payload).byType, isEmpty);
+    expect(cached.payload['attendancePlanCheckedAt'], isNull);
+  });
+
+  test('week keys use calendar days across a daylight saving transition', () {
+    expect(academicWeekKey(DateTime(2026, 10, 26)), 'academic_week_2026_10_26');
+    expect(academicWeekKey(DateTime(2027, 3, 28)), 'academic_week_2027_3_22');
+  });
+
+  test(
     'Moodle mark updates one assignment and disappears only after a verified withdrawal',
     () async {
       Future<List<AcademicRecord>> rows() => database.readAcademicRecords(
@@ -1263,8 +1389,13 @@ class _FakePortal implements PortalAdapter {
   final requests = <String>[];
   final timetableStarted = Completer<void>();
   bool timetableExam = false;
+  bool timetableFails = false;
+  List<TimetableSlot>? timetableFixture;
   List<EvaluationEvent>? examFixture;
   bool aggregateAttendance = false;
+  bool planAvailable = true;
+  String attendancePeriod = '1';
+  String attendanceId = 'attendance-1';
   Completer<void>? timetableGate;
   DateTime? timetableFrom;
   int? timetableWeeks;
@@ -1330,6 +1461,15 @@ class _FakePortal implements PortalAdapter {
     timetableWeeks = weeks;
     if (!timetableStarted.isCompleted) timetableStarted.complete();
     await timetableGate?.future;
+    if (timetableFails) {
+      throw const IntegrationException(
+        integration: 'fixture',
+        code: 'fixture_unverified_week',
+        userMessage: 'Synthetic unverified week',
+        retryable: false,
+      );
+    }
+    if (timetableFixture != null) return timetableFixture!;
     if (emptyWeek) return [];
     return [
       TimetableSlot(
@@ -1503,15 +1643,22 @@ class _FakePortal implements PortalAdapter {
   }) async => aggregateAttendance
       ? [
           AbsenceSummary(
-            id: 'attendance-1',
+            id: attendanceId,
             subjectName: 'Synthetic module',
             subjectCode: '991',
             academicYear: '2026/2027',
-            teachingPeriod: '1',
+            teachingPeriod: attendancePeriod,
             absences: 2,
             sourceUrl:
                 'https://portal.isep.ipp.pt/intranet/areapessoal/estudante.aspx',
-            byType: estimateTotals
+            byType: estimateTotals && !planAvailable
+                ? const [
+                    AttendanceByType(
+                      type: AttendanceLessonType.laboratory,
+                      missedClasses: 3,
+                    ),
+                  ]
+                : estimateTotals
                 ? const [
                     AttendanceByType(
                       type: AttendanceLessonType.laboratory,

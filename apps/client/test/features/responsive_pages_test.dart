@@ -909,7 +909,9 @@ void main() {
     },
   );
 
-  testWidgets('absences display independent PL/TP term limits', (tester) async {
+  testWidgets('absences display independent PL/TP/TC term limits', (
+    tester,
+  ) async {
     _useDesktopViewport(tester);
     const absence = AbsenceSummary(
       id: 'so:2026',
@@ -978,7 +980,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('PL · 14 planned lessons'), findsOneWidget);
     expect(find.text('TP · 12 planned lessons'), findsOneWidget);
-    expect(find.text('Field · 9 planned lessons'), findsOneWidget);
+    expect(find.text('TC · 9 planned lessons'), findsOneWidget);
+    expect(find.text('Field · 9 planned lessons'), findsNothing);
     expect(find.textContaining('TP + PL'), findsNothing);
     expect(tester.takeException(), isNull);
     await _disposeApp(tester);

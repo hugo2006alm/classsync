@@ -162,7 +162,7 @@ enum AttendanceLessonType {
   String get label => switch (this) {
     theoreticalPractical => 'TP',
     laboratory => 'PL',
-    field => 'Field',
+    field => 'TC',
   };
 }
 

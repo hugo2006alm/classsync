@@ -258,13 +258,13 @@ class IsepPortalClient implements PortalAdapter {
       final start = DateTime(
         from.year,
         from.month,
-        from.day,
-      ).subtract(Duration(days: from.weekday - DateTime.monday));
+        from.day - (from.weekday - DateTime.monday),
+      );
       final values = <String, TimetableSlot>{};
       for (var index = 0; index < weeks; index++) {
         final week = await _timetableWeek(
           page,
-          start.add(Duration(days: index * 7)),
+          DateTime(start.year, start.month, start.day + index * 7),
         );
         for (final slot in week) {
           values[slot.externalId] = slot;
@@ -1646,11 +1646,27 @@ class IsepPortalClient implements PortalAdapter {
       if (possible == null) return item;
       final id = _normalize(item.subjectCode ?? '');
       final title = _normalize(item.subjectName);
-      final starts = <AttendanceLessonType, Set<DateTime>>{};
+      final sameTitleIsAmbiguous =
+          values
+              .where(
+                (other) =>
+                    '${_academicYear(other.academicYear)}:${_teachingTerm(other.teachingPeriod)}' ==
+                        key &&
+                    _normalize(other.subjectName) == title,
+              )
+              .length >
+          1;
+      final intervals = <AttendanceLessonType, Set<(DateTime, DateTime)>>{};
       final cancellations = <AttendanceLessonType, Set<DateTime>>{};
+      final uncertainTypes = <AttendanceLessonType>{};
       for (final slot in possible) {
         final type = _attendanceType(slot.lessonType);
-        if (type == null) continue;
+        final editionId = _normalize(slot.portalSubjectId ?? '');
+        if (RegExp(r'^\d+$').hasMatch(id) &&
+            RegExp(r'^\d+$').hasMatch(editionId) &&
+            id != editionId) {
+          continue; // An explicit different edition overrides aliases.
+        }
         final identifiers = [
           slot.portalSubjectId ?? '',
           slot.subjectCode,
@@ -1669,15 +1685,48 @@ class IsepPortalClient implements PortalAdapter {
                 title != _normalize(slot.subjectName))) {
           continue;
         }
-        (slot.cancelled ? cancellations : starts)
-            .putIfAbsent(type, () => <DateTime>{})
-            .add(slot.start);
+        if (type == null) {
+          if (!_knownNonAttendanceType(slot.lessonType) && !slot.cancelled) {
+            // An unrecognized matching session could be any capped type.
+            // Its duration or weekday cannot prove which one.
+            uncertainTypes.addAll(AttendanceLessonType.values);
+          }
+          continue;
+        }
+        if (!exact && sameTitleIsAmbiguous) {
+          uncertainTypes.add(type);
+          continue;
+        }
+        if (slot.cancelled) {
+          cancellations.putIfAbsent(type, () => <DateTime>{}).add(slot.start);
+        } else {
+          intervals.putIfAbsent(type, () => <(DateTime, DateTime)>{}).add((
+            slot.start,
+            slot.end,
+          ));
+        }
       }
       final portions = {for (final row in item.byType) row.type: row};
-      for (final entry in starts.entries) {
-        final planned = entry.value
-            .difference(cancellations[entry.key] ?? const <DateTime>{})
-            .length;
+      for (final entry in intervals.entries) {
+        if (uncertainTypes.contains(entry.key)) continue;
+        final active =
+            entry.value
+                .where(
+                  (interval) =>
+                      !(cancellations[entry.key]?.contains(interval.$1) ??
+                          false),
+                )
+                .toList()
+              ..sort((a, b) => a.$1.compareTo(b.$1));
+        // Exact duplicates were deduplicated. A remaining overlap is not
+        // evidence of two distinct sessions for this personal class/type.
+        // Keep the official numerator but do not claim a denominator.
+        var overlap = false;
+        for (var i = 1; i < active.length; i++) {
+          if (active[i].$1.isBefore(active[i - 1].$2)) overlap = true;
+        }
+        if (overlap) continue;
+        final planned = active.length;
         final row = portions[entry.key] ?? AttendanceByType(type: entry.key);
         if (row.plannedClasses == null &&
             planned > 0 &&
@@ -2416,17 +2465,12 @@ class IsepPortalParser {
         confirmedEmptyWeek = true;
       }
       if (!source.contains('function getEventData()')) continue;
-      final events = RegExp(
-        r'events\s*:\s*\[([\s\S]*?)\]\s*[,}]',
-      ).firstMatch(source);
-      if (events == null) continue;
-      if (events.group(1)!.trim().isEmpty) confirmedEmptyWeek = true;
-      final entries = RegExp(
-        r'\{([\s\S]*?)\}\s*,?',
-      ).allMatches(events.group(1)!);
-      if (entries.length > 500) return _requireParsed([], 'timetable');
-      for (final entry in entries) {
-        final value = entry.group(1)!;
+      final events = RegExp(r'\bevents\s*:\s*\[').firstMatch(source);
+      if (events == null) return _requireParsed([], 'timetable');
+      final entries = _calendarEventObjects(source, events.end);
+      if (entries == null) return _requireParsed([], 'timetable');
+      if (entries.isEmpty) confirmedEmptyWeek = true;
+      for (final value in entries) {
         DateTime? date(String key) {
           final match = RegExp(
             "['\"]$key['\"]\\s*:\\s*new Date\\((\\d{4}),\\s*(\\d{1,2}),\\s*(\\d{1,2}),\\s*(\\d{1,2}),\\s*(\\d{1,2})\\)",
@@ -2549,7 +2593,8 @@ class IsepPortalParser {
         );
         result.add(
           TimetableSlot(
-            externalId: '$subject:${start.toIso8601String()}:${type ?? ''}',
+            externalId:
+                '${type == 'Exame' ? subject : portalSubjectId ?? subject}:${start.toIso8601String()}:${type ?? ''}',
             subjectCode: subject,
             subjectName: subject,
             portalSubjectId: portalSubjectId,
@@ -2569,23 +2614,36 @@ class IsepPortalParser {
           ),
         );
       }
-      if (entries.isEmpty && events.group(1)!.trim().isNotEmpty) {
+    }
+    for (final element in document.querySelectorAll(
+      '[data-start], [data-end]',
+    )) {
+      final attributes = element.attributes;
+      if (!(attributes.containsKey('data-start') &&
+              attributes.containsKey('data-end')) &&
+          !attributes.containsKey('data-subject') &&
+          !attributes.containsKey('data-subject-code')) {
+        continue; // Unrelated page metadata, not a lesson row.
+      }
+      final start = DateTime.tryParse(attributes['data-start'] ?? '');
+      final end = DateTime.tryParse(attributes['data-end'] ?? '');
+      final code = attributes['data-subject-code']?.trim() ?? '';
+      final name = (attributes['data-subject'] ?? element.text).trim();
+      if (start == null ||
+          end == null ||
+          !end.isAfter(start) ||
+          (code.isEmpty && name.isEmpty)) {
         return _requireParsed([], 'timetable');
       }
-    }
-    for (final element in document.querySelectorAll('[data-start][data-end]')) {
-      final start = DateTime.tryParse(element.attributes['data-start'] ?? '');
-      final end = DateTime.tryParse(element.attributes['data-end'] ?? '');
-      if (start == null || end == null || !end.isAfter(start)) continue;
-      final code = element.attributes['data-subject-code'] ?? '';
-      final name = element.attributes['data-subject'] ?? element.text.trim();
       result.add(
         TimetableSlot(
           externalId:
-              element.attributes['data-id'] ??
-              '$code:${start.toIso8601String()}',
+              attributes['data-exceptional'] == 'true' &&
+                  attributes['data-id'] != null
+              ? attributes['data-id']!
+              : '${attributes['data-id'] ?? code.ifEmpty(name)}:${start.toIso8601String()}:${attributes['data-type'] ?? ''}',
           subjectCode: code,
-          subjectName: name,
+          subjectName: name.ifEmpty(code),
           start: start,
           end: end,
           className: element.attributes['data-class'],
@@ -2618,13 +2676,31 @@ class IsepPortalParser {
           start == null ||
           end == null ||
           !end.isAfter(start)) {
+        final timetableSchema =
+            const ['data', 'dia'].any(row.containsKey) &&
+            const ['inicio', 'hora inicio', 'das'].any(row.containsKey) &&
+            const ['fim', 'hora fim', 'ate'].any(row.containsKey) &&
+            const [
+              'unidade curricular',
+              'disciplina',
+              'uc',
+              'codigo',
+              'sigla',
+              'codigo uc',
+            ].any(row.containsKey);
+        if (timetableSchema && row.values.any((value) => value.isNotEmpty)) {
+          return _requireParsed([], 'timetable');
+        }
         continue;
       }
       result.add(
         TimetableSlot(
-          externalId: _value(row, const ['id']).ifEmpty(
-            '$code:${start.toIso8601String()}:${_value(row, const ['tipo', 'tipo aula'])}',
-          ),
+          externalId:
+              _normalize(_value(row, const ['excecional', 'excepcional'])) ==
+                      'sim' &&
+                  _value(row, const ['id']).isNotEmpty
+              ? _value(row, const ['id'])
+              : '${_value(row, const ['id']).ifEmpty(code.ifEmpty(name))}:${start.toIso8601String()}:${_value(row, const ['tipo', 'tipo aula'])}',
           subjectCode: code,
           subjectName: name.ifEmpty(code),
           start: start,
@@ -2637,18 +2713,91 @@ class IsepPortalParser {
           exceptional:
               _normalize(_value(row, const ['excecional', 'excepcional'])) ==
               'sim',
+          cancelled:
+              _cancelledLesson(_value(row, const ['tipo', 'tipo aula'])) ||
+              _cancelledLesson(_value(row, const ['estado', 'situacao'])),
         ),
       );
     }
-    if (result.isEmpty && confirmedEmptyWeek) return const [];
+    if (confirmedEmptyWeek) {
+      if (result.isEmpty) return const [];
+      return _requireParsed(
+        [],
+        'timetable',
+      ); // Contradictory empty and populated response.
+    }
     final distinct = <String, TimetableSlot>{};
     for (final item in result) {
       final original = distinct[item.externalId];
+      if (original != null &&
+          (original.start != item.start ||
+              original.end != item.end ||
+              original.subjectCode != item.subjectCode ||
+              original.portalSubjectId != item.portalSubjectId ||
+              original.lessonType != item.lessonType ||
+              original.exceptional != item.exceptional)) {
+        return _requireParsed([], 'timetable');
+      }
       if (original == null || (!original.cancelled && item.cancelled)) {
         distinct[item.externalId] = item;
       }
     }
     return _requireParsed(distinct.values.toList(), 'timetable');
+  }
+
+  /// Read every object in the known event array, accounting for braces and
+  /// brackets inside quoted HTML. Reject missing separators, non-object entries
+  /// and truncated arrays instead of silently accepting the valid subset.
+  static List<String>? _calendarEventObjects(String source, int index) {
+    final entries = <String>[];
+    int skipSpace(int offset) {
+      while (offset < source.length && source[offset].trim().isEmpty) {
+        offset++;
+      }
+      return offset;
+    }
+
+    index = skipSpace(index);
+    while (index < source.length) {
+      if (source[index] == ']') {
+        index = skipSpace(index + 1);
+        return index < source.length &&
+                (source[index] == ',' || source[index] == '}')
+            ? entries
+            : null;
+      }
+      if (entries.length >= 500 || source[index] != '{') return null;
+      final start = ++index;
+      var depth = 1;
+      String? quote;
+      while (index < source.length && depth > 0) {
+        final char = source[index];
+        if (quote != null) {
+          if (char == r'\') {
+            index += 2;
+            continue;
+          }
+          if (char == quote) quote = null;
+        } else if (char == "'" || char == '"') {
+          quote = char;
+        } else if (char == '{') {
+          depth++;
+        } else if (char == '}') {
+          depth--;
+        }
+        index++;
+      }
+      if (depth != 0 || quote != null) return null;
+      entries.add(source.substring(start, index - 1));
+      index = skipSpace(index);
+      if (index >= source.length) return null;
+      if (source[index] == ',') {
+        index = skipSpace(index + 1);
+      } else if (source[index] != ']') {
+        return null;
+      }
+    }
+    return null;
   }
 
   static Element? _firstTitledLink(
@@ -3732,6 +3881,7 @@ class IsepPortalParser {
 
     final root = object(data);
     final result = <AbsenceSummary>[];
+    final subjectIds = <String>{};
     for (final period in objects(root['PeriodosLetivos'])) {
       final periodName = period['Name']?.toString() ?? '';
       for (final subject in objects(period['UCs'])) {
@@ -3744,6 +3894,27 @@ class IsepPortalParser {
           subject['TiposAula'] ?? (measuredInHours ? const [] : null),
         );
         if (!measuredInHours && lessonTypes.isEmpty) throw unknownAttendance;
+        // CDET is the official group identity. A repeated row is an
+        // incomplete/contradictory source, not a second attendance count.
+        final groups = <String>{};
+        for (final type in lessonTypes) {
+          final group = '${type['CDET'] ?? ''}'.trim();
+          final key = group.isEmpty
+              ? 'payload:${jsonEncode(type)}'
+              : 'group:$group';
+          if (!groups.add(key)) throw unknownAttendance;
+        }
+        final edition = '${subject['CDE'] ?? ''}'.trim();
+        final subjectId = [
+          _normalize(name),
+          _normalize(academicYear ?? ''),
+          _normalize(periodName),
+          if (edition.isNotEmpty) edition,
+        ].join(':');
+        final editionKey = edition.isNotEmpty
+            ? '${_normalize(periodName)}:$edition'
+            : subjectId;
+        if (!subjectIds.add(editionKey)) throw unknownAttendance;
         double absences;
         double? total;
         if (measuredInHours) {
@@ -3782,6 +3953,7 @@ class IsepPortalParser {
                   'NumeroAulasPrevistas',
                 ]);
         }
+        if (total != null && total < absences) total = null;
         final portions = <AttendanceLessonType, AttendanceByType>{};
         final duplicates = <AttendanceLessonType>{};
         for (final type in lessonTypes) {
@@ -3798,6 +3970,16 @@ class IsepPortalParser {
             _ => null,
           };
           if (identifiedType != null) labels.add(identifiedType);
+          if (id is String &&
+              const {
+                'T',
+                'OT',
+                'S',
+                'E',
+                'O',
+              }.contains(id.trim().toUpperCase())) {
+            continue; // Known non-capped type cannot be relabelled by an alias.
+          }
           for (final field in const [
             'Sigla',
             'Tipo',
@@ -3852,7 +4034,8 @@ class IsepPortalParser {
             plannedClasses:
                 planned != null &&
                     planned > 0 &&
-                    planned == planned.roundToDouble()
+                    planned == planned.roundToDouble() &&
+                    (missed == null || planned >= missed)
                 ? planned.toInt()
                 : null,
             missedHours: numeric(summary, const ['Horas']),
@@ -3863,11 +4046,7 @@ class IsepPortalParser {
         }
         result.add(
           AbsenceSummary(
-            id: [
-              _normalize(name),
-              _normalize(academicYear ?? ''),
-              _normalize(periodName),
-            ].join(':'),
+            id: subjectId,
             subjectName: name,
             subjectCode: subject['CDE']?.toString(),
             absences: absences,
@@ -4648,7 +4827,9 @@ String? _nullable(String value) => value.trim().isEmpty ? null : value.trim();
 AttendanceLessonType? _attendanceType(String? value) {
   final text = _normalize(value ?? '')
       .replaceAll(
-        RegExp(r'\b(cancelada|cancelado|cancelled|anulada|anulado)\b'),
+        RegExp(
+          r'\b(cancelada|cancelado|cancelled|anulada|anulado|reposicao|makeup)\b',
+        ),
         '',
       )
       .trim();
@@ -4671,6 +4852,26 @@ AttendanceLessonType? _attendanceType(String? value) {
     _ => null,
   };
 }
+
+bool _knownNonAttendanceType(String? value) => const {
+  't',
+  'teorica',
+  'teoricas',
+  'teorico',
+  'teoricos',
+  'ot',
+  'orientacao tutorial',
+  's',
+  'seminario',
+  'seminarios',
+  'e',
+  'estagio',
+  'o',
+  'outra',
+  'outras',
+  'outro',
+  'outros',
+}.contains(_normalize(value ?? ''));
 
 bool _cancelledLesson(String label) => RegExp(
   r'\b(cancelada|cancelado|cancelled|anulada|anulado)\b',

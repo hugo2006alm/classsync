@@ -170,10 +170,15 @@ requests so its next pending stage moves first without cancelling in-flight
 work. A timetable refresh calls Portal's read-only calendar methods for the
 selected week and the following four weeks during full sync. Navigating to a
 missing week requests only that week; successful empty weeks are cached too.
-The section shows its own saved verification time, not another week's time. Portal's JavaScript date rollover at month
-boundaries is parsed with bounded JavaScript-compatible semantics.
+The section shows its own saved verification time, not another week's time.
+Week boundaries and navigation use civil calendar dates (including daylight
+saving changes), not elapsed 168-hour durations. Portal's JavaScript date
+rollover at month boundaries is parsed with bounded JavaScript-compatible
+semantics. A recognized empty week is valid; malformed sibling events,
+contradictory empty/populated data, inconsistent occurrence IDs and unverified
+week dates are not. A failed read does not replace the saved week.
 
-Attendance keeps TP, PL and field classes separate. Under article 10(2)(b) of
+Attendance keeps TP, PL and TC (field classes) separate. Under article 10(2)(b) of
 the [ISEP Assessment Regulation](https://www.isep.ipp.pt/files/Regulamentos_DAC/Regulamento_1024-2021_Regulamento_Avaliacao_ISEP.pdf#page=5),
 the standard limit is floor(full semester classes / 3) **for each** type, not a
 pooled total or a percentage of classes elapsed. A student at exactly one third
@@ -183,18 +188,28 @@ matching academic year and semester in the enrolled student's personal
 timetable. A dated semester row on the official calendar bounds the search even
 when its teaching blocks are separate rows; exam-only rows do not establish a
 semester. Exact edition/type matching, duplicate slots, explicit
-cancellations and make-up sessions are treated separately. Weeks and subject
-mappings that cannot be confirmed do not produce an allowance, nor do hours
+cancellations and make-up sessions are treated separately. Exact duplicates
+count once; unresolved overlapping intervals of the same course/type and
+ambiguous course editions or unknown class types do not produce a timetable
+allowance. Independent explicit Portal plans remain authoritative when
+consistent with recorded counts. Weeks and subject mappings that cannot be
+confirmed do not produce an allowance, nor do hours
 without a verifiable number of classes. Even when SERAA only supplies aggregate
 absences, the app still obtains per-type plans and caps from the personal
 timetable; it never distributes the aggregate across types. The official Ficha do Aluno labels each
 SERAA lesson-type row with its `Id` (when explicitly `TP`, `PL`, or
 `TC`). The corresponding `ResumoFaltas.Numero` is the absence count;
 late arrivals and excused absences shown separately are not added to it.
-`CDET`, unknown or contradictory category labels cannot establish counts.
-Incomplete plans
-can retry when the section is revisited after 15 minutes. Full plans use a
-24-hour interval unless the user explicitly refreshes Absences.
+`CDET`, unknown or contradictory category labels cannot establish counts;
+repeated official group rows are rejected rather than summed. Same-name course
+editions retain separate records. Ordinary aggregate refreshes may retain the
+proven same-edition, same-term plan for up to seven days, but never borrow an
+old missed count. A requested full plan recheck that cannot reconfirm a
+denominator shows it as unknown while retaining newly verified official counts;
+a failed official attendance source read retains the previous saved record
+with its original verification time. Incomplete plans can retry when the
+section is revisited after 15 minutes. Full plans use a 24-hour interval unless
+the user explicitly refreshes Absences. See [the read-only QA checklist](qa-0.5-attendance.md).
 
 When the full exam calendar is not exposed or its layout cannot be verified,
 ClassSync combines dated personal timetable exams and dates from the official

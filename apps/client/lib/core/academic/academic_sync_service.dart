@@ -1127,7 +1127,20 @@ class AcademicSyncService implements AcademicHubActions {
                 );
               }).toList();
           final records = values.map((item) {
-            final old = prior[item.id];
+            // v0.4.x keys did not include the edition. Reuse an old plan
+            // only if all of its identity fields still agree, including term.
+            final legacyMatches = item.subjectCode?.isNotEmpty == true
+                ? prior.values.where((record) {
+                    final old = AbsenceSummary.fromJson(record.payload);
+                    return old.subjectCode == item.subjectCode &&
+                        old.academicYear == item.academicYear &&
+                        old.teachingPeriod == item.teachingPeriod &&
+                        old.sourceUrl == item.sourceUrl;
+                  }).toList()
+                : const <AcademicRecord>[];
+            final old =
+                prior[item.id] ??
+                (legacyMatches.length == 1 ? legacyMatches.single : null);
             final saved = old == null
                 ? null
                 : AbsenceSummary.fromJson(old.payload);
@@ -1138,6 +1151,7 @@ class AcademicSyncService implements AcademicHubActions {
                       ) ??
                       old.syncedAt;
             final preserve =
+                !refreshPlans &&
                 item.totalPlannedClasses == null &&
                 item.tpPlPlannedClasses == null &&
                 saved != null &&
@@ -1147,6 +1161,8 @@ class AcademicSyncService implements AcademicHubActions {
                     saved.tpPlPlannedClasses != null) &&
                 item.academicYear?.isNotEmpty == true &&
                 item.academicYear == saved.academicYear &&
+                item.teachingPeriod?.isNotEmpty == true &&
+                item.teachingPeriod == saved.teachingPeriod &&
                 item.subjectCode?.isNotEmpty == true &&
                 item.subjectCode == saved.subjectCode &&
                 item.measuredInHours == saved.measuredInHours &&
@@ -1166,8 +1182,10 @@ class AcademicSyncService implements AcademicHubActions {
                 item.teachingPeriod == saved.teachingPeriod &&
                 item.subjectCode?.isNotEmpty == true &&
                 item.subjectCode == saved.subjectCode &&
+                item.measuredInHours == saved.measuredInHours &&
                 item.sourceUrl == saved.sourceUrl;
             final freshPlan =
+                !refreshPlans &&
                 sameEdition &&
                 planChecked != null &&
                 now.difference(planChecked) < const Duration(days: 7);
@@ -2473,5 +2491,9 @@ String academicWeekKey(DateTime value) {
 
 DateTime _academicWeekStart(DateTime value) {
   final local = DateTime(value.year, value.month, value.day);
-  return local.subtract(Duration(days: local.weekday - DateTime.monday));
+  return DateTime(
+    local.year,
+    local.month,
+    local.day - (local.weekday - DateTime.monday),
+  );
 }

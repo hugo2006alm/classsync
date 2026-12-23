@@ -1854,7 +1854,7 @@ class _TimetableSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final end = weekStart.add(const Duration(days: 7));
+    final end = DateTime(weekStart.year, weekStart.month, weekStart.day + 7);
     final slots =
         records
             .where((item) => item.kind == AcademicRecordKind.timetable)
@@ -1877,13 +1877,17 @@ class _TimetableSection extends StatelessWidget {
                 IconButton(
                   tooltip: 'Previous week',
                   onPressed: () => onWeekChanged(
-                    weekStart.subtract(const Duration(days: 7)),
+                    DateTime(
+                      weekStart.year,
+                      weekStart.month,
+                      weekStart.day - 7,
+                    ),
                   ),
                   icon: const Icon(Icons.chevron_left_rounded),
                 ),
                 Expanded(
                   child: Text(
-                    '${DateFormat.MMMd().format(weekStart)} – ${DateFormat.yMMMd().format(end.subtract(const Duration(days: 1)))}',
+                    '${DateFormat.MMMd().format(weekStart)} – ${DateFormat.yMMMd().format(DateTime(end.year, end.month, end.day - 1))}',
                     textAlign: TextAlign.center,
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
@@ -2109,7 +2113,8 @@ class _TimetableAgenda extends StatelessWidget {
     children: [
       for (final day in List.generate(
         7,
-        (index) => weekStart.add(Duration(days: index)),
+        (index) =>
+            DateTime(weekStart.year, weekStart.month, weekStart.day + index),
       ))
         if (slots.any((slot) => _sameDay(slot.start, day))) ...[
           SectionHeader(DateFormat.EEEE().format(day)),
@@ -3566,7 +3571,11 @@ class _MoodleSection extends ConsumerWidget {
 
 DateTime _startOfWeek(DateTime value) {
   final local = DateTime(value.year, value.month, value.day);
-  return local.subtract(Duration(days: local.weekday - DateTime.monday));
+  return DateTime(
+    local.year,
+    local.month,
+    local.day - (local.weekday - DateTime.monday),
+  );
 }
 
 String _minutesLabel(int minutes) =>
