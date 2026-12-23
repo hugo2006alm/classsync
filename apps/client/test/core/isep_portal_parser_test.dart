@@ -274,6 +274,30 @@ void main() {
     );
   });
 
+  test(
+    'generic FUC keeps missing weight unconfirmed rather than dropping the row',
+    () {
+      final result = parser
+          .parseFucFormulas(
+            '<table><tr><th>UC</th><th>Componente</th><th>Peso</th></tr>'
+            '<tr><td>Synthetic module</td><td>Lab</td><td>100%</td></tr>'
+            '<tr><td>Synthetic module</td><td>Exam</td><td></td></tr></table>',
+            sourceUrl: 'https://portal.isep.ipp.pt/fixture',
+          )
+          .single;
+      expect(result.confirmed, isFalse);
+      expect(result.components, hasLength(2));
+      expect(result.components.last.weight, isNull);
+      expect(
+        GradeCalculator.calculate(
+          result.copyWith(confirmed: true),
+          target: 10,
+        ).calculable,
+        isFalse,
+      );
+    },
+  );
+
   test('normalizes decimal grades, weights, and thresholds', () {
     final values = parser.parseGrades(
       _fixture('grades'),
@@ -315,6 +339,27 @@ void main() {
     expect(value.state, ExamRegistrationState.registrationAvailable);
     expect(value.registrationClosesAt, DateTime(2027, 2, 8));
     expect(value.fee, '3 EUR');
+  });
+
+  test('registration does not infer a positive state from ambiguous wording', () {
+    for (final (message, expected) in [
+      ('Inscrição não validada', ExamRegistrationState.unknown),
+      ('Inscrição bloqueada', ExamRegistrationState.unknown),
+      ('Inscrito?', ExamRegistrationState.unknown),
+      ('Inscrição efetuada', ExamRegistrationState.registered),
+      ('Não inscrito', ExamRegistrationState.notRegistered),
+      ('Inscrição por efetuar', ExamRegistrationState.notRegistered),
+    ]) {
+      final result = parser
+          .parseExamRegistrations(
+            '<table><tr><th>ID</th><th>UC</th><th>Época</th><th>Estado</th><th>Data Exame</th></tr>'
+            '<tr><td>synthetic</td><td>Module</td><td>Normal</td><td>$message</td><td>15/01/2027</td></tr></table>',
+            sourceUrl:
+                'https://portal.isep.ipp.pt/intranet/exames/inscricao.aspx',
+          )
+          .single;
+      expect(result.state, expected, reason: message);
+    }
   });
 
   test('normalizes tuition items without retaining full payment references', () {
@@ -1234,6 +1279,89 @@ void main() {
         expect(c.weight, 0.5);
       },
     );
+    test(
+      'decimal NR coursework and EG must agree exactly with published formula',
+      () {
+        final html = _fucGlobalWeightHtml(
+          examRows: _fucGlobalExamRow.replaceFirst('>50<', '>66,7<'),
+          expression: 'CF = M1*0,333 + EG*0,667',
+        ).replaceFirst('value="50" disabled', 'value="33,3" disabled');
+        final result = parser
+            .parseEditionFormulas(
+              html,
+              sourceUrl:
+                  'https://portal.isep.ipp.pt/intranet/education/visualiza_ficha_uc_v10.aspx?cde=12',
+              course: course,
+            )
+            .single;
+        expect(result.components[0].weight, closeTo(.333, 1e-10));
+        expect(result.components[1].weight, closeTo(.667, 1e-10));
+        expect(result.components[0].value, isNull);
+        expect(result.components[1].minimum, 7.5);
+        final calculation = GradeCalculator.calculate(
+          result.copyWith(
+            components: [
+              result.components[0].copyWith(value: 12),
+              result.components[1],
+            ],
+          ),
+          target: 14,
+        );
+        expect(
+          calculation.requiredAverage,
+          closeTo((14 - 12 * .333) / .667, 1e-10),
+        );
+        final malformed = html.replaceFirst('value="7.5"', 'value="NaN"');
+        expect(
+          parser.parseEditionFormulas(
+            malformed,
+            sourceUrl: 'https://portal.isep.ipp.pt/fixture',
+            course: course,
+          ),
+          isEmpty,
+        );
+        final conflicting = html.replaceFirst(
+          'class="right tbmin2"></td>',
+          'class="right tbmin2"><input class="tbmin2" value="12"></td>',
+        );
+        expect(
+          parser.parseEditionFormulas(
+            conflicting,
+            sourceUrl: 'https://portal.isep.ipp.pt/fixture',
+            course: course,
+          ),
+          isEmpty,
+        );
+      },
+    );
+
+    test(
+      'official weights with conflicting, absent or malformed explicit minimum decline',
+      () {
+        List<AssessmentFormula> read(
+          String rows,
+        ) => parser.parseEditionFormulas(
+          '<a id="UcYearEdition1_lnkYearEdition">2026/2027</a>'
+          '<section><h2>Avaliação</h2><table><tr>'
+          '<th>Componente</th><th>Peso</th><th>Nota mínima final</th></tr>$rows</table></section>',
+          sourceUrl: 'https://portal.isep.ipp.pt/fixture',
+          course: course,
+        );
+        expect(
+          read('<tr><td>Lab</td><td>100%</td><td>9,5</td></tr>'),
+          hasLength(1),
+        );
+        for (final invalid in [
+          '<tr><td>Lab</td><td>100%</td><td>21</td></tr>',
+          '<tr><td>Lab</td><td>100%</td><td>unknown</td></tr>',
+          '<tr><td>Lab</td><td>50%</td><td>9,5</td></tr><tr><td>Exam</td><td>50%</td><td>10</td></tr>',
+          '<tr><td>Lab</td><td>100%</td><td>9,5</td></tr><tr><td>Exam</td><td></td><td></td></tr>',
+        ]) {
+          expect(read(invalid), isEmpty, reason: invalid);
+        }
+      },
+    );
+
     test('does not add the exam to a complete coursework scheme', () {
       final components = formulas(courseworkWeight: 100).single.components;
       expect(components.map((e) => e.name), ['M1 - NR']);
@@ -1566,6 +1694,8 @@ void main() {
     var method = 'post';
     var replayRedirect = false;
     var failedSeason = false;
+    var transportFailure = false;
+    var contradictorySeason = false;
     var specialEnabled = false;
     var initialSelection = 'n';
     var formReads = 0;
@@ -1612,7 +1742,7 @@ void main() {
       ''' : ''}
       ${selected == 'e' ? '''
       <table><tr><th>Disciplina</th><th>Época de exame</th><th>Data do exame</th><th>Situação da inscrição</th></tr>
-      <tr><td>Verified special exam</td><td>Época Especial de Setembro</td><td>15/09/2027 09:30</td><td>Inscrição efetuada</td></tr></table>
+      <tr><td>Verified special exam</td><td>${contradictorySeason ? 'Época Normal' : 'Época Especial de Setembro'}</td><td>15/09/2027 09:30</td><td>Inscrição efetuada</td></tr></table>
       ''' : ''}
       </form>
       <form><input type="hidden" name="__VIEWSTATE" value="other form"></form>
@@ -1689,6 +1819,19 @@ void main() {
                 );
                 return;
               }
+              if (transportFailure && data[season] == 'r') {
+                handler.reject(
+                  DioException(
+                    requestOptions: options,
+                    response: Response<dynamic>(
+                      requestOptions: options,
+                      statusCode: 503,
+                    ),
+                    type: DioExceptionType.badResponse,
+                  ),
+                );
+                return;
+              }
               if (failedSeason && data[season] == 'r') {
                 handler.resolve(
                   Response<dynamic>(
@@ -1730,6 +1873,46 @@ void main() {
     expect(registration.examType, 'Época Normal');
     expect(registration.subjectName, 'Synthetic module');
     expect(registration.state, ExamRegistrationState.unknown);
+    transportFailure = true;
+    filters.clear();
+    await connect();
+    await expectLater(
+      client.getExamRegistrations(),
+      throwsA(
+        isA<PartialExamRegistrationRead>()
+            .having((error) => error.statusCode, 'status', 503)
+            .having(
+              (error) => error.registrations.single.examType,
+              'last verified season',
+              'Época Normal',
+            )
+            .having(
+              (error) => error.registrations.single.sourceUrl,
+              'source',
+              contains('/intranet/exames/inscricao.aspx'),
+            ),
+      ),
+    );
+    expect(filters, ['r']);
+    transportFailure = false;
+    specialEnabled = true;
+    contradictorySeason = true;
+    filters.clear();
+    await connect();
+    await expectLater(
+      client.getExamRegistrations(),
+      throwsA(
+        isA<PartialExamRegistrationRead>().having(
+          (error) => error.registrations.single.examType,
+          'only verified season',
+          'Época Normal',
+        ),
+      ),
+    );
+    contradictorySeason = false;
+    specialEnabled = false;
+    filters.clear();
+    await connect();
     hasGrid = false;
     await expectLater(
       client.getExamRegistrations(),
@@ -2116,6 +2299,66 @@ void main() {
         ),
       );
       expect(requestedHosts, everyElement('portal.isep.ipp.pt'));
+    },
+  );
+
+  test(
+    'conflicting duplicate registration IDs are partial evidence, not last-write-wins',
+    () async {
+      var conflicting = false;
+      final dio = Dio(
+        BaseOptions(baseUrl: 'https://portal.isep.ipp.pt/intranet/'),
+      );
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            final path = options.uri.path;
+            if (path == '/intranet/exames/inscricao.aspx') {
+              expect(options.method, 'GET');
+              handler.resolve(
+                _htmlResponse(
+                  options,
+                  '<table><tr><th>ID</th><th>UC</th><th>Época</th><th>Estado Inscrição</th></tr>'
+                  '<tr><td>shared</td><td>Module A</td><td>Normal</td><td>Inscrito</td></tr>'
+                  '${conflicting ? '<tr><td>shared</td><td>Module A</td><td>Recurso</td><td>Não inscrito</td></tr>' : '<tr><td>shared</td><td>Module A</td><td>Normal</td><td>Inscrito</td></tr>'}'
+                  '<tr><td>unrelated</td><td>Module B</td><td>Especial</td><td>Inscrito</td></tr></table>',
+                ),
+              );
+            } else {
+              handler.resolve(
+                _htmlResponse(
+                  options,
+                  options.method == 'POST'
+                      ? '<span id="CurrentUser">Synthetic learner</span>'
+                      : '<input id="ContentPlaceHolderMain_txtLoginISEP">',
+                ),
+              );
+            }
+          },
+        ),
+      );
+      final client = IsepPortalClient(
+        dio: dio,
+        parser: const StrictIsepPortalParser(),
+      );
+      await client.authenticate(
+        const PortalCredentials(username: 'fixture', password: 'fixture'),
+      );
+      expect((await client.getExamRegistrations()).map((r) => r.externalId), [
+        'shared',
+        'unrelated',
+      ]);
+      conflicting = true;
+      await expectLater(
+        client.getExamRegistrations(),
+        throwsA(
+          isA<PartialExamRegistrationRead>().having(
+            (e) => e.registrations.single.externalId,
+            'retained row',
+            'unrelated',
+          ),
+        ),
+      );
     },
   );
 

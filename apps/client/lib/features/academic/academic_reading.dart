@@ -346,7 +346,9 @@ class _WeightLine extends StatelessWidget {
             children: [
               Expanded(child: Text(name, style: theme.textTheme.titleMedium)),
               Text(
-                '${_compactNumber((component.weight ?? 0) * 100)}%',
+                component.weight == null
+                    ? 'Weight unknown'
+                    : '${_compactNumber(component.weight! * 100)}%',
                 style: theme.textTheme.titleMedium?.copyWith(
                   fontWeight: FontWeight.w700,
                 ),

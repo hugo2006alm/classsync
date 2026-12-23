@@ -1267,6 +1267,7 @@ class GradeCalculation {
     required this.requiredAverage,
     required this.possible,
     required this.blockers,
+    this.calculable = true,
   });
 
   final double? currentAverage;
@@ -1275,29 +1276,109 @@ class GradeCalculation {
   final double? requiredAverage;
   final bool possible;
   final List<String> blockers;
+
+  /// False means the evidence is insufficient, not that the target is impossible.
+  final bool calculable;
 }
 
 class GradeCalculator {
   const GradeCalculator._();
 
+  static const _weightTolerance = 0.0001;
+  static const _arithmeticTolerance = 1e-10;
+
+  static bool _validMark(double value) =>
+      value.isFinite && value >= 0 && value <= 20;
+
+  /// A confirmed formula still needs a complete, non-conflicting structure.
+  /// Missing marks are legitimate; missing weights, duplicated identities and
+  /// incompatible course editions are not evidence of a complete formula.
+  static List<String> validationErrors(AssessmentFormula formula) {
+    final errors = <String>[];
+    if (!formula.confirmed) errors.add('Formula has not been confirmed.');
+    if (formula.components.isEmpty) errors.add('No assessment components.');
+    if (!_validMark(formula.minimumFinalGrade)) {
+      errors.add('Invalid final-grade minimum.');
+    }
+    final ids = <String>{};
+    final names = <String>{};
+    final years = <String>{};
+    final subjectCodes = <String>{
+      SubjectMapper.normalize(formula.subjectCode ?? ''),
+    }..remove('');
+    var weight = 0.0;
+    for (final item in formula.components) {
+      final identity = item.externalId.trim();
+      final name = SubjectMapper.normalize(
+        item.name,
+      ).replaceFirst(RegExp(r' (?:nr|r)$'), '');
+      if (identity.isEmpty ||
+          !ids.add(identity) ||
+          name.isEmpty ||
+          !names.add(name)) {
+        errors.add('Assessment identity is missing or ambiguous.');
+      }
+      final year = item.academicYear?.trim();
+      if (year != null && year.isNotEmpty) years.add(year);
+      final code = SubjectMapper.normalize(item.subjectCode ?? '');
+      if (code.isNotEmpty) subjectCodes.add(code);
+      final part = item.weight;
+      if (part == null || !part.isFinite || part <= 0 || part > 1) {
+        errors.add('Invalid or missing assessment weight.');
+      } else {
+        weight += part;
+      }
+      if ((item.value != null && !_validMark(item.value!)) ||
+          (item.minimum != null && !_validMark(item.minimum!))) {
+        errors.add('Invalid mark or component minimum.');
+      }
+    }
+    if (years.length > 1 || subjectCodes.length > 1) {
+      errors.add('Assessment components refer to conflicting course editions.');
+    }
+    if ((weight - 1).abs() >= _weightTolerance) {
+      errors.add('Confirmed assessment weights must total 100%.');
+    }
+    return errors.toSet().toList();
+  }
+
   static GradeCalculation calculate(
     AssessmentFormula formula, {
     required double target,
   }) {
-    final weighted = formula.components.where((item) => item.weight != null);
+    final errors = validationErrors(formula);
+    if (!_validMark(target)) errors.add('Target must be between 0 and 20.');
+    if (errors.isNotEmpty) {
+      return GradeCalculation(
+        currentAverage: null,
+        completedWeight: 0,
+        remainingWeight: 0,
+        requiredAverage: null,
+        possible: false,
+        blockers: errors,
+        calculable: false,
+      );
+    }
+    final weighted = formula.components;
+    final totalWeight = weighted.fold<double>(
+      0,
+      (sum, item) => sum + item.weight!,
+    );
+    // Normalize only sub-tolerance rounding of an otherwise complete scheme.
+    double weightOf(GradeComponent item) => item.weight! / totalWeight;
     final completed = weighted.where((item) => item.value != null).toList();
     final remaining = weighted.where((item) => item.value == null).toList();
     final completedWeight = completed.fold<double>(
       0,
-      (sum, item) => sum + item.weight!,
+      (sum, item) => sum + weightOf(item),
     );
     final remainingWeight = remaining.fold<double>(
       0,
-      (sum, item) => sum + item.weight!,
+      (sum, item) => sum + weightOf(item),
     );
     final points = completed.fold<double>(
       0,
-      (sum, item) => sum + item.value! * item.weight!,
+      (sum, item) => sum + item.value! * weightOf(item),
     );
     final blockers = <String>[
       for (final item in completed)
@@ -1307,18 +1388,24 @@ class GradeCalculator {
     final currentAverage = completedWeight == 0
         ? null
         : points / completedWeight;
+    final finalTarget = max(target, formula.minimumFinalGrade);
     double? required;
     var possible = blockers.isEmpty;
     if (remainingWeight == 0) {
-      possible = possible && points >= max(target, formula.minimumFinalGrade);
+      possible = possible && points + _arithmeticTolerance >= finalTarget;
     } else {
-      required =
-          (max(target, formula.minimumFinalGrade) - points) / remainingWeight;
-      final remainingMinimum = remaining
-          .map((item) => item.minimum ?? 0)
-          .fold<double>(0, max);
+      required = (finalTarget - points) / remainingWeight;
+      // The result is a weighted *average*, not the same mark for each
+      // component. Every individual minimum must still be satisfied.
+      final remainingMinimum =
+          remaining.fold<double>(
+            0,
+            (sum, item) => sum + (item.minimum ?? 0) * weightOf(item),
+          ) /
+          remainingWeight;
       required = max(required, remainingMinimum);
-      possible = possible && required <= 20;
+      possible = possible && required <= 20 + _arithmeticTolerance;
+      if (required > 20 && required <= 20 + _arithmeticTolerance) required = 20;
       if (required < 0) required = 0;
     }
     return GradeCalculation(

@@ -45,6 +45,83 @@ void main() {
   tearDown(() => database.close());
 
   test(
+    'review: partial exam evidence retains distinct homonymous editions',
+    () async {
+      final date = DateTime(2027, 1, 21, 9);
+      final old = EvaluationEvent(
+        externalId: 'original-full',
+        title: 'Normal · Shared name',
+        type: 'Época Normal',
+        subjectName: 'Shared name',
+        start: date,
+        provenance: const [
+          AcademicProvenance(
+            source: AcademicSource.portal,
+            externalId: 'original-full',
+          ),
+        ],
+      );
+      portal.examFixture = [old];
+      await service.synchronize(onlyStages: {'exams'});
+      final oldRow = (await database.readAcademicRecords(
+        source: AcademicSource.portal,
+        kind: AcademicRecordKind.evaluation,
+      )).single;
+      await service.setEvaluationReminder(oldRow, 45);
+      await database.replaceAcademicRecords(
+        source: AcademicSource.portal,
+        kind: AcademicRecordKind.enrollment,
+        records: [
+          for (final id in ['42', '77'])
+            AcademicRecord(
+              key: 'enrolled-$id',
+              source: AcademicSource.portal,
+              kind: AcademicRecordKind.enrollment,
+              externalId: id,
+              title: 'Shared name',
+              syncedAt: date,
+              payload: {'name': 'Shared name', 'academicYear': '2026/2027'},
+            ),
+        ],
+      );
+      portal.examFixture = [
+        EvaluationEvent(
+          externalId: 'edition-exam:42:normal',
+          title: 'Edition 42',
+          type: 'Época Normal',
+          subjectName: 'Shared name',
+          portalEditionId: '42',
+          start: date,
+          provenance: const [
+            AcademicProvenance(
+              source: AcademicSource.portal,
+              externalId: 'edition-exam:42:normal',
+              url:
+                  'https://portal.isep.ipp.pt/intranet/educacao/ver_edicoes_disciplina.aspx?id=42',
+            ),
+          ],
+        ),
+      ];
+      await service.synchronize(onlyStages: {'exams'});
+      final rows = await database.readAcademicRecords(
+        source: AcademicSource.portal,
+        kind: AcademicRecordKind.evaluation,
+      );
+      expect(
+        rows.map((r) => r.externalId),
+        unorderedEquals(['original-full', 'edition-exam:42:normal']),
+      );
+      expect(
+        rows.singleWhere((r) => r.key == oldRow.key).payload['reminderMinutes'],
+        45,
+      );
+      expect(
+        await database.readCursor('academic_partial_examSchedule'),
+        isNotNull,
+      );
+    },
+  );
+  test(
     'a falsely fresh empty legacy enrolment is recovered without forced sync',
     () async {
       final now = DateTime.now().toUtc();
@@ -1079,6 +1156,126 @@ void main() {
   );
 
   test(
+    'exact registration ID cannot override conflicting subject/season/date',
+    () async {
+      final date = DateTime(2027, 1, 15, 9);
+      portal.examFixture = [
+        EvaluationEvent(
+          externalId: 'shared-provider-id',
+          title: 'Synthetic exam',
+          type: 'Exame · Época Normal',
+          subjectCode: 'BDAD',
+          subjectName: 'Bases de Dados',
+          start: date,
+          provenance: const [
+            AcademicProvenance(
+              source: AcademicSource.portal,
+              externalId: 'shared-provider-id',
+            ),
+          ],
+        ),
+      ];
+      ExamRegistration row({
+        String code = 'BDAD',
+        String type = 'Normal',
+        DateTime? at,
+      }) => ExamRegistration(
+        externalId: 'shared-provider-id',
+        subjectCode: code,
+        subjectName: 'Bases de Dados',
+        examType: type,
+        examAt: at ?? date,
+        state: ExamRegistrationState.registered,
+        sourceUrl: 'https://portal.isep.ipp.pt/intranet/exames/inscricao.aspx',
+      );
+      Future<ExamRegistrationState> state(List<ExamRegistration> rows) async {
+        portal.registrationFixture = rows;
+        await service.synchronize(onlyStages: {'exams'});
+        final saved = await database.readAcademicRecords(
+          source: AcademicSource.portal,
+          kind: AcademicRecordKind.evaluation,
+        );
+        return EvaluationEvent.fromJson(saved.single.payload).registrationState;
+      }
+
+      expect(await state([row()]), ExamRegistrationState.registered);
+      expect(
+        await state([row(type: 'Época de Recurso')]),
+        ExamRegistrationState.unknown,
+      );
+      expect(
+        await state([row(type: 'Época Especial')]),
+        ExamRegistrationState.unknown,
+      );
+      expect(await state([row(code: 'OTHER')]), ExamRegistrationState.unknown);
+      expect(
+        await state([row(at: date.add(const Duration(days: 1)))]),
+        ExamRegistrationState.unknown,
+      );
+      expect(
+        await state([row(at: date.add(const Duration(hours: 2)))]),
+        ExamRegistrationState.unknown,
+      );
+    },
+  );
+
+  test(
+    'date-only registration cannot choose between two same-day exam sittings',
+    () async {
+      final day = DateTime(2027, 1, 15);
+      portal.examFixture = [
+        for (final hour in [9, 14])
+          EvaluationEvent(
+            externalId: 'sitting-$hour',
+            title: 'Synthetic exam',
+            type: 'Época Normal',
+            subjectCode: 'BDAD',
+            subjectName: 'Bases de Dados',
+            start: day.add(Duration(hours: hour)),
+            provenance: [
+              AcademicProvenance(
+                source: AcademicSource.portal,
+                externalId: 'sitting-$hour',
+              ),
+            ],
+          ),
+      ];
+      ExamRegistration row(DateTime at) => ExamRegistration(
+        externalId: 'registration-only',
+        subjectCode: 'BDAD',
+        subjectName: 'Bases de Dados',
+        examType: 'Normal',
+        examAt: at,
+        state: ExamRegistrationState.registered,
+        sourceUrl: 'https://portal.isep.ipp.pt/intranet/exames/inscricao.aspx',
+      );
+      Future<List<ExamRegistrationState>> states(DateTime at) async {
+        portal.registrationFixture = [row(at)];
+        await service.synchronize(onlyStages: {'exams'});
+        final saved = await database.readAcademicRecords(
+          source: AcademicSource.portal,
+          kind: AcademicRecordKind.evaluation,
+        );
+        return saved
+            .map((r) => EvaluationEvent.fromJson(r.payload).registrationState)
+            .toList();
+      }
+
+      expect(await states(day), [
+        ExamRegistrationState.unknown,
+        ExamRegistrationState.unknown,
+      ]);
+      expect(
+        await states(day.add(const Duration(hours: 9))),
+        unorderedEquals([
+          ExamRegistrationState.registered,
+          ExamRegistrationState.unknown,
+        ]),
+      );
+    },
+  );
+
+  test(
     'opening Absences after a background poll runs the full plan on upgrade',
     () async {
       portal.aggregateAttendance = true;
@@ -1377,6 +1574,7 @@ class _FakePortal implements PortalAdapter {
   bool emptyEnrollment = false;
   bool registrationFails = false;
   List<ExamRegistration>? partialRegistrationFixture;
+  List<ExamRegistration>? registrationFixture;
   int transientRegistrationFailures = 0;
   int registrationReads = 0;
   bool wrongExamPeriod = false;
@@ -1528,6 +1726,7 @@ class _FakePortal implements PortalAdapter {
         retryable: false,
       );
     }
+    if (registrationFixture case final fixture?) return fixture;
     if (seasonRegistration) {
       return [
         ExamRegistration(
