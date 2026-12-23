@@ -73,4 +73,45 @@ void main() {
       ),
     );
   });
+
+  test('fetch rejects a missing or different recording identity', () async {
+    for (final id in ['different', null]) {
+      final dio = Dio(BaseOptions(baseUrl: 'https://api.fireflies.ai'));
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            handler.resolve(
+              Response<Map<String, dynamic>>(
+                requestOptions: options,
+                statusCode: 200,
+                data: {
+                  'data': {
+                    'transcript': {
+                      'id': id,
+                      'title': 'Wrong recording',
+                      'sentences': [
+                        {'text': 'Should not be saved'},
+                      ],
+                    },
+                  },
+                },
+              ),
+            );
+          },
+        ),
+      );
+      await expectLater(
+        FirefliesClient(
+          dio: dio,
+        ).fetchTranscript(apiKey: 'fixture', transcriptId: 'requested'),
+        throwsA(
+          isA<IntegrationException>().having(
+            (e) => e.code,
+            'code',
+            'transcript_identity_mismatch',
+          ),
+        ),
+      );
+    }
+  });
 }

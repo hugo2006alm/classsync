@@ -71,6 +71,179 @@ void main() {
     expect(job.lastErrorType, isNull);
   });
 
+  test(
+    'late successful content response cannot complete a superseding lease',
+    () async {
+      notion.beforeContent = () async {
+        final job = (await database.readJobs()).single;
+        await database.customStatement(
+          'UPDATE sync_jobs SET lease_owner = ? WHERE id = ?',
+          ['replacement-worker', job.id],
+        );
+      };
+      await coordinator.run(SyncReason.manual);
+      final job = (await database.readJobs()).single;
+      expect(job.leaseOwner, 'replacement-worker');
+      expect(job.status, SyncJobStatus.publishing);
+      expect(relay.completedPages, isEmpty);
+      expect(notifier.successes, 0);
+      expect(notifier.failures, 0);
+    },
+  );
+
+  test(
+    'lost initial create response stays lookup-only until Notion exposes page',
+    () async {
+      notion.loseInitialResponse = true;
+      await coordinator.run(SyncReason.manual);
+      var job = (await database.readJobs()).single;
+      expect(job.status, SyncJobStatus.failedRetryable);
+      expect(job.publicationAttemptSource, 'summaries-db');
+      expect(job.notionPageId, isNull);
+      expect(notion.createCalls, 1);
+      await coordinator.retryJob(job.id);
+      job = (await database.readJob(job.id))!;
+      expect(job.lastErrorType, 'Notion.initial_create_unconfirmed');
+      expect(notion.createCalls, 1);
+      await expectLater(
+        coordinator.discardJob(job.id),
+        throwsA(isA<IntegrationException>()),
+      );
+      notion.existing = notion.unpublishedLookup;
+      await coordinator.retryJob(job.id);
+      job = (await database.readJob(job.id))!;
+      expect(job.status, SyncJobStatus.duplicate);
+      expect(job.notionPageId, 'notion-page');
+      expect(job.publicationAttemptSource, isNull);
+      expect(notion.createCalls, 1);
+      expect(relay.completedPages['meeting-1'], 'notion-page');
+    },
+  );
+
+  test(
+    'relay creation intent survives a different device and delayed Notion lookup',
+    () async {
+      notion.loseInitialResponse = true;
+      await coordinator.run(SyncReason.manual);
+      final secondDb = ClassSyncDatabase(NativeDatabase.memory());
+      try {
+        await secondDb.initialize();
+        await secondDb.saveSettings(await database.readSettings());
+        final second = SyncCoordinator(
+          database: secondDb,
+          credentials: _FakeCredentials(),
+          fireflies: fireflies,
+          gemini: gemini,
+          notion: notion,
+          relay: relay,
+        );
+        await second.run(SyncReason.mobileBackground);
+        var job = (await secondDb.readJobs()).single;
+        expect(notion.createCalls, 1);
+        expect(job.publicationAttemptSource, 'summaries-db');
+        expect(job.lastErrorType, 'Notion.initial_create_unconfirmed');
+        notion.existing = notion.unpublishedLookup;
+        await second.retryJob(job.id);
+        job = (await secondDb.readJob(job.id))!;
+        expect(job.notionPageId, 'notion-page');
+        expect(job.status, SyncJobStatus.duplicate);
+        expect(notion.createCalls, 1);
+        expect(relay.completedPages['meeting-1'], 'notion-page');
+      } finally {
+        await secondDb.close();
+      }
+    },
+  );
+
+  test(
+    'explicit rate limit releases intent and preserves Retry-After',
+    () async {
+      notion.rejectInitialRateLimit = true;
+      final start = DateTime.now().toUtc();
+      await coordinator.run(SyncReason.manual);
+      final job = (await database.readJobs()).single;
+      expect(job.status, SyncJobStatus.failedRetryable);
+      expect(job.publicationAttemptSource, isNull);
+      expect(relay.publicationIntents, isEmpty);
+      expect(
+        job.nextRetryAt!.isAfter(start.add(const Duration(seconds: 59))),
+        isTrue,
+      );
+      await coordinator.retryJob(job.id);
+      expect((await database.readJob(job.id))!.status, SyncJobStatus.success);
+      expect(notion.createCalls, 2);
+    },
+  );
+
+  test(
+    'routine claim contention is durable and does not exhaust retries or notify',
+    () async {
+      relay.claimBusy = true;
+      await coordinator.run(SyncReason.manual);
+      final job = (await database.readJobs()).single;
+      expect(job.status, SyncJobStatus.queued);
+      expect(job.nextRetryAt, isNotNull);
+      expect(job.leaseOwner, isNull);
+      expect(job.attemptCount, 0);
+      expect(notifier.failures, 0);
+      expect(gemini.summaryCalls, 0);
+      expect(notion.createCalls, 0);
+      relay.claimBusy = false;
+      await coordinator.retryJob(job.id);
+      expect((await database.readJob(job.id))!.status, SyncJobStatus.success);
+    },
+  );
+
+  test(
+    'manual import discovery and transcript are atomic on interrupted persist',
+    () async {
+      await database.customStatement(
+        "CREATE TRIGGER reject_manual BEFORE UPDATE OF transcript_json ON sync_jobs "
+        "WHEN NEW.source_type='manual' BEGIN SELECT RAISE(ABORT, 'synthetic interrupt'); END",
+      );
+      await expectLater(
+        coordinator.importTranscript(
+          title: 'Manual',
+          transcriptText: 'Study notes',
+        ),
+        throwsA(anything),
+      );
+      expect(await database.readJobs(), isEmpty);
+      expect(notion.createCalls, 0);
+      expect(relay.claimCalls, 0);
+    },
+  );
+
+  test(
+    'changing Notion mapping during generation blocks any publication',
+    () async {
+      gemini.beforeSummary = () async {
+        await database.saveSettings(
+          (await database.readSettings()).copyWith(
+            notionSummariesDataSourceId: 'different-database',
+          ),
+        );
+      };
+      await coordinator.run(SyncReason.manual);
+      final job = (await database.readJobs()).single;
+      expect(job.lastErrorType, 'Notion.publication_scope_changed');
+      expect(notion.createCalls, 0);
+      expect(relay.publicationIntents, isEmpty);
+    },
+  );
+
+  test(
+    'OS notification failure does not invalidate durable publication',
+    () async {
+      notifier.throwOnSuccess = true;
+      final result = await coordinator.run(SyncReason.manual);
+      expect(result.processed, 1);
+      expect(result.failed, 0);
+      expect((await database.readJobs()).single.status, SyncJobStatus.success);
+      expect(relay.completedPages['meeting-1'], 'notion-page');
+    },
+  );
+
   test('concurrent lectures retain both sets of extracted tasks', () async {
     await database.replaceSubjects([notion.subject]);
     await Future.wait([
@@ -207,6 +380,12 @@ void main() {
       var job = (await database.watchJobs().first).single;
       expect(job.status, SyncJobStatus.needsReview);
       expect(job.summaryJson, isNotNull);
+      expect(
+        await database.readAcademicRecords(
+          kind: AcademicRecordKind.lectureTask,
+        ),
+        isEmpty,
+      );
       expect(notion.createCalls, 0);
 
       await coordinator.confirmSubject(job.id, notion.subject);
@@ -844,6 +1023,7 @@ class _FakeFireflies extends FirefliesClient {
 class _FakeGemini extends GeminiClient {
   var classificationCalls = 0;
   var summaryCalls = 0;
+  Future<void> Function()? beforeSummary;
   TimetableContext? lastTimetableContext;
   List<AcademicRecord>? lastCourseContext;
   var failClassification = false;
@@ -893,6 +1073,7 @@ class _FakeGemini extends GeminiClient {
     List<AcademicRecord> courseContext = const [],
   }) async {
     summaryCalls += 1;
+    await beforeSummary?.call();
     lastCourseContext = courseContext;
     return LectureSummary(
       title: 'Algoritmos de Pesquisa',
@@ -959,6 +1140,9 @@ class _FakeNotion extends NotionClient {
   final archives = <String>[];
   final replacementDrafts = <String, NotionPageRef>{};
   var loseReplacementResponse = false;
+  var loseInitialResponse = false;
+  var rejectInitialRateLimit = false;
+  NotionPageRef? unpublishedLookup;
   var failArchive = false;
   var rejectOwnership = false;
   String? replacementClass;
@@ -1054,6 +1238,24 @@ class _FakeNotion extends NotionClient {
     createCalls += 1;
     final id = createCalls == 1 ? 'notion-page' : 'notion-page-$createCalls';
     final ref = NotionPageRef(id: id, url: 'https://notion.so/$id');
+    if (!firefliesId.startsWith('classsync-replacement:') &&
+        rejectInitialRateLimit) {
+      rejectInitialRateLimit = false;
+      throw const IntegrationException(
+        integration: 'Notion',
+        code: 'rate_limited',
+        userMessage: 'Rate limited',
+        retryable: true,
+        retryAfter: Duration(seconds: 60),
+        statusCode: 429,
+      );
+    }
+    if (!firefliesId.startsWith('classsync-replacement:') &&
+        loseInitialResponse) {
+      loseInitialResponse = false;
+      unpublishedLookup = ref;
+      throw _fakeFailure;
+    }
     if (firefliesId.startsWith('classsync-replacement:')) {
       replacementDrafts[firefliesId] = ref;
       replacementClass = subjectId;
@@ -1072,7 +1274,9 @@ class _FakeNotion extends NotionClient {
     required LectureSummary summary,
     required DateTime lectureDate,
     required String? firefliesUrl,
+    Future<void> Function()? onCheckpoint,
   }) async {
+    await onCheckpoint?.call();
     contentCalls += 1;
     await beforeContent?.call();
     if (failNextContentAppend) {
@@ -1096,7 +1300,9 @@ class _FakeNotion extends NotionClient {
     required LectureSummary summary,
     required String? firefliesUrl,
     required bool includeMetadata,
+    Future<void> Function()? onCheckpoint,
   }) async {
+    await onCheckpoint?.call();
     contentCalls += 1;
     replaceCalls += 1;
   }
@@ -1105,6 +1311,31 @@ class _FakeNotion extends NotionClient {
 class _FakeRelay extends RelayClient {
   var claimCalls = 0;
   final completedPages = <String, String>{};
+  final publicationIntents = <String, String>{};
+  var claimBusy = false;
+  @override
+  Future<bool> reservePublication({
+    required String baseUrl,
+    required String token,
+    required String firefliesId,
+    required String intent,
+  }) async {
+    if (publicationIntents.containsKey(firefliesId)) return false;
+    publicationIntents[firefliesId] = intent;
+    return true;
+  }
+
+  @override
+  Future<void> releasePublication({
+    required String baseUrl,
+    required String token,
+    required String firefliesId,
+    required String intent,
+  }) async {
+    expect(publicationIntents[firefliesId], intent);
+    publicationIntents.remove(firefliesId);
+  }
+
   List<RelayEvent> events = const [];
   final acknowledged = <String>[];
 
@@ -1116,6 +1347,7 @@ class _FakeRelay extends RelayClient {
     String? reprocessPageId,
   }) async {
     claimCalls++;
+    if (claimBusy) return const RelayClaim(acquired: false, completed: false);
     final page = completedPages[firefliesId];
     if (page != null && reprocessPageId != page) {
       return RelayClaim(acquired: false, completed: true, notionPageId: page);
@@ -1152,10 +1384,14 @@ class _FakeRelay extends RelayClient {
 
 class _FakeNotifier implements SyncNotifier {
   var successes = 0;
+  var throwOnSuccess = false;
   var needsReviews = 0;
+  var failures = 0;
 
   @override
-  Future<void> failure(String jobId, String message) async {}
+  Future<void> failure(String jobId, String message) async {
+    failures++;
+  }
 
   @override
   Future<void> needsReview(String jobId) async {
@@ -1165,5 +1401,6 @@ class _FakeNotifier implements SyncNotifier {
   @override
   Future<void> success(String jobId, String subjectName) async {
     successes += 1;
+    if (throwOnSuccess) throw StateError('synthetic OS notification error');
   }
 }

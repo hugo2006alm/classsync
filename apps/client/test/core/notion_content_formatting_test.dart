@@ -6,6 +6,121 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   test(
+    'review: malformed or incomplete Notion lookup never means missing',
+    () async {
+      final dio = Dio(BaseOptions(baseUrl: 'https://api.notion.com/v1'));
+      Map<String, dynamic> body = {};
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) {
+            handler.resolve(
+              Response<Map<String, dynamic>>(
+                requestOptions: request,
+                statusCode: 200,
+                data: body,
+              ),
+            );
+          },
+        ),
+      );
+      final client = NotionClient(dio: dio);
+      Future<NotionPageRef?> find() => client.findSummaryByFirefliesId(
+        token: 'fixture',
+        dataSourceId: 'source',
+        firefliesId: 'recording',
+      );
+      for (final malformed in <Map<String, dynamic>>[
+        {},
+        {'object': 'list', 'results': []},
+        {
+          'object': 'list',
+          'has_more': true,
+          'results': [],
+          'next_cursor': 'next',
+        },
+        {
+          'object': 'list',
+          'has_more': false,
+          'results': [],
+          'next_cursor': 'still-more',
+        },
+        {
+          'object': 'list',
+          'has_more': false,
+          'results': [
+            {'object': 'data_source', 'id': 'wrong-object'},
+          ],
+        },
+      ]) {
+        body = malformed;
+        await expectLater(
+          find(),
+          throwsA(isA<IntegrationException>()),
+          reason: malformed.toString(),
+        );
+      }
+      body = {
+        'object': 'list',
+        'has_more': false,
+        'next_cursor': null,
+        'results': [],
+      };
+      expect(await find(), isNull);
+      final page = {
+        'object': 'page',
+        'id': 'page',
+        'in_trash': false,
+        'parent': {'type': 'data_source_id', 'data_source_id': 'source'},
+        'properties': {
+          'Fireflies ID': {
+            'rich_text': [
+              {'plain_text': 'recording'},
+            ],
+          },
+        },
+      };
+      body['results'] = [page];
+      expect((await find())?.id, 'page');
+      for (final override in <Map<String, dynamic>>[
+        {'id': ''},
+        {'in_trash': true},
+        {'is_archived': true},
+        {
+          'parent': {'type': 'data_source_id', 'data_source_id': 'elsewhere'},
+        },
+        {
+          'properties': {
+            'Fireflies ID': {
+              'rich_text': [
+                {'plain_text': 'unrelated'},
+              ],
+            },
+          },
+        },
+        {
+          'properties': {
+            'Fireflies ID': {
+              'rich_text': [
+                null,
+                {'plain_text': 'recording'},
+              ],
+            },
+          },
+        },
+      ]) {
+        body['results'] = [
+          {...page, ...override},
+        ];
+        await expectLater(
+          find(),
+          throwsA(isA<IntegrationException>()),
+          reason: override.toString(),
+        );
+      }
+    },
+  );
+
+  test(
     'archival is scoped, recoverable, and does not send a Trash flag',
     () async {
       final writes = <RequestOptions>[];
@@ -111,6 +226,7 @@ void main() {
 
   test('summary append retries a transient first-page conflict', () async {
     var patchCalls = 0;
+    final visible = <Map<String, dynamic>>[];
     final dio = Dio(BaseOptions(baseUrl: 'https://api.notion.com/v1'));
     dio.interceptors.add(
       InterceptorsWrapper(
@@ -129,6 +245,11 @@ void main() {
               );
               return;
             }
+            visible.add({
+              ...Map<String, dynamic>.from(options.data['children'][0] as Map),
+              'id': 'new-wrapper',
+              'has_children': true,
+            });
             handler.resolve(
               Response<void>(requestOptions: options, statusCode: 200),
             );
@@ -138,7 +259,7 @@ void main() {
             Response<Map<String, dynamic>>(
               requestOptions: options,
               statusCode: 200,
-              data: {'has_more': false, 'results': <dynamic>[]},
+              data: {'has_more': false, 'results': visible},
             ),
           );
         },
@@ -161,6 +282,229 @@ void main() {
 
     expect(patchCalls, 2);
   });
+
+  test(
+    'read-only summary reader never deletes a prior or partial generated revision',
+    () async {
+      final writes = <RequestOptions>[];
+      final dio = Dio(BaseOptions(baseUrl: 'https://api.notion.com/v1'));
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            if (options.method != 'GET') writes.add(options);
+            handler.resolve(
+              Response<Map<String, dynamic>>(
+                requestOptions: options,
+                statusCode: 200,
+                data: {
+                  'has_more': false,
+                  'results': [
+                    {
+                      'id': 'old',
+                      'type': 'paragraph',
+                      'has_children': false,
+                      'paragraph': {
+                        'rich_text': [
+                          {
+                            'href':
+                                'https://classsync.invalid/generated/a123000000000000/1/1',
+                          },
+                        ],
+                      },
+                    },
+                    {
+                      'id': 'partial',
+                      'type': 'paragraph',
+                      'has_children': false,
+                      'paragraph': {
+                        'rich_text': [
+                          {
+                            'href':
+                                'https://classsync.invalid/generated/b123000000000000/1/2',
+                          },
+                        ],
+                      },
+                    },
+                    {
+                      'id': 'note',
+                      'type': 'paragraph',
+                      'has_children': false,
+                      'paragraph': {
+                        'rich_text': [
+                          {'plain_text': 'User note'},
+                        ],
+                      },
+                    },
+                  ],
+                },
+              ),
+            );
+          },
+        ),
+      );
+      final content = await NotionClient(
+        dio: dio,
+      ).readPageContent(token: 'fixture', pageId: 'page');
+      expect(writes, isEmpty);
+      expect(content.map((block) => block.text), contains('User note'));
+    },
+  );
+
+  test(
+    'publication waits for revision visibility and never deletes unmarked user blocks',
+    () async {
+      final visible = <Map<String, dynamic>>[
+        {
+          'id': 'old-wrapper',
+          'type': 'paragraph',
+          'has_children': true,
+          'paragraph': {
+            'rich_text': [
+              {
+                'href':
+                    'https://classsync.invalid/generated/a123000000000000/1/1',
+              },
+            ],
+          },
+        },
+        {
+          'id': 'user-note',
+          'type': 'paragraph',
+          'has_children': false,
+          'paragraph': {
+            'rich_text': [
+              {'plain_text': 'User note'},
+            ],
+          },
+        },
+      ];
+      Map<String, dynamic>? pending;
+      final deletes = <String>[];
+      var patches = 0;
+      var checkpoints = 0;
+      final dio = Dio(BaseOptions(baseUrl: 'https://api.notion.com/v1'));
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            if (options.method == 'PATCH') {
+              patches++;
+              pending = {
+                ...Map<String, dynamic>.from(
+                  options.data['children'][0] as Map,
+                ),
+                'id': 'new-wrapper',
+                'has_children': true,
+              };
+              handler.resolve(
+                Response<void>(requestOptions: options, statusCode: 200),
+              );
+              return;
+            }
+            if (options.method == 'DELETE') {
+              final id = options.path.split('/').last;
+              deletes.add(id);
+              visible.removeWhere((block) => block['id'] == id);
+              handler.resolve(
+                Response<void>(requestOptions: options, statusCode: 200),
+              );
+              return;
+            }
+            handler.resolve(
+              Response<Map<String, dynamic>>(
+                requestOptions: options,
+                statusCode: 200,
+                data: {'has_more': false, 'results': visible},
+              ),
+            );
+          },
+        ),
+      );
+      final notion = NotionClient(dio: dio);
+      Future<void> publish() => notion.ensureSummaryContent(
+        token: 'fixture',
+        pageId: 'page',
+        summary: const LectureSummary(
+          title: 'Lecture',
+          context: 'Summary',
+          sections: [],
+        ),
+        lectureDate: DateTime.utc(2026),
+        firefliesUrl: null,
+        onCheckpoint: () async {
+          checkpoints++;
+        },
+      );
+      await expectLater(
+        publish(),
+        throwsA(
+          isA<IntegrationException>().having(
+            (e) => e.code,
+            'code',
+            'revision_not_visible',
+          ),
+        ),
+      );
+      expect(patches, 1);
+      expect(deletes, isEmpty);
+      expect(
+        visible.map((block) => block['id']),
+        containsAll(['old-wrapper', 'user-note']),
+      );
+      // Notion makes the accepted write visible later. Retry must not append again.
+      visible.add(pending!);
+      await publish();
+      expect(patches, 1);
+      expect(deletes, ['old-wrapper']);
+      expect(
+        visible.map((block) => block['id']),
+        containsAll(['new-wrapper', 'user-note']),
+      );
+      expect(checkpoints, 2);
+    },
+  );
+
+  test(
+    'ambiguous Fireflies marker fails closed instead of guessing a page',
+    () async {
+      final dio = Dio(BaseOptions(baseUrl: 'https://api.notion.com/v1'));
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            expect(options.data['page_size'], 2);
+            handler.resolve(
+              Response<Map<String, dynamic>>(
+                requestOptions: options,
+                statusCode: 200,
+                data: {
+                  'object': 'list',
+                  'next_cursor': null,
+                  'results': [
+                    {'id': 'one'},
+                    {'id': 'two'},
+                  ],
+                  'has_more': false,
+                },
+              ),
+            );
+          },
+        ),
+      );
+      await expectLater(
+        NotionClient(dio: dio).findSummaryByFirefliesId(
+          token: 'fixture',
+          dataSourceId: 'source',
+          firefliesId: 'recording',
+        ),
+        throwsA(
+          isA<IntegrationException>().having(
+            (e) => e.code,
+            'code',
+            'summary_identity_ambiguous',
+          ),
+        ),
+      );
+    },
+  );
 
   test('readPageContent preserves rich Notion formatting metadata', () async {
     final dio = Dio(BaseOptions(baseUrl: 'https://api.notion.com/v1'));

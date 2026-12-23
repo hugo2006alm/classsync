@@ -54,8 +54,7 @@ class SyncCoordinator {
        _retryPolicy = retryPolicy,
        _uuid = uuid,
        _notifier = notifier,
-       _onModelRetrySuggested = onModelRetrySuggested,
-       _owner = uuid.v4();
+       _onModelRetrySuggested = onModelRetrySuggested;
 
   final ClassSyncDatabase _database;
   final SecureCredentialStore _credentials;
@@ -67,7 +66,6 @@ class SyncCoordinator {
   final Uuid _uuid;
   final SyncNotifier _notifier;
   final void Function(ModelRetryPrompt prompt)? _onModelRetrySuggested;
-  final String _owner;
 
   Future<SyncRunResult> run(
     SyncReason reason, {
@@ -175,13 +173,14 @@ class SyncCoordinator {
     var failed = 0;
     final workerCount = settings.workerCount.clamp(1, 2);
     for (var offset = 0; offset < 50; offset += workerCount) {
+      final owner = _uuid.v4();
       final batch = await _database.claimRunnableJobs(
-        owner: _owner,
+        owner: owner,
         limit: workerCount,
       );
       if (batch.isEmpty) break;
       final results = await Future.wait(
-        batch.map((job) => _processJob(job.id, settings)),
+        batch.map((job) => _processJob(job.id, settings, owner)),
       );
       for (final succeeded in results) {
         if (succeeded) {
@@ -247,28 +246,28 @@ class SyncCoordinator {
     final id = _uuid.v4();
     final sourceId = 'manual:$id';
     final date = lectureDate ?? DateTime.now();
-    await _database.discoverJob(
-      id: id,
-      firefliesId: sourceId,
-      title: title.trim().isEmpty ? 'Manual lecture import' : title.trim(),
-      meetingDate: date,
-      sourceType: 'manual',
-    );
-    final transcript = LectureTranscript(
-      firefliesId: sourceId,
-      title: title.trim().isEmpty ? 'Manual lecture import' : title.trim(),
-      date: date,
-      sentences: [TranscriptSentence(text: trimmed)],
-    );
-    await _database.saveTranscript(id, transcript);
-    await _database.setJobStatus(
-      id,
-      SyncJobStatus.queued,
-      'Manual transcript queued',
-    );
-    if (await _database.claimJob(id: id, owner: _owner)) {
-      await _processJob(id, await _database.readSettings());
-    }
+    await _database.transaction(() async {
+      await _database.discoverJob(
+        id: id,
+        firefliesId: sourceId,
+        title: title.trim().isEmpty ? 'Manual lecture import' : title.trim(),
+        meetingDate: date,
+        sourceType: 'manual',
+      );
+      final transcript = LectureTranscript(
+        firefliesId: sourceId,
+        title: title.trim().isEmpty ? 'Manual lecture import' : title.trim(),
+        date: date,
+        sentences: [TranscriptSentence(text: trimmed)],
+      );
+      await _database.saveTranscript(id, transcript);
+      await _database.setJobStatus(
+        id,
+        SyncJobStatus.queued,
+        'Manual transcript queued',
+      );
+    });
+    await _claimAndProcess(id);
     return id;
   }
 
@@ -284,6 +283,7 @@ class SyncCoordinator {
     if (!await _prepareIfIdle(jobId, () async {
       final current = await _database.readJob(jobId);
       if (current == null) return;
+      if (current.publicationAttemptSource != null) throw _createUnconfirmed;
       final pending = current.summaryReplacement;
       if (pending != null &&
           (current.status != SyncJobStatus.needsReview ||
@@ -302,6 +302,14 @@ class SyncCoordinator {
     }
     await _claimAndProcess(jobId, forcePublish: true);
   }
+
+  static const _createUnconfirmed = IntegrationException(
+    integration: 'Notion',
+    code: 'initial_create_unconfirmed',
+    userMessage:
+        'Notion has not confirmed the summary page. ClassSync will check again without creating a duplicate. Enable recording metadata if needed and verify the original summaries database.',
+    retryable: true,
+  );
 
   static const _replacementInProgress = IntegrationException(
     integration: 'ClassSync',
@@ -402,6 +410,7 @@ class SyncCoordinator {
         : normalized;
     if (job.summaryLanguageOverride == override) return;
     if (job.summaryReplacement != null) throw _replacementInProgress;
+    if (job.publicationAttemptSource != null) throw _createUnconfirmed;
 
     final shouldRegenerate =
         job.summaryJson != null ||
@@ -454,6 +463,7 @@ class SyncCoordinator {
   Future<void> discardJob(String jobId) async {
     final job = await _database.readJob(jobId);
     if (job == null) return;
+    if (job.publicationAttemptSource != null) throw _createUnconfirmed;
     if (job.notionPageId != null ||
         job.status == SyncJobStatus.success ||
         job.status == SyncJobStatus.duplicate) {
@@ -506,6 +516,7 @@ class SyncCoordinator {
       if (current == null || current.summaryReplacement != null) {
         throw _replacementInProgress;
       }
+      if (current.publicationAttemptSource != null) throw _createUnconfirmed;
       if (current.notionPageId != null && mode != 'republish') {
         await _startReplacement(current, reclassify: mode == 'reclassify');
       } else {
@@ -543,23 +554,26 @@ class SyncCoordinator {
     String jobId, {
     bool forcePublish = false,
   }) async {
-    if (!await _database.claimJob(id: jobId, owner: _owner)) return false;
+    final owner = _uuid.v4();
+    if (!await _database.claimJob(id: jobId, owner: owner)) return false;
     return _processJob(
       jobId,
       await _database.readSettings(),
+      owner,
       forcePublish: forcePublish,
     );
   }
 
   Future<bool> _processJob(
     String jobId,
-    AppSettings settings, {
+    AppSettings settings,
+    String owner, {
     bool forcePublish = false,
   }) async {
     try {
       var job = await _database.readJob(jobId);
       if (job == null) return false;
-      if (job.leaseOwner != _owner) return false;
+      if (job.leaseOwner != owner) return false;
       final geminiKey = await _requiredCredential(CredentialKey.geminiApiKey);
       final notionToken = await _requiredCredential(CredentialKey.notionToken);
       final replacement = job.summaryReplacement;
@@ -587,16 +601,38 @@ class SyncCoordinator {
       if (job.transcriptJson case final stored?) {
         transcript = LectureTranscript.fromStoredJson(stored);
       } else {
-        await _renewLease(jobId);
+        if (job.sourceType == 'manual') {
+          throw const IntegrationException(
+            integration: 'ClassSync',
+            code: 'manual_transcript_removed',
+            userMessage:
+                'This manual transcript is no longer stored. Import it again to recover it.',
+            retryable: false,
+          );
+        }
+        await _renewLease(jobId, owner);
         await _database.setJobStatus(
           jobId,
           SyncJobStatus.fetchingTranscript,
           'Fetching transcript from Fireflies',
         );
-        transcript = await _fetchFirefliesTranscript(job);
-        await _database.saveTranscript(jobId, transcript);
+        transcript = await _fetchFirefliesTranscript(job, owner);
+        await _checkpoint(
+          jobId,
+          owner,
+          () => _database.saveTranscript(jobId, transcript),
+        );
       }
 
+      if (transcript.firefliesId != job.firefliesId) {
+        throw const IntegrationException(
+          integration: 'Fireflies',
+          code: 'transcript_identity_mismatch',
+          userMessage:
+              'Recording identity does not match the queued lecture. No summary was sent.',
+          retryable: false,
+        );
+      }
       var subjects = await _database.readActiveSubjects();
       if (subjects.isEmpty) subjects = await refreshActiveSubjects();
 
@@ -610,13 +646,15 @@ class SyncCoordinator {
         if (claim.completed &&
             claim.notionPageId != null &&
             replacement == null) {
-          await _database.saveNotionPage(jobId, claim.notionPageId!, null);
-          await _database.setJobStatus(
-            jobId,
-            SyncJobStatus.duplicate,
-            'Another device already published this lecture',
-            terminal: true,
-          );
+          await _checkpoint(jobId, owner, () async {
+            await _database.saveNotionPage(jobId, claim.notionPageId!, null);
+            await _database.setJobStatus(
+              jobId,
+              SyncJobStatus.duplicate,
+              'Another device already published this lecture',
+              terminal: true,
+            );
+          });
           return true;
         }
         if (!claim.acquired &&
@@ -624,12 +662,15 @@ class SyncCoordinator {
                 replacement?.newPageId != null &&
                 notionPageIdentity(claim.notionPageId ?? '') ==
                     notionPageIdentity(replacement!.newPageId!))) {
-          throw const IntegrationException(
-            integration: 'ClassSync Relay',
-            code: 'claim_busy',
-            userMessage: 'Another ClassSync device is processing this lecture.',
-            retryable: true,
+          await _checkpoint(
+            jobId,
+            owner,
+            () => _database.deferContendedJob(
+              jobId,
+              DateTime.now().toUtc().add(const Duration(minutes: 2)),
+            ),
           );
+          return true;
         }
       }
 
@@ -646,7 +687,7 @@ class SyncCoordinator {
             .firstOrNull;
       }
       if (classification == null && subject == null) {
-        await _renewLease(jobId);
+        await _renewLease(jobId, owner);
         await _database.setJobStatus(
           jobId,
           SyncJobStatus.classifying,
@@ -697,15 +738,23 @@ class SyncCoordinator {
             reasoningSummary: const ['Local correction matched title'],
           );
         }
-        await _database.saveClassification(jobId, classification);
+        await _checkpoint(
+          jobId,
+          owner,
+          () => _database.saveClassification(jobId, classification!),
+        );
         if (classification.decision == ClassificationDecision.notALecture) {
-          await _database.setJobStatus(
+          await _checkpoint(
             jobId,
-            SyncJobStatus.needsReview,
-            'Gemini classified recording as not a lecture; confirm or discard it',
+            owner,
+            () => _database.setJobStatus(
+              jobId,
+              SyncJobStatus.needsReview,
+              'Gemini classified recording as not a lecture; confirm or discard it',
+            ),
           );
           if (settings.notificationsEnabled) {
-            await _notifier.needsReview(jobId);
+            await _quietNotification(() => _notifier.needsReview(jobId));
           }
           return true;
         }
@@ -715,12 +764,18 @@ class SyncCoordinator {
       }
 
       if (subject == null) {
-        await _database.setJobStatus(
+        await _checkpoint(
           jobId,
-          SyncJobStatus.needsReview,
-          'No valid class could be selected',
+          owner,
+          () => _database.setJobStatus(
+            jobId,
+            SyncJobStatus.needsReview,
+            'No valid class could be selected',
+          ),
         );
-        if (settings.notificationsEnabled) await _notifier.needsReview(jobId);
+        if (settings.notificationsEnabled) {
+          await _quietNotification(() => _notifier.needsReview(jobId));
+        }
         return true;
       }
 
@@ -737,7 +792,7 @@ class SyncCoordinator {
       if (job.summaryJson case final encoded?) {
         summary = LectureSummary.decode(encoded);
       } else {
-        await _renewLease(jobId);
+        await _renewLease(jobId, owner);
         await _renewRemoteClaim(job, settings, relaySession);
         await _database.setJobStatus(
           jobId,
@@ -763,23 +818,33 @@ class SyncCoordinator {
               .toList(),
           completedPartials: summaryContentPartials(storedSummaryPartials),
           onCheckpoint: (partials) async {
-            await _database.saveSummaryPartials(
+            await _checkpoint(
               jobId,
-              summaryPartialsWithLanguage(partials, summaryLanguageOverride),
+              owner,
+              () => _database.saveSummaryPartials(
+                jobId,
+                summaryPartialsWithLanguage(partials, summaryLanguageOverride),
+              ),
             );
-            await _renewLease(jobId);
             await _renewRemoteClaim(job!, settings, relaySession);
           },
         );
-        await _database.saveSummary(jobId, summary);
+        await _checkpoint(
+          jobId,
+          owner,
+          () => _database.saveSummary(jobId, summary),
+        );
         if (summaryLanguageOverride != null) {
-          await _database.saveSummaryPartials(
+          await _checkpoint(
             jobId,
-            summaryPartialsWithLanguage(const [], summaryLanguageOverride),
+            owner,
+            () => _database.saveSummaryPartials(
+              jobId,
+              summaryPartialsWithLanguage(const [], summaryLanguageOverride),
+            ),
           );
         }
       }
-      if (replacement == null) await _saveLectureTasks(job, subject, summary);
 
       final confidence =
           classification?.confidence ?? job.classificationConfidence ?? 1.0;
@@ -796,15 +861,29 @@ class SyncCoordinator {
               classification == null) ||
           policyAction == ClassificationAction.autoPublish;
       if (!autoPublish) {
-        await _database.setJobStatus(
+        await _checkpoint(
           jobId,
-          SyncJobStatus.needsReview,
-          confidence < settings.reviewThreshold
-              ? 'Classification below review threshold'
-              : 'Class confirmation required before publishing',
+          owner,
+          () => _database.setJobStatus(
+            jobId,
+            SyncJobStatus.needsReview,
+            confidence < settings.reviewThreshold
+                ? 'Classification below review threshold'
+                : 'Class confirmation required before publishing',
+          ),
         );
-        if (settings.notificationsEnabled) await _notifier.needsReview(jobId);
+        if (settings.notificationsEnabled) {
+          await _quietNotification(() => _notifier.needsReview(jobId));
+        }
         return true;
+      }
+
+      if (replacement == null) {
+        await _checkpoint(
+          jobId,
+          owner,
+          () => _saveLectureTasks(job!, subject!, summary),
+        );
       }
 
       final summariesId = settings.notionSummariesDataSourceId;
@@ -817,14 +896,18 @@ class SyncCoordinator {
           retryable: false,
         );
       }
-      await _database.setJobStatus(
+      await _checkpoint(
         jobId,
-        SyncJobStatus.publishing,
-        'Publishing to Notion',
+        owner,
+        () => _database.setJobStatus(
+          jobId,
+          SyncJobStatus.publishing,
+          'Publishing to Notion',
+        ),
       );
       job = await _database.readJob(jobId);
       if (job == null) return false;
-      await _renewLease(jobId);
+      await _renewLease(jobId, owner);
       if (replacement != null) {
         await _publishReplacement(
           job,
@@ -835,10 +918,22 @@ class SyncCoordinator {
           transcript,
           subject,
           summary,
+          owner,
         );
         return true;
       }
-      await _renewRemoteClaim(job, settings, relaySession);
+      await _publicationLease(job, settings, relaySession, notionToken, owner);
+      if (job.publicationAttemptSource != null &&
+          notionPageIdentity(job.publicationAttemptSource!) !=
+              notionPageIdentity(summariesId)) {
+        throw const IntegrationException(
+          integration: 'Notion',
+          code: 'publication_scope_changed',
+          userMessage:
+              'Reconnect the original summaries database to recover the pending publication.',
+          retryable: false,
+        );
+      }
       if (job.notionPageId == null && settings.notionMetadataEnabled) {
         final existing = await _notion.findSummaryByFirefliesId(
           token: notionToken,
@@ -846,41 +941,134 @@ class SyncCoordinator {
           firefliesId: job.firefliesId,
         );
         if (existing != null) {
-          await _database.saveNotionPage(jobId, existing.id, existing.url);
+          await _checkpoint(
+            jobId,
+            owner,
+            () => _database.saveNotionPage(jobId, existing.id, existing.url),
+          );
+          await _publicationLease(
+            job,
+            settings,
+            relaySession,
+            notionToken,
+            owner,
+          );
           await _notion.ensureSummaryContent(
             token: notionToken,
             pageId: existing.id,
             summary: summary,
             lectureDate: transcript.date,
             firefliesUrl: transcript.firefliesUrl,
+            onCheckpoint: () => _publicationLease(
+              job!,
+              settings,
+              relaySession,
+              notionToken,
+              owner,
+            ),
+          );
+          await _renewLease(jobId, owner);
+          await _publicationLease(
+            job,
+            settings,
+            relaySession,
+            notionToken,
+            owner,
           );
           await _completeRemoteClaim(job, settings, relaySession, existing.id);
-          await _database.setJobStatus(
-            jobId,
-            SyncJobStatus.duplicate,
-            'Existing Notion summary linked; duplicate prevented',
-            terminal: true,
-          );
-          if (settings.cleanCompletedPayloads && !settings.keepTranscripts) {
-            await _database.clearTranscriptPayload(jobId);
-          }
+          await _checkpoint(jobId, owner, () async {
+            await _database.setJobStatus(
+              jobId,
+              SyncJobStatus.duplicate,
+              'Existing Notion summary linked; duplicate prevented',
+              terminal: true,
+            );
+            if (settings.cleanCompletedPayloads && !settings.keepTranscripts) {
+              await _database.clearTranscriptPayload(jobId);
+            }
+          });
           return true;
         }
       }
       if (job.notionPageId == null) {
-        final page = await _notion.createSummaryPage(
-          token: notionToken,
-          dataSourceId: summariesId,
-          firefliesId: job.firefliesId,
-          lectureDate: transcript.date,
-          subjectId: subject.notionId,
-          summary: summary,
-          includeMetadata: settings.notionMetadataEnabled,
+        if (job.publicationAttemptSource != null) throw _createUnconfirmed;
+        await _renewLease(jobId, owner);
+        await _publicationLease(
+          job,
+          settings,
+          relaySession,
+          notionToken,
+          owner,
         );
-        await _database.saveNotionPage(jobId, page.id, page.url);
+        final intent = _uuid.v4();
+        if (relaySession != null && job.sourceType != 'manual') {
+          final allowed = await _relay.reservePublication(
+            baseUrl: settings.relayBaseUrl!,
+            token: relaySession,
+            firefliesId: job.firefliesId,
+            intent: intent,
+          );
+          if (!allowed) {
+            await _checkpoint(
+              jobId,
+              owner,
+              () => _database.checkpointPublicationAttempt(jobId, summariesId),
+            );
+            throw _createUnconfirmed;
+          }
+        }
+        await _checkpoint(
+          jobId,
+          owner,
+          () => _database.checkpointPublicationAttempt(jobId, summariesId),
+        );
+        NotionPageRef page;
+        try {
+          await _publicationLease(
+            job,
+            settings,
+            relaySession,
+            notionToken,
+            owner,
+          );
+          page = await _notion.createSummaryPage(
+            token: notionToken,
+            dataSourceId: summariesId,
+            firefliesId: job.firefliesId,
+            lectureDate: transcript.date,
+            subjectId: subject.notionId,
+            summary: summary,
+            includeMetadata: settings.notionMetadataEnabled,
+          );
+        } on IntegrationException catch (error) {
+          if (const {400, 401, 403, 404, 429}.contains(error.statusCode)) {
+            await _renewLease(jobId, owner);
+            if (relaySession != null && job.sourceType != 'manual') {
+              await _relay.releasePublication(
+                baseUrl: settings.relayBaseUrl!,
+                token: relaySession,
+                firefliesId: job.firefliesId,
+                intent: intent,
+              );
+            }
+            await _checkpoint(
+              jobId,
+              owner,
+              () => _database.checkpointPublicationAttempt(jobId, null),
+            );
+          }
+          rethrow;
+        }
+        await _checkpoint(
+          jobId,
+          owner,
+          () => _database.saveNotionPage(jobId, page.id, page.url),
+        );
         job = await _database.readJob(jobId);
         if (job == null) return false;
       }
+      await _renewLease(jobId, owner);
+      await _publicationLease(job, settings, relaySession, notionToken, owner);
       if (job.reprocessMode == 'replace') {
         await _notion.replaceSummaryPage(
           token: notionToken,
@@ -891,8 +1079,15 @@ class SyncCoordinator {
           summary: summary,
           firefliesUrl: transcript.firefliesUrl,
           includeMetadata: settings.notionMetadataEnabled,
+          onCheckpoint: () => _publicationLease(
+            job!,
+            settings,
+            relaySession,
+            notionToken,
+            owner,
+          ),
         );
-        await _database.finishReprocess(jobId);
+        await _checkpoint(jobId, owner, () => _database.finishReprocess(jobId));
       } else {
         await _notion.ensureSummaryContent(
           token: notionToken,
@@ -900,37 +1095,46 @@ class SyncCoordinator {
           summary: summary,
           lectureDate: transcript.date,
           firefliesUrl: transcript.firefliesUrl,
+          onCheckpoint: () => _publicationLease(
+            job!,
+            settings,
+            relaySession,
+            notionToken,
+            owner,
+          ),
         );
       }
-      await _completeRemoteClaim(
-        job,
-        settings,
-        relaySession,
-        job.notionPageId!,
-      );
-      await _database.setJobStatus(
-        jobId,
-        SyncJobStatus.success,
-        'Published to Notion',
-        terminal: true,
-      );
+      await _renewLease(jobId, owner);
+      await _publicationLease(job, settings, relaySession, notionToken, owner);
+      final pageId = job.notionPageId!;
+      await _completeRemoteClaim(job, settings, relaySession, pageId);
+      await _checkpoint(jobId, owner, () async {
+        await _database.setJobStatus(
+          jobId,
+          SyncJobStatus.success,
+          'Published to Notion',
+          terminal: true,
+        );
+        if (settings.cleanCompletedPayloads && !settings.keepTranscripts) {
+          await _database.clearTranscriptPayload(jobId);
+        }
+      });
       if (settings.notificationsEnabled) {
-        await _notifier.success(jobId, subject.name);
-      }
-      if (settings.cleanCompletedPayloads && !settings.keepTranscripts) {
-        await _database.clearTranscriptPayload(jobId);
+        await _quietNotification(() => _notifier.success(jobId, subject!.name));
       }
       return true;
     } on IntegrationException catch (error) {
-      await _recordFailure(jobId, error);
+      await _recordFailure(jobId, owner, error);
       return false;
-    } catch (error) {
+    } catch (_) {
       await _recordFailure(
         jobId,
+        owner,
         IntegrationException(
           integration: 'ClassSync',
           code: 'unexpected',
-          userMessage: SecretRedactor.redact(error.toString()),
+          userMessage:
+              'An unexpected sync error occurred. Retry this recording or check its connection settings.',
           retryable: true,
         ),
       );
@@ -968,9 +1172,10 @@ class SyncCoordinator {
     LectureTranscript transcript,
     AcademicSubject subject,
     LectureSummary summary,
+    String owner,
   ) async {
     await _assertReplacementScope(replacement, token);
-    await _renewLease(job.id);
+    await _renewLease(job.id, owner);
     await _renewRemoteClaim(job, settings, relaySession);
     await _notion.validateReplacementSource(
       token: token,
@@ -1000,11 +1205,11 @@ class SyncCoordinator {
           );
         }
         await _assertReplacementScope(replacement, token);
-        await _renewLease(job.id);
+        await _renewLease(job.id, owner);
         await _database.checkpointSummaryReplacement(
           job.id,
           replacement,
-          expectedLeaseOwner: _owner,
+          expectedLeaseOwner: owner,
         );
         try {
           candidate = await _notion.createSummaryPage(
@@ -1024,7 +1229,7 @@ class SyncCoordinator {
               job.id,
               replacement,
               createAttempted: false,
-              expectedLeaseOwner: _owner,
+              expectedLeaseOwner: owner,
             );
           }
           rethrow;
@@ -1041,7 +1246,7 @@ class SyncCoordinator {
         replacement,
         newPageId: newId,
         newPageUrl: newUrl,
-        expectedLeaseOwner: _owner,
+        expectedLeaseOwner: owner,
       );
     }
     if (notionPageIdentity(newId) ==
@@ -1063,9 +1268,11 @@ class SyncCoordinator {
       summary: summary,
       lectureDate: transcript.date,
       firefliesUrl: transcript.firefliesUrl,
+      onCheckpoint: () =>
+          _publicationLease(job, settings, relaySession, token, owner),
     );
     await _assertReplacementScope(replacement, token);
-    await _renewLease(job.id);
+    await _renewLease(job.id, owner);
     await _renewRemoteClaim(job, settings, relaySession);
     await _notion.promoteReplacementPage(
       token: token,
@@ -1084,7 +1291,7 @@ class SyncCoordinator {
     final publishedId = newId;
     await _database.transaction(() async {
       final current = await _database.readJob(job.id);
-      if (current?.leaseOwner != _owner ||
+      if (current?.leaseOwner != owner ||
           current?.summaryReplacement?.oldPageId != replacement.oldPageId) {
         throw _replacementInProgress;
       }
@@ -1094,7 +1301,7 @@ class SyncCoordinator {
         newPageId: publishedId,
         newPageUrl: newUrl,
         published: true,
-        expectedLeaseOwner: _owner,
+        expectedLeaseOwner: owner,
       );
       await _database.saveNotionPage(job.id, publishedId, newUrl);
       await _database.finishReprocess(job.id);
@@ -1125,7 +1332,7 @@ class SyncCoordinator {
       }
     }
     if (settings.notificationsEnabled) {
-      await _notifier.success(job.id, subject.name);
+      await _quietNotification(() => _notifier.success(job.id, subject.name));
     }
   }
 
@@ -1316,8 +1523,45 @@ class SyncCoordinator {
     );
   }
 
-  Future<void> _renewLease(String jobId) async {
-    if (!await _database.renewLease(jobId, _owner)) {
+  Future<T> _checkpoint<T>(
+    String jobId,
+    String owner,
+    Future<T> Function() write,
+  ) => _database.transaction(() async {
+    await _renewLease(jobId, owner);
+    return write();
+  });
+
+  Future<void> _publicationLease(
+    SyncJob job,
+    AppSettings settings,
+    String? session,
+    String token,
+    String owner,
+  ) async {
+    await _renewLease(job.id, owner);
+    final current = await _database.readSettings();
+    final liveToken = await _credentials.read(CredentialKey.notionToken);
+    final dataSource = settings.notionSummariesDataSourceId;
+    if (dataSource == null ||
+        current.notionSummariesDataSourceId == null ||
+        notionPageIdentity(dataSource) !=
+            notionPageIdentity(current.notionSummariesDataSourceId!) ||
+        current.notionMetadataEnabled != settings.notionMetadataEnabled ||
+        liveToken != token) {
+      throw const IntegrationException(
+        integration: 'Notion',
+        code: 'publication_scope_changed',
+        userMessage:
+            'The Notion connection or summaries database changed. Reconnect the original database before retrying.',
+        retryable: false,
+      );
+    }
+    await _renewRemoteClaim(job, settings, session);
+  }
+
+  Future<void> _renewLease(String jobId, String owner) async {
+    if (!await _database.renewLease(jobId, owner)) {
       throw const IntegrationException(
         integration: 'ClassSync',
         code: 'lease_lost',
@@ -1384,7 +1628,10 @@ class SyncCoordinator {
     return transcript;
   }
 
-  Future<LectureTranscript> _fetchFirefliesTranscript(SyncJob job) async {
+  Future<LectureTranscript> _fetchFirefliesTranscript(
+    SyncJob job,
+    String owner,
+  ) async {
     final connections = await _credentials.readFirefliesConnections();
     if (connections.isEmpty) {
       throw const IntegrationException(
@@ -1409,7 +1656,11 @@ class SyncCoordinator {
         );
         final sourceType = 'fireflies:${connection.id}';
         if (job.sourceType != sourceType) {
-          await _database.setJobSourceType(job.id, sourceType);
+          await _checkpoint(
+            job.id,
+            owner,
+            () => _database.setJobSourceType(job.id, sourceType),
+          );
         }
         return transcript;
       } on IntegrationException catch (failure) {
@@ -1492,11 +1743,23 @@ class SyncCoordinator {
     );
   }
 
-  Future<void> _recordFailure(String jobId, IntegrationException error) async {
+  Future<void> _recordFailure(
+    String jobId,
+    String owner,
+    IntegrationException error,
+  ) async {
     ModelRetryPrompt? modelPrompt;
     final recorded = await _database.transaction(() async {
       final current = await _database.readJob(jobId);
-      if (current == null || current.leaseOwner != _owner) return false;
+      if (current == null || current.leaseOwner != owner) return false;
+      if (error.integration == 'ClassSync Relay' &&
+          error.code == 'claim_lost') {
+        await _database.deferContendedJob(
+          jobId,
+          DateTime.now().toUtc().add(const Duration(minutes: 2)),
+        );
+        return false;
+      }
       final nextAttempt = current.attemptCount + 1;
       final retryable =
           error.retryable && _retryPolicy.shouldRetry(nextAttempt);
@@ -1537,7 +1800,19 @@ class SyncCoordinator {
       _onModelRetrySuggested?.call(modelPrompt!);
     }
     if (recorded && (await _database.readSettings()).notificationsEnabled) {
-      await _notifier.failure(jobId, SecretRedactor.redact(error.userMessage));
+      await _quietNotification(
+        () =>
+            _notifier.failure(jobId, SecretRedactor.redact(error.userMessage)),
+      );
+    }
+  }
+
+  Future<void> _quietNotification(Future<void> Function() deliver) async {
+    try {
+      await deliver();
+    } catch (_) {
+      // The persisted job/timeline remains authoritative even if the OS
+      // denies or fails to deliver a toast.
     }
   }
 

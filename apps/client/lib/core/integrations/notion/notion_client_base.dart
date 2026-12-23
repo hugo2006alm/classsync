@@ -369,7 +369,7 @@ class NotionClient {
       final response = await _dio.post<Map<String, dynamic>>(
         '/data_sources/${Uri.encodeComponent(dataSourceId)}/query',
         data: {
-          'page_size': 1,
+          'page_size': 2,
           'sorts': [
             {'timestamp': 'created_time', 'direction': 'descending'},
           ],
@@ -380,9 +380,40 @@ class NotionClient {
         },
         options: _options(token),
       );
-      final results = response.data?['results'] as List<dynamic>? ?? const [];
+      final body = response.data;
+      final results = body?['results'];
+      if (body?['object'] != 'list' ||
+          results is! List ||
+          body?['has_more'] is! bool) {
+        throw _summaryLookupIncomplete;
+      }
+      if (results.length > 1) {
+        throw const IntegrationException(
+          integration: 'Notion',
+          code: 'summary_identity_ambiguous',
+          userMessage:
+              'More than one Notion page has this recording identifier. Resolve the duplicate in the summaries database before retrying.',
+          retryable: false,
+        );
+      }
+      // Only a complete, verified list can authorize a new page. Never
+      // interpret a malformed page or incomplete cursor as absence.
+      if (body!['has_more'] != false || body['next_cursor'] != null) {
+        throw _summaryLookupIncomplete;
+      }
       if (results.isEmpty) return null;
-      final page = results.first as Map<String, dynamic>;
+      final page = results.first;
+      if (page is! Map<String, dynamic> ||
+          !_matchesSummaryPage(
+            page,
+            dataSourceId: dataSourceId,
+            recordingKeys: {firefliesId},
+          ) ||
+          page['is_archived'] == true ||
+          page['archived'] == true ||
+          (page['url'] != null && page['url'] is! String)) {
+        throw _summaryLookupIncomplete;
+      }
       return NotionPageRef(
         id: page['id'] as String,
         url: page['url'] as String?,
@@ -442,31 +473,13 @@ class NotionClient {
         options: _options(token)..headers!['notion-version'] = '2026-12-01',
       );
       final page = result.data;
-      final parent = page?['parent'];
-      final props = page?['properties'];
-      final property = props is Map ? props['Fireflies ID'] : null;
-      final values = property is Map ? property['rich_text'] : null;
-      final key = values is List
-          ? values
-                .whereType<Map>()
-                .map(
-                  (item) =>
-                      item['plain_text'] ??
-                      (item['text'] is Map
-                          ? (item['text'] as Map)['content']
-                          : ''),
-                )
-                .join()
-          : '';
       if (page == null ||
-          page['object'] != 'page' ||
           _pageIdentity(page['id']) != _pageIdentity(pageId) ||
-          page['in_trash'] != false ||
-          parent is! Map ||
-          parent['type'] != 'data_source_id' ||
-          _pageIdentity(parent['data_source_id']) !=
-              _pageIdentity(dataSourceId) ||
-          !recordingKeys.contains(key)) {
+          !_matchesSummaryPage(
+            page,
+            dataSourceId: dataSourceId,
+            recordingKeys: recordingKeys,
+          )) {
         throw _summaryOwnershipUnknown;
       }
       return page;
@@ -474,6 +487,48 @@ class NotionClient {
       throw IntegrationException.fromDio('Notion', error);
     }
   }
+
+  static bool _matchesSummaryPage(
+    Map<String, dynamic> page, {
+    required String dataSourceId,
+    required Set<String> recordingKeys,
+  }) {
+    final parent = page['parent'];
+    final props = page['properties'];
+    final property = props is Map ? props['Fireflies ID'] : null;
+    final values = property is Map ? property['rich_text'] : null;
+    if (page['object'] != 'page' ||
+        page['id'] is! String ||
+        (page['id'] as String).trim().isEmpty ||
+        page['in_trash'] != false ||
+        dataSourceId.trim().isEmpty ||
+        parent is! Map ||
+        parent['type'] != 'data_source_id' ||
+        _pageIdentity(parent['data_source_id']) !=
+            _pageIdentity(dataSourceId) ||
+        values is! List ||
+        values.isEmpty) {
+      return false;
+    }
+    final key = StringBuffer();
+    for (final item in values) {
+      if (item is! Map) return false;
+      final text =
+          item['plain_text'] ??
+          (item['text'] is Map ? (item['text'] as Map)['content'] : null);
+      if (text is! String) return false;
+      key.write(text);
+    }
+    return key.isNotEmpty && recordingKeys.contains(key.toString());
+  }
+
+  static const _summaryLookupIncomplete = IntegrationException(
+    integration: 'Notion',
+    code: 'summary_lookup_unverified',
+    userMessage:
+        'The recording lookup was incomplete or returned an unverified page. No page was created. Retry after Notion responds normally.',
+    retryable: true,
+  );
 
   static String? _pageIdentity(Object? value) =>
       value is String ? value.replaceAll('-', '').toLowerCase() : null;
@@ -636,9 +691,11 @@ class NotionClient {
     required LectureSummary summary,
     required String? firefliesUrl,
     required bool includeMetadata,
+    Future<void> Function()? onCheckpoint,
   }) async {
     _validateMetadata(firefliesId: firefliesId, summary: summary);
     try {
+      await onCheckpoint?.call();
       await _dio.patch<void>(
         '/pages/${Uri.encodeComponent(pageId)}',
         data: {
@@ -658,12 +715,14 @@ class NotionClient {
         summary: summary,
         lectureDate: lectureDate,
         firefliesUrl: firefliesUrl,
+        onCheckpoint: onCheckpoint,
       );
       final revision = _contentRevision(summary, lectureDate, firefliesUrl);
       final children = await _children(token: token, pageId: pageId);
       for (final block in children) {
         final marker = _ownedMarker(block);
         if (marker == null || marker.revision == revision) continue;
+        await onCheckpoint?.call();
         await _dio.delete<void>(
           '/blocks/${Uri.encodeComponent(block['id'] as String)}',
           options: _options(token),
@@ -682,6 +741,7 @@ class NotionClient {
     required LectureSummary summary,
     required DateTime lectureDate,
     required String? firefliesUrl,
+    Future<void> Function()? onCheckpoint,
   }) async {
     final blocks = _summaryBlocks(
       summary: summary,
@@ -703,6 +763,7 @@ class NotionClient {
       }
       for (var index = 0; index < chunks.length; index += 1) {
         if (completed.contains(index)) continue;
+        await onCheckpoint?.call();
         await _dio.patch<void>(
           '/blocks/${Uri.encodeComponent(pageId)}/children',
           data: {

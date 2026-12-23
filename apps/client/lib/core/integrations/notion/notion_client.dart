@@ -56,7 +56,7 @@ class NotionContentBlock extends base.NotionContentBlock {
 /// could checkpoint chunks safely. The wrapper keeps the same checkpointing
 /// guarantee while using an invisible paragraph parent whose children are
 /// immediately visible in Notion. Legacy ClassSync toggles are migrated when a
-/// summary is opened or re-published.
+/// summary is explicitly re-published. Opening is read-only.
 class NotionClient extends base.NotionClient {
   NotionClient({Dio? dio}) : this._(dio ?? createDio(baseUrl: _baseUrl));
 
@@ -81,7 +81,6 @@ class NotionClient extends base.NotionClient {
     required String pageId,
   }) async {
     try {
-      await _migrateLegacySummaryContent(token: token, pageId: pageId);
       final output = <NotionContentBlock>[];
       await _readContentLevel(
         token: token,
@@ -102,6 +101,7 @@ class NotionClient extends base.NotionClient {
     required LectureSummary summary,
     required DateTime lectureDate,
     required String? firefliesUrl,
+    Future<void> Function()? onCheckpoint,
   }) async {
     final blocks = super.renderSummaryBlocks(
       summary: summary,
@@ -117,9 +117,15 @@ class NotionClient extends base.NotionClient {
     try {
       final children = await _children(token: token, blockId: pageId);
       final completed = children
+          .where((block) => block['has_children'] == true)
           .map(_ownedMarker)
           .whereType<_OwnedMarker>()
-          .where((marker) => marker.revision == revision && !marker.legacy)
+          .where(
+            (marker) =>
+                marker.revision == revision &&
+                marker.total == chunks.length &&
+                !marker.legacy,
+          )
           .map((marker) => marker.chunk)
           .toSet();
 
@@ -132,18 +138,25 @@ class NotionClient extends base.NotionClient {
           chunk: index,
           total: chunks.length,
           children: chunks[index],
+          onCheckpoint: onCheckpoint,
         );
       }
 
+      // An accepted PATCH alone does not establish that the current
+      // complete revision is readable; retain the old revision on lag.
+      await _verifyVisibleRevision(token, pageId, revision, chunks.length);
       await _migrateLegacySummaryContent(
         token: token,
         pageId: pageId,
         onlyRevision: revision,
+        onCheckpoint: onCheckpoint,
       );
       await _cleanVisibleMarkers(
         token: token,
         pageId: pageId,
         currentRevision: revision,
+        expectedTotal: chunks.length,
+        onCheckpoint: onCheckpoint,
       );
     } on DioException catch (error) {
       throw IntegrationException.fromDio('Notion', error);
@@ -157,6 +170,7 @@ class NotionClient extends base.NotionClient {
     required int chunk,
     required int total,
     required List<Map<String, dynamic>> children,
+    Future<void> Function()? onCheckpoint,
   }) async {
     for (var attempt = 0; attempt < 3; attempt += 1) {
       if (attempt > 0) {
@@ -164,12 +178,14 @@ class NotionClient extends base.NotionClient {
         try {
           final current = await _children(token: token, blockId: pageId);
           final alreadyWritten = current
+              .where((block) => block['has_children'] == true)
               .map(_ownedMarker)
               .any(
                 (marker) =>
                     marker != null &&
                     !marker.legacy &&
                     marker.revision == revision &&
+                    marker.total == total &&
                     marker.chunk == chunk,
               );
           if (alreadyWritten) return;
@@ -179,6 +195,7 @@ class NotionClient extends base.NotionClient {
         }
       }
       try {
+        await onCheckpoint?.call();
         await _dio.patch<void>(
           '/blocks/${Uri.encodeComponent(pageId)}/children',
           data: {
@@ -216,38 +233,6 @@ class NotionClient extends base.NotionClient {
         token: token,
         blockId: pageId,
       )).any((block) => _ownedMarker(block) != null);
-    } on DioException catch (error) {
-      throw IntegrationException.fromDio('Notion', error);
-    }
-  }
-
-  @override
-  Future<void> replaceSummaryPage({
-    required String token,
-    required String pageId,
-    required String firefliesId,
-    required DateTime lectureDate,
-    required String subjectId,
-    required LectureSummary summary,
-    required String? firefliesUrl,
-    required bool includeMetadata,
-  }) async {
-    await super.replaceSummaryPage(
-      token: token,
-      pageId: pageId,
-      firefliesId: firefliesId,
-      lectureDate: lectureDate,
-      subjectId: subjectId,
-      summary: summary,
-      firefliesUrl: firefliesUrl,
-      includeMetadata: includeMetadata,
-    );
-    try {
-      await _cleanVisibleMarkers(
-        token: token,
-        pageId: pageId,
-        currentRevision: _contentRevision(summary, lectureDate, firefliesUrl),
-      );
     } on DioException catch (error) {
       throw IntegrationException.fromDio('Notion', error);
     }
@@ -311,16 +296,11 @@ class NotionClient extends base.NotionClient {
   Future<void> _migrateLegacySummaryContent({
     required String token,
     required String pageId,
-    String? onlyRevision,
+    required String onlyRevision,
+    Future<void> Function()? onCheckpoint,
   }) async {
     final topLevel = await _children(token: token, blockId: pageId);
-    final markers = topLevel
-        .map(_ownedMarker)
-        .whereType<_OwnedMarker>()
-        .toList();
-    final targetRevision =
-        onlyRevision ?? (markers.isEmpty ? null : markers.last.revision);
-    if (targetRevision == null) return;
+    final targetRevision = onlyRevision;
 
     for (final block in topLevel) {
       final marker = _ownedMarker(block);
@@ -329,6 +309,7 @@ class NotionClient extends base.NotionClient {
       }
       final blockId = block['id'] as String;
       if (marker.revision != targetRevision) {
+        await onCheckpoint?.call();
         await _dio.delete<void>(
           '/blocks/${Uri.encodeComponent(blockId)}',
           options: _options(token),
@@ -341,10 +322,13 @@ class NotionClient extends base.NotionClient {
           .map(_cloneGeneratedChild)
           .whereType<Map<String, dynamic>>()
           .toList();
-      if (legacyChildren.isNotEmpty && migratedChildren.isEmpty) {
+      if (migratedChildren.length != legacyChildren.length ||
+          legacyChildren.any((child) => child['has_children'] == true)) {
+        // Never delete a legacy container if conversion would omit children.
         continue;
       }
 
+      await onCheckpoint?.call();
       await _dio.patch<void>(
         '/blocks/${Uri.encodeComponent(pageId)}/children',
         data: {
@@ -363,32 +347,73 @@ class NotionClient extends base.NotionClient {
         },
         options: _options(token),
       );
+      await onCheckpoint?.call();
       await _dio.delete<void>(
         '/blocks/${Uri.encodeComponent(blockId)}',
         options: _options(token),
       );
     }
+  }
 
-    await _cleanVisibleMarkers(
-      token: token,
-      pageId: pageId,
-      currentRevision: targetRevision,
-    );
+  Future<List<Map<String, dynamic>>> _verifyVisibleRevision(
+    String token,
+    String pageId,
+    String revision,
+    int expectedTotal,
+  ) async {
+    final children = await _children(token: token, blockId: pageId);
+    final completed = children
+        .where((block) => block['has_children'] == true)
+        .map(_ownedMarker)
+        .whereType<_OwnedMarker>()
+        .where(
+          (marker) =>
+              !marker.legacy &&
+              marker.revision == revision &&
+              marker.total == expectedTotal &&
+              marker.chunk >= 0 &&
+              marker.chunk < expectedTotal,
+        )
+        .map((marker) => marker.chunk)
+        .toSet();
+    if (completed.length != expectedTotal) {
+      throw const IntegrationException(
+        integration: 'Notion',
+        code: 'revision_not_visible',
+        userMessage:
+            'Notion has not confirmed every summary part yet. ClassSync will check again and keep the previous revision.',
+        retryable: true,
+      );
+    }
+    return children;
   }
 
   Future<void> _cleanVisibleMarkers({
     required String token,
     required String pageId,
     required String currentRevision,
+    required int expectedTotal,
+    Future<void> Function()? onCheckpoint,
   }) async {
-    final children = await _children(token: token, blockId: pageId);
+    final children = await _verifyVisibleRevision(
+      token,
+      pageId,
+      currentRevision,
+      expectedTotal,
+    );
     final seenChunks = <int>{};
     for (final block in children) {
       final marker = _ownedMarker(block);
       if (marker == null || marker.legacy || block['id'] is! String) continue;
-      if (marker.revision == currentRevision && seenChunks.add(marker.chunk)) {
+      if (block['has_children'] == true &&
+          marker.revision == currentRevision &&
+          marker.total == expectedTotal &&
+          marker.chunk >= 0 &&
+          marker.chunk < expectedTotal &&
+          seenChunks.add(marker.chunk)) {
         continue;
       }
+      await onCheckpoint?.call();
       await _dio.delete<void>(
         '/blocks/${Uri.encodeComponent(block['id'] as String)}',
         options: _options(token),

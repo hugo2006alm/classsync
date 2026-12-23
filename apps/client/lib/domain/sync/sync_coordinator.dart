@@ -80,6 +80,15 @@ class SyncCoordinator extends base.SyncCoordinator {
       final job = await _database.readJob(jobId);
       if (job == null) return;
       final now = DateTime.now().toUtc();
+      if (job.publicationAttemptSource != null) {
+        throw const IntegrationException(
+          integration: 'Notion',
+          code: 'initial_create_unconfirmed',
+          userMessage:
+              'Recover the pending Notion publication before discarding this recording.',
+          retryable: false,
+        );
+      }
       if (job.hasPublishedSummary) {
         throw const IntegrationException(
           integration: 'ClassSync',

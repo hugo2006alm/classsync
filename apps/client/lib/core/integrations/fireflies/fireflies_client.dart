@@ -139,6 +139,15 @@ class FirefliesClient {
         retryable: true,
       );
     }
+    if (item['id'] != transcriptId) {
+      throw const IntegrationException(
+        integration: 'Fireflies',
+        code: 'transcript_identity_mismatch',
+        userMessage:
+            'Fireflies did not return the requested recording. No transcript was saved.',
+        retryable: false,
+      );
+    }
     final sentences = (item['sentences'] as List<dynamic>? ?? const [])
         .whereType<Map<String, dynamic>>()
         .map(
@@ -161,7 +170,7 @@ class FirefliesClient {
       );
     }
     return LectureTranscript(
-      firefliesId: item['id'] as String? ?? transcriptId,
+      firefliesId: transcriptId,
       title: item['title'] as String? ?? 'Untitled lecture',
       date: _parseFirefliesDate(item),
       firefliesUrl: item['transcript_url'] as String?,

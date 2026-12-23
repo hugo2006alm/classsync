@@ -169,6 +169,7 @@ class RelayClient {
           headers: {
             ..._sessionHeaders(token),
             'x-classsync-reprocess-page-id': ?reprocessPageId,
+            'x-classsync-publication-guard': '1',
           },
         ),
       );
@@ -182,6 +183,72 @@ class RelayClient {
     }
   }
 
+  /// The relay remembers an initial Notion create authorization across lease
+  /// takeover. A lost response must never grant a second POST.
+  Future<bool> reservePublication({
+    required String baseUrl,
+    required String token,
+    required String firefliesId,
+    required String intent,
+  }) async {
+    final result = await _publicationIntent(
+      baseUrl,
+      token,
+      firefliesId,
+      intent,
+      'reserve',
+    );
+    final allowed = result['createAllowed'];
+    if (allowed is! bool) throw _publicationProtocolMismatch;
+    return allowed;
+  }
+
+  /// Only invoke after an explicit server response proving Notion rejected
+  /// the create. Uncertain transport/5xx outcomes remain reserved.
+  Future<void> releasePublication({
+    required String baseUrl,
+    required String token,
+    required String firefliesId,
+    required String intent,
+  }) async {
+    final result = await _publicationIntent(
+      baseUrl,
+      token,
+      firefliesId,
+      intent,
+      'release',
+    );
+    if (result['released'] != true) throw _publicationProtocolMismatch;
+  }
+
+  Future<Map<String, dynamic>> _publicationIntent(
+    String baseUrl,
+    String token,
+    String firefliesId,
+    String intent,
+    String action,
+  ) async {
+    try {
+      final result = await _dio.post<Map<String, dynamic>>(
+        '${_base(baseUrl)}${_path(token, '/claims', '/account/claims')}/${Uri.encodeComponent(firefliesId)}/publication',
+        data: {'action': action, 'intent': intent},
+        options: Options(headers: _sessionHeaders(token)),
+      );
+      return result.data ?? const {};
+    } on DioException catch (error) {
+      if (error.response?.statusCode == 404) throw _publicationProtocolMismatch;
+      throw IntegrationException.fromDio('ClassSync Relay', error);
+    }
+  }
+
+  static const _publicationProtocolMismatch = IntegrationException(
+    integration: 'ClassSync Relay',
+    code: 'publication_guard_unavailable',
+    userMessage:
+        'The relay does not support safe summary publication yet. Update the relay and retry; no new page was created.',
+    retryable: false,
+  );
+
   Future<void> completeClaim({
     required String baseUrl,
     required String token,
@@ -192,7 +259,12 @@ class RelayClient {
       await _dio.post<void>(
         '${_base(baseUrl)}${_path(token, '/claims', '/account/claims')}/${Uri.encodeComponent(firefliesId)}/complete',
         data: {'notionPageId': notionPageId},
-        options: Options(headers: _sessionHeaders(token)),
+        options: Options(
+          headers: {
+            ..._sessionHeaders(token),
+            'x-classsync-publication-guard': '1',
+          },
+        ),
       );
     } on DioException catch (error) {
       throw IntegrationException.fromDio('ClassSync Relay', error);
