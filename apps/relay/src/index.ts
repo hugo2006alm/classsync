@@ -343,17 +343,19 @@ async function claimAccountTranscript(
      SET device_id = ?, lease_expires_at = ?, status = 'processing', updated_at = ?
      WHERE account_id = ? AND fireflies_transcript_id = ?
        AND ((status != 'completed' AND (device_id = ? OR lease_expires_at <= ?))
-         OR (status = 'completed' AND notion_page_id = ?))`,
+         OR (status = 'completed' AND notion_page_id = ?))
+       AND (? = '1' OR publication_intent IS NULL OR notion_page_id IS NOT NULL)`,
   ).bind(deviceId, expires, nowIso, accountId, transcriptId, deviceId, nowIso,
-    request.headers.get("x-classsync-reprocess-page-id")).run();
+    request.headers.get("x-classsync-reprocess-page-id"), request.headers.get("x-classsync-publication-guard")).run();
   const claim = await env.DB.prepare(
     `SELECT fireflies_transcript_id, device_id, lease_expires_at, status,
-            notion_page_id, updated_at
+            notion_page_id, updated_at, publication_intent
      FROM account_processing_claims
      WHERE account_id = ? AND fireflies_transcript_id = ?`,
   ).bind(accountId, transcriptId).first<ProcessingClaimRow>();
   return json({
-    acquired: claim?.device_id === deviceId && claim.status === "processing",
+    acquired: claim?.device_id === deviceId && claim.status === "processing" &&
+      (request.headers.get("x-classsync-publication-guard") === "1" || !claim.publication_intent || claim.notion_page_id !== null),
     completed: claim?.status === "completed",
     notionPageId: claim?.notion_page_id ?? null,
     leaseExpiresAt: claim?.lease_expires_at ?? null,
@@ -378,16 +380,21 @@ async function completeAccountTranscript(
   if (typeof notionPageId !== "string" || notionPageId.trim().length === 0 || notionPageId.length > 128) {
     return json({ error: "invalid_payload" }, 400);
   }
+  const now = new Date().toISOString();
   const result = await env.DB.prepare(
     `UPDATE account_processing_claims
      SET status = 'completed', notion_page_id = ?, updated_at = ?
-     WHERE account_id = ? AND fireflies_transcript_id = ? AND device_id = ?`,
+     WHERE account_id = ? AND fireflies_transcript_id = ? AND device_id = ?
+       AND (? = '1' OR publication_intent IS NULL OR notion_page_id IS NOT NULL)
+       AND ((status = 'processing' AND lease_expires_at > ?) OR (status = 'completed' AND notion_page_id = ?))`,
   ).bind(
     notionPageId,
-    new Date().toISOString(),
+    now,
     accountId,
     transcriptId,
     deviceId,
+    request.headers.get("x-classsync-publication-guard"),
+    now, notionPageId,
   ).run();
   return (result.meta.changes ?? 0) === 1
     ? json({ completed: true })
@@ -664,20 +671,22 @@ async function claimTranscript(
      SET device_id = ?, lease_expires_at = ?, status = 'processing', updated_at = ?
      WHERE fireflies_transcript_id = ?
        AND ((status != 'completed' AND (device_id = ? OR lease_expires_at <= ?))
-         OR (status = 'completed' AND notion_page_id = ?))`,
+         OR (status = 'completed' AND notion_page_id = ?))
+       AND (? = '1' OR publication_intent IS NULL OR notion_page_id IS NOT NULL)`,
   )
     .bind(deviceId, expires, nowIso, transcriptId, deviceId, nowIso,
-      request.headers.get("x-classsync-reprocess-page-id"))
+      request.headers.get("x-classsync-reprocess-page-id"), request.headers.get("x-classsync-publication-guard"))
     .run();
   const claim = await env.DB.prepare(
     `SELECT fireflies_transcript_id, device_id, lease_expires_at, status,
-            notion_page_id, updated_at
+            notion_page_id, updated_at, publication_intent
      FROM processing_claims WHERE fireflies_transcript_id = ?`,
   )
     .bind(transcriptId)
     .first<ProcessingClaimRow>();
   return json({
-    acquired: claim?.device_id === deviceId && claim.status === "processing",
+    acquired: claim?.device_id === deviceId && claim.status === "processing" &&
+      (request.headers.get("x-classsync-publication-guard") === "1" || !claim.publication_intent || claim.notion_page_id !== null),
     completed: claim?.status === "completed",
     notionPageId: claim?.notion_page_id ?? null,
     leaseExpiresAt: claim?.lease_expires_at ?? null,
@@ -701,16 +710,72 @@ async function completeTranscript(
   if (typeof notionPageId !== "string" || notionPageId.trim().length === 0 || notionPageId.length > 128) {
     return json({ error: "invalid_payload" }, 400);
   }
+  const now = new Date().toISOString();
   const result = await env.DB.prepare(
     `UPDATE processing_claims
      SET status = 'completed', notion_page_id = ?, updated_at = ?
-     WHERE fireflies_transcript_id = ? AND device_id = ?`,
+     WHERE fireflies_transcript_id = ? AND device_id = ?
+       AND (? = '1' OR publication_intent IS NULL OR notion_page_id IS NOT NULL)
+       AND ((status = 'processing' AND lease_expires_at > ?) OR (status = 'completed' AND notion_page_id = ?))`,
   )
-    .bind(notionPageId, new Date().toISOString(), transcriptId, deviceId)
+    .bind(notionPageId, now, transcriptId, deviceId, request.headers.get("x-classsync-publication-guard"), now, notionPageId)
     .run();
   return (result.meta.changes ?? 0) === 1
     ? json({ completed: true })
     : json({ error: "claim_not_owned" }, 409);
+}
+
+// A Notion create cannot be retried idempotently after a transport failure.
+// The durable intent remains set after lease takeover: lookup-only recovery.
+// Clear only the exact intent after an explicit Notion rejection.
+async function publicationIntent(
+  request: Request,
+  env: Env,
+  transcriptId: string,
+  accountScoped: boolean,
+): Promise<Response> {
+  const accountId = accountScoped ? await authenticatedAccount(request, env) : null;
+  const deviceId = accountScoped ? accountDeviceId(request) : await authenticatedDevice(request, env);
+  if (!deviceId || (accountScoped && !accountId)) return json({ error: "unauthorized" }, 401);
+  if (!transcriptId || transcriptId.length > 256) return json({ error: "invalid_id" }, 400);
+  let body: Record<string, unknown>;
+  try {
+    const value: unknown = await request.json();
+    if (!value || Array.isArray(value) || typeof value !== "object") throw new Error();
+    body = value as Record<string, unknown>;
+  } catch {
+    return json({ error: "invalid_json" }, 400);
+  }
+  if (Object.keys(body).length !== 2 ||
+      (body.action !== "reserve" && body.action !== "release") ||
+      typeof body.intent !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(body.intent)) {
+    return json({ error: "invalid_payload" }, 400);
+  }
+  // SQL identifiers derive only from the fixed route, not request data.
+  const table = accountScoped ? "account_processing_claims" : "processing_claims";
+  const scope = accountScoped ? "account_id = ? AND " : "";
+  const ids = accountScoped ? [accountId, transcriptId] : [transcriptId];
+  const now = new Date().toISOString();
+  const owned = `${scope}fireflies_transcript_id = ? AND device_id = ?
+       AND status = 'processing' AND lease_expires_at > ?`;
+  if (body.action === "reserve") {
+    const result = await env.DB.prepare(
+      `UPDATE ${table} SET publication_intent = ?, updated_at = ?
+       WHERE ${owned} AND publication_intent IS NULL AND notion_page_id IS NULL`,
+    ).bind(body.intent, now, ...ids, deviceId, now).run();
+    if ((result.meta.changes ?? 0) === 1) return json({ createAllowed: true });
+    const stillOwned = await env.DB.prepare(
+      `SELECT 1 FROM ${table} WHERE ${owned}`,
+    ).bind(...ids, deviceId, now).first();
+    return stillOwned ? json({ createAllowed: false }) : json({ error: "claim_not_owned" }, 409);
+  }
+  const result = await env.DB.prepare(
+    `UPDATE ${table} SET publication_intent = NULL, updated_at = ?
+     WHERE ${owned} AND publication_intent = ? AND notion_page_id IS NULL`,
+  ).bind(now, ...ids, deviceId, now, body.intent).run();
+  return (result.meta.changes ?? 0) === 1
+    ? json({ released: true }) : json({ error: "publication_not_owned" }, 409);
 }
 
 export default {
@@ -779,6 +844,12 @@ export default {
             env,
             decodeURIComponent(accountAcknowledgement[1]!),
           )
+        : methodNotAllowed();
+    }
+    const publication = url.pathname.match(/^\/(account\/)?claims\/([^/]+)\/publication$/);
+    if (publication) {
+      return request.method === "POST"
+        ? publicationIntent(request, env, decodeURIComponent(publication[2]!), publication[1] !== undefined)
         : methodNotAllowed();
     }
     const accountCompletion = url.pathname.match(
