@@ -404,6 +404,7 @@ class AcademicSyncService implements AcademicHubActions {
         } on IntegrationException catch (error) {
           if (error.code == 'invalid_credentials' ||
               error.code == 'invalidtoken' ||
+              error.code == 'invaliduser' ||
               error.statusCode == 401 ||
               error.statusCode == 403) {
             await _database.saveCursor(
@@ -1569,8 +1570,12 @@ class AcademicSyncService implements AcademicHubActions {
   Future<int> _syncMoodle(String token, List<AcademicSubject> subjects) async {
     final syncStarted = DateTime.now().toUtc();
     final since = await _database.readCursor('moodle_academic');
+    final lastAnnouncementCheck = await _database.readCursor(
+      'academic_success_moodleAnnouncements',
+    );
     final courseSubjects = <String, String?>{};
     var courseRecords = <AcademicRecord>[];
+    var coursesSaved = false;
     Future<void> saveCourses(List<MoodleCourse> courses) async {
       final previousCourses = await _database.readAcademicRecords(
         source: AcademicSource.moodle,
@@ -1623,13 +1628,14 @@ class AcademicSyncService implements AcademicHubActions {
         'academic_success_courses',
         DateTime.now().toUtc(),
       );
+      coursesSaved = true;
     }
 
     final bundle = await _read(
       () => _moodle.synchronize(token, since: since, onCourses: saveCourses),
       portal: false,
     );
-    await saveCourses(bundle.courses);
+    if (!coursesSaved) await saveCourses(bundle.courses);
 
     final savedAssignments = await _database.readAcademicRecords(
       source: AcademicSource.moodle,
@@ -1673,7 +1679,8 @@ class AcademicSyncService implements AcademicHubActions {
       };
       return _evaluationRecord(event, AcademicSource.moodle, payload: payload);
     }).toList();
-    if (since == null && bundle.assignmentsVerified) {
+    if (bundle.assignmentsVerified &&
+        (since == null || bundle.assignmentSnapshotComplete)) {
       await _replaceEvaluations(AcademicSource.moodle, evaluationRecords);
     } else {
       final merged = {
@@ -1713,32 +1720,40 @@ class AcademicSyncService implements AcademicHubActions {
         syncedAt: DateTime.now().toUtc(),
       );
     }).toList();
-    if (since == null && bundle.announcementsVerified) {
-      await _database.replaceAcademicRecords(
-        source: AcademicSource.moodle,
-        kind: AcademicRecordKind.announcement,
-        records: announcementRecords,
-      );
-    } else {
-      final merged = {
-        for (final record in oldAnnouncements) record.key: record,
-      };
-      for (final record in announcementRecords) {
-        merged[record.key] = record;
-      }
-      await _database.replaceAcademicRecords(
-        source: AcademicSource.moodle,
-        kind: AcademicRecordKind.announcement,
-        records: merged.values.toList(),
-      );
+    // Each forum response is a bounded recent page, not proof that older
+    // announcements were deleted. Merge by discussion identity and only apply
+    // the local retention budget after a verified bounded refresh.
+    final mergedAnnouncements = {
+      for (final record in oldAnnouncements) record.key: record,
+    };
+    for (final record in announcementRecords) {
+      mergedAnnouncements[record.key] = record;
     }
+    final orderedAnnouncements = mergedAnnouncements.values.toList()
+      ..sort((a, b) {
+        final time = (b.startsAt ?? b.syncedAt).compareTo(
+          a.startsAt ?? a.syncedAt,
+        );
+        return time != 0 ? time : a.key.compareTo(b.key);
+      });
+    await _database.replaceAcademicRecords(
+      source: AcademicSource.moodle,
+      kind: AcademicRecordKind.announcement,
+      records: bundle.announcementsVerified
+          ? orderedAnnouncements.take(300).toList()
+          : orderedAnnouncements,
+    );
     final settings = await _database.readSettings();
-    if (since != null &&
-        oldAnnouncements.isNotEmpty &&
+    if (lastAnnouncementCheck != null &&
         settings.notificationsEnabled &&
         await _academicNotificationEnabled('moodleAnnouncement')) {
       for (final record in announcementRecords.where(
-        (item) => !oldAnnouncementKeys.contains(item.key),
+        (item) =>
+            !oldAnnouncementKeys.contains(item.key) &&
+            item.startsAt != null &&
+            !item.startsAt!.isBefore(
+              lastAnnouncementCheck.subtract(const Duration(seconds: 1)),
+            ),
       )) {
         await _notifications.showAcademicUpdate(
           id: record.key,
@@ -1751,7 +1766,7 @@ class AcademicSyncService implements AcademicHubActions {
       await _database.clearCursor('academic_problem_moodleAnnouncements');
       await _database.saveCursor(
         'academic_success_moodleAnnouncements',
-        DateTime.now().toUtc(),
+        syncStarted,
       );
     } else {
       await _database.saveCursor(
@@ -1766,6 +1781,7 @@ class AcademicSyncService implements AcademicHubActions {
           DateTime.now().toUtc(),
         );
       }
+      if (bundle.authenticationFailure case final auth?) throw auth;
       throw const IntegrationException(
         integration: 'Moodle',
         code: 'partial_assignment_snapshot',
@@ -1774,6 +1790,7 @@ class AcademicSyncService implements AcademicHubActions {
         retryable: false,
       );
     }
+    if (bundle.authenticationFailure case final auth?) throw auth;
     await _database.saveCursor('moodle_academic', syncStarted);
     return courseRecords.length +
         evaluationRecords.length +
@@ -2136,7 +2153,8 @@ class AcademicSyncService implements AcademicHubActions {
     );
     final defaultMinutes = {
       for (final record in preferences)
-        record.externalId: record.payload['minutes'] as int,
+        if (record.payload['minutes'] is int)
+          record.externalId: record.payload['minutes'] as int,
     };
     final canonical = source == AcademicSource.portal
         ? coalescePortalExamCopies(

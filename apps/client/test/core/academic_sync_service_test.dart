@@ -1454,6 +1454,152 @@ void main() {
   );
 
   test(
+    'complete Moodle primary snapshot replaces removed deadlines; partial keeps old',
+    () async {
+      moodle.completeSnapshot = true;
+      await service.synchronize(onlyStages: {'moodle'});
+      final first = await database.readAcademicRecords(
+        source: AcademicSource.moodle,
+        kind: AcademicRecordKind.evaluation,
+      );
+      expect(first.single.externalId, 'assignment-1');
+      moodle.incremental = true;
+      moodle.assignmentsVerified = false;
+      await service.synchronize(onlyStages: {'moodle'});
+      final partial = await database.readAcademicRecords(
+        source: AcademicSource.moodle,
+        kind: AcademicRecordKind.evaluation,
+      );
+      expect(partial.map((r) => r.externalId).toSet(), {
+        'assignment-1',
+        'assignment-2',
+      });
+      moodle.assignmentsVerified = true;
+      final verified = await service.synchronize(onlyStages: {'moodle'});
+      expect(verified.errors, isEmpty);
+      final current = await database.readAcademicRecords(
+        source: AcademicSource.moodle,
+        kind: AcademicRecordKind.evaluation,
+      );
+      expect(current.single.externalId, 'assignment-2');
+    },
+  );
+
+  test(
+    'optional forum outage does not advance news watermark; recovered announcement alerts once',
+    () async {
+      await service.synchronize(onlyStages: {'moodle'});
+      await database.saveCursor(
+        'academic_success_moodleAnnouncements',
+        DateTime.now().toUtc().subtract(const Duration(hours: 2)),
+      );
+      final verifiedNews = (await database.readCursor(
+        'academic_success_moodleAnnouncements',
+      ))!;
+      moodle.announcementsVerified = false;
+      moodle.announcementsOverride = [];
+      await service.synchronize(onlyStages: {'moodle'});
+      expect(
+        await database.readCursor('academic_success_moodleAnnouncements'),
+        verifiedNews,
+      );
+      expect(
+        await database.readCursor('academic_problem_moodleAnnouncements'),
+        isNotNull,
+      );
+      final assignmentCursor = await database.readCursor('moodle_academic');
+      expect(assignmentCursor!.isAfter(verifiedNews), isTrue);
+      moodle.announcementsVerified = true;
+      moodle.announcementsOverride = [
+        MoodleAnnouncement(
+          externalId: 'news-recovered',
+          courseId: 'course-1',
+          title: 'Recovered notice',
+          createdAt: verifiedNews.add(const Duration(minutes: 15)),
+          url: 'https://moodle.isep.ipp.pt/mod/forum/discuss.php?d=81',
+        ),
+      ];
+      await service.synchronize(onlyStages: {'moodle'});
+      final news = await database.readAcademicRecords(
+        source: AcademicSource.moodle,
+        kind: AcademicRecordKind.announcement,
+      );
+      expect(news.map((r) => r.externalId).toSet(), {
+        'news-1',
+        'news-recovered',
+      });
+      expect(notifications.shown, [
+        news.singleWhere((r) => r.externalId == 'news-recovered').key,
+      ]);
+      expect(
+        await database.readCursor('academic_problem_moodleAnnouncements'),
+        isNull,
+      );
+      await service.synchronize(onlyStages: {'moodle'});
+      expect(notifications.shown, hasLength(1));
+    },
+  );
+
+  test(
+    'optional expired token saves primary receipt but does not certify fresh Moodle connection',
+    () async {
+      await service.synchronize(onlyStages: {'moodle'});
+      final lastGood = await database.readCursor('academic_success_moodle');
+      final lastCursor = await database.readCursor('moodle_academic');
+      moodle.incremental = true;
+      moodle.completeSnapshot = true;
+      moodle.announcementsVerified = false;
+      moodle.authenticationFailure = const IntegrationException(
+        integration: 'Moodle',
+        code: 'invalidtoken',
+        userMessage: 'Moodle access expired. Reconnect in Settings.',
+        retryable: false,
+      );
+      final result = await service.synchronize(onlyStages: {'moodle'});
+      expect(result.errors.single, contains('Reconnect'));
+      expect(
+        await database.readCursor('academic_authrefused_moodle'),
+        isNotNull,
+      );
+      expect(await database.readCursor('academic_success_moodle'), lastGood);
+      expect(await database.readCursor('moodle_academic'), lastCursor);
+      final stored = await database.readAcademicRecords(
+        source: AcademicSource.moodle,
+        kind: AcademicRecordKind.evaluation,
+      );
+      expect(stored.single.externalId, 'assignment-2');
+    },
+  );
+
+  test(
+    'update-notification preference is not an evaluation reminder duration',
+    () async {
+      await service.setAcademicUpdateNotifications('moodleAnnouncement', false);
+      await service.setEvaluationTypeReminder('Assignment', 60);
+      final result = await service.synchronize(onlyStages: {'moodle'});
+      expect(result.errors, isEmpty);
+      final records = await database.readAcademicRecords(
+        source: AcademicSource.moodle,
+        kind: AcademicRecordKind.evaluation,
+      );
+      expect(records.single.payload['reminderMinutes'], 60);
+      expect(notifications.scheduled, contains(records.single.key));
+      final prefs = await database.readAcademicRecords(
+        source: AcademicSource.manual,
+        kind: AcademicRecordKind.reminderPreference,
+      );
+      expect(
+        prefs
+            .singleWhere(
+              (item) => item.externalId == 'updates:moodleAnnouncement',
+            )
+            .payload['enabled'],
+        false,
+      );
+    },
+  );
+
+  test(
     'section provenance separates never verified, stale, failed and verified',
     () {
       final now = DateTime.utc(2026, 12, 18, 12);
@@ -1896,6 +2042,10 @@ class _FakePortal implements PortalAdapter {
 
 class _FakeMoodle extends MoodleClient {
   bool assignmentsVerified = true;
+  bool completeSnapshot = false;
+  bool announcementsVerified = true;
+  IntegrationException? authenticationFailure;
+  List<MoodleAnnouncement>? announcementsOverride;
   MoodleAssignmentMark? mark;
   bool markChecked = false;
   bool incremental = false;
@@ -1941,6 +2091,9 @@ class _FakeMoodle extends MoodleClient {
     return MoodleSyncBundle(
       courses: courses,
       assignmentsVerified: assignmentsVerified,
+      assignmentSnapshotComplete: completeSnapshot,
+      announcementsVerified: announcementsVerified,
+      authenticationFailure: authenticationFailure,
       assignments: [
         MoodleAssignment(
           externalId: incremental ? 'assignment-2' : 'assignment-1',
@@ -1952,15 +2105,17 @@ class _FakeMoodle extends MoodleClient {
           url: 'https://moodle.isep.ipp.pt/mod/assign/view.php?id=1',
         ),
       ],
-      announcements: [
-        MoodleAnnouncement(
-          externalId: incremental ? 'news-2' : 'news-1',
-          courseId: 'course-1',
-          title: 'News',
-          createdAt: DateTime.now(),
-          url: 'https://moodle.isep.ipp.pt/mod/forum/discuss.php?d=1',
-        ),
-      ],
+      announcements:
+          announcementsOverride ??
+          [
+            MoodleAnnouncement(
+              externalId: incremental ? 'news-2' : 'news-1',
+              courseId: 'course-1',
+              title: 'News',
+              createdAt: DateTime.now(),
+              url: 'https://moodle.isep.ipp.pt/mod/forum/discuss.php?d=1',
+            ),
+          ],
     );
   }
 }

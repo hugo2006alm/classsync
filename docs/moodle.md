@@ -31,19 +31,67 @@ does. Neither credential enters SQLite, logs, diagnostics, or relay plaintext.
 - `mod_assign_get_submission_status`: read the connected student's submission
   state when the token role permits it; otherwise status remains unknown.
 - `mod_forum_get_forums_by_courses`: find course news forums.
-- `mod_forum_get_forum_discussions_paginated`: import bounded recent news.
+- `mod_forum_get_forum_discussions`: import bounded recent news when the token
+  advertises the modern function; use `mod_forum_get_forum_discussions_paginated`
+  only for a service exposing the legacy function (or an older site-info
+  response without a function list). An explicitly unavailable feature remains
+  unverified instead of being treated as an empty result.
+- `gradereport_user_get_grade_items`: optional student-scoped grade report,
+  only when advertised by the site.
 
-Sync is bounded to 100 courses, 300 assignments, 100 news forums, 20 recent
-discussions per forum, and 300 cached announcements per refresh. Stable Moodle
-IDs prevent duplicates. Expired or revoked tokens return an actionable
-reconnect message while the last complete cache remains available offline.
+Sync is bounded to 100 enrolled courses, 300 dated assignments, 100 news
+forums, 20 recent discussions per forum, and 300 announcements in a verified
+bounded cache. Course IDs, assignment instance IDs and forum discussion IDs
+(not post IDs or text names) are used as stable identities. Oversized or
+malformed course lists cannot replace a saved enrollment list; partial
+assignment batches and ambiguous IDs retain the other saved deadlines.
 Responses are streamed with a 2 MiB ceiling. Read-only calls use same-host
 form POST (without redirects), so tokens are not in URLs. Assignment lists
-are fetched in batches of up to ten enrolled courses. A batch that Moodle
-does not confirm cannot erase saved deadlines or mark the source current,
-even when other courses refreshed successfully. After the initial full import, assignment `timemodified` and discussion
-timestamps drive incremental merges; the cursor is advanced only after the
-local cache succeeds.
+are fetched in batches of up to ten enrolled courses. Because the official
+endpoint already returns each course's full assignment list, ClassSync
+reconciles all verified dated assignments even when their modification
+timestamp did not change. This handles new course enrollments, per-user due
+date changes and removed/withdrawn deadlines. Only a complete, verified list
+within the budget may replace those deadlines. Partial responses merge
+verified rows without deleting the others. A zero due date means no dated
+deadline and is not converted into a fabricated date. Missing course-module
+identity links to the course, not an invented assignment-module URL.
+
+News pages are bounded recent windows, not complete forum history. The modern
+read requests newest modified discussions; the legacy read uses its documented
+modified sort. Every permitted forum is checked independently of the
+assignment cursor so a previously inaccessible forum can recover recent
+notices after deadlines refreshed. Verified discussions are merged by stable
+discussion ID, editing an announcement does not make it a new notification,
+and older saved news is retained within the verified 300-record retention
+budget. The successful news-check watermark advances only on a verified news
+refresh; it remains unchanged on permission/transport/malformed results.
+New notices created since that independent watermark can alert once when
+notification settings permit it. The initial import and older recovered
+history stay quiet. A partial response retains prior news; it is not proof
+that unseen discussions were deleted. A delay longer than the bounded recent
+window can miss older articles; open the official forum for full history.
+No access to authenticated Moodle web pages or private APIs is needed.
+
+An expired/revoked token during optional reads stops further auth-dependent
+reads, retains verified primary assignments, and requests reconnection without
+asserting fresh access. A denial of a specific optional API (including HTTP
+403 without a token-expiry result) does not by itself prove the token expired.
+Scope permissions and malformed optional data must not erase the last known
+valid mark or submission state. Submission hydration remains bounded to 12
+near deadlines; other states may be unknown or last known. It does not infer a
+submission from disabled submission controls or unsupported status strings.
+Group-only state that is not proven for the connected student remains outside
+this dated-task hydration contract.
+
+Reference contracts: Moodle official
+[4.5 forum external functions](https://github.com/moodle/moodle/blob/MOODLE_405_STABLE/mod/forum/externallib.php),
+[discussion ordering constants](https://github.com/moodle/moodle/blob/MOODLE_405_STABLE/mod/forum/classes/local/vaults/discussion_list.php),
+[3.11 legacy forum API](https://github.com/moodle/moodle/blob/MOODLE_311_STABLE/mod/forum/externallib.php),
+[4.5 assignment external functions](https://github.com/moodle/moodle/blob/MOODLE_405_STABLE/mod/assign/externallib.php)
+and [3.11 grade report schema](https://github.com/moodle/moodle/blob/MOODLE_311_STABLE/grade/report/user/externallib.php).
+These define the supported public contracts; actual ISEP role capabilities
+still require authorized, read-only validation.
 
 The enrolled-course list is committed as soon as Moodle returns it, before the
 slower assignment-status and forum requests complete. Automatic Moodle refresh
@@ -71,4 +119,4 @@ Moodle pages and never retains the Moodle password.
 
 ### Assignment marks
 
-If the mobile service advertises the read-only user grade report, ClassSync checks bounded recent/upcoming coursework. A published numeric mark goes on its existing assignment, using the course and assignment instance (plus module ID when available), never the displayed names. Recently graded and submitted tasks stay in a folded history; the assignment due date and the mark's original scale are retained. Moodle marks are not merged with Portal assessments without an official identity link.
+If the mobile service advertises the read-only user grade report, ClassSync checks bounded recent/upcoming coursework. A published numeric mark goes on its existing assignment, using the course and assignment instance (plus module ID when available), never the displayed names. Recently graded and submitted tasks stay in a folded history; the assignment due date and the mark's original numeric scale are retained. A mark is renewed or withdrawn only by unambiguous course/account/primary item evidence; ambiguous duplicates, mismatching module IDs, stale grade items and malformed values cannot erase a previous mark. Explicit hidden items withdraw the cached numeric mark. A verified switch to an unsupported nonnumeric grading scale is not fabricated as a numeric assessment. Moodle marks are not merged with Portal assessments without an official identity link. Grade reads are optional, limited to eight gradebooks for recent/upcoming coursework; the deadline receipt is independent of whether every grade/submission could be read this time.

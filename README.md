@@ -168,7 +168,9 @@ login diagnostic is documented in the Portal guide. Academic records remain in
 the local offline cache and never pass through the relay. Automatic refresh uses
 per-feature cache ages and reprioritizes pending Portal requests when the user
 changes Academic section. See [ISEP Portal details](docs/isep-portal.md) and
-[Moodle details](docs/moodle.md).
+[Moodle details](docs/moodle.md). Moodle reconciles verified course and assignment
+identities without discarding deadlines on partial responses; news refresh and
+its announcement alerts remain independent of assignment refresh.
 
 Upgrades automatically remove identifiable Portal form/menu records from the
 academic cache after the first frame, including offline. Valid records and manual

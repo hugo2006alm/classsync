@@ -83,6 +83,8 @@ class MoodleSyncBundle {
     required this.announcements,
     this.announcementsVerified = true,
     this.assignmentsVerified = true,
+    this.assignmentSnapshotComplete = false,
+    this.authenticationFailure,
   });
 
   final List<MoodleCourse> courses;
@@ -90,6 +92,11 @@ class MoodleSyncBundle {
   final List<MoodleAnnouncement> announcements;
   final bool announcementsVerified;
   final bool assignmentsVerified;
+
+  /// True only when the entire bounded primary assignment list was returned.
+  /// Optional grade/submission evidence may be unavailable.
+  final bool assignmentSnapshotComplete;
+  final IntegrationException? authenticationFailure;
 }
 
 class MoodleClient {
@@ -183,7 +190,17 @@ class MoodleClient {
 
   Future<String> testConnection(String token) async {
     final site = await _call(token, 'core_webservice_get_site_info');
-    return site['fullname']?.toString() ?? 'Moodle ISEP';
+    if (site is! Map || !_positiveId(site['userid'])) {
+      throw const IntegrationException(
+        integration: 'Moodle',
+        code: 'invalid_response',
+        userMessage: 'Moodle did not return the connected user identity.',
+        retryable: false,
+      );
+    }
+    return site['fullname'] is String
+        ? site['fullname'] as String
+        : 'Moodle ISEP';
   }
 
   Future<MoodleSyncBundle> synchronize(
@@ -192,8 +209,7 @@ class MoodleClient {
     Future<void> Function(List<MoodleCourse>)? onCourses,
   }) async {
     final site = await _call(token, 'core_webservice_get_site_info');
-    final userId = site['userid'];
-    if (userId is! num) {
+    if (site is! Map || !_positiveId(site['userid'])) {
       throw const IntegrationException(
         integration: 'Moodle',
         code: 'invalid_response',
@@ -201,36 +217,68 @@ class MoodleClient {
         retryable: false,
       );
     }
+    final userId = site['userid'] as int;
     final coursesJson = await _call(
       token,
       'core_enrol_get_users_courses',
-      parameters: {'userid': userId.toInt()},
+      parameters: {'userid': userId},
     );
-    final courses = decodeCourses(
-      coursesJson,
-      baseUrl: _dio.options.baseUrl,
-    ).take(100).toList();
+    // A malformed or truncated enrollment list is not proof of withdrawal.
+    // Validate before the early-save callback can replace cached courses.
+    if (coursesJson is! List ||
+        coursesJson.length > 100 ||
+        coursesJson.any(
+          (item) =>
+              item is! Map ||
+              !_positiveId(item['id']) ||
+              (item['fullname'] != null && item['fullname'] is! String) ||
+              (item['shortname'] != null && item['shortname'] is! String) ||
+              ![
+                item['fullname'],
+                item['shortname'],
+              ].whereType<String>().any((name) => name.trim().isNotEmpty),
+        ) ||
+        coursesJson.map((item) => (item as Map)['id']).toSet().length !=
+            coursesJson.length) {
+      throw const IntegrationException(
+        integration: 'Moodle',
+        code: 'invalid_courses_response',
+        userMessage:
+            'Moodle did not confirm the complete enrolled-course list. Your saved courses were kept.',
+        retryable: false,
+      );
+    }
+    final courses = decodeCourses(coursesJson, baseUrl: _dio.options.baseUrl);
     await onCourses?.call(courses);
     if (courses.isEmpty) {
       return const MoodleSyncBundle(
         courses: [],
         assignments: [],
         announcements: [],
+        assignmentSnapshotComplete: true,
       );
     }
-    final ids = courses
-        .map((course) => int.tryParse(course.externalId))
-        .whereType<int>()
-        .toList();
+    final ids = courses.map((course) => int.parse(course.externalId)).toList();
     final byId = <String, MoodleAssignment>{};
+    final seen = <int>{};
+    final seenModules = <int, int>{};
     IntegrationException? firstAssignmentError;
+    IntegrationException? authenticationFailure;
     var assignmentReadSucceeded = false;
     var assignmentsVerified = true;
-    final batches = [
-      for (var start = 0; start < ids.length; start += 10)
-        ids.skip(start).take(10).toList(),
-    ];
-    for (final batch in batches) {
+    var stopOptionalReads = false;
+
+    void stopOnAuth(IntegrationException error) {
+      if (_isAuthenticationFailure(error)) {
+        authenticationFailure ??= error;
+        stopOptionalReads = true;
+      } else if (error.code == 'rate_limited') {
+        stopOptionalReads = true;
+      }
+    }
+
+    for (var start = 0; start < ids.length; start += 10) {
+      final batch = ids.skip(start).take(10).toList();
       try {
         final response = await _call(
           token,
@@ -259,50 +307,80 @@ class MoodleClient {
         final returnedIds = courseRows
             .map((course) => (course as Map)['id'])
             .toSet();
-        final warnings = response['warnings'];
+        if (returnedIds.length != courseRows.length) {
+          throw _invalidAssignmentSnapshot;
+        }
         if (returnedIds.length != batch.length ||
-            !_onlyModuleVisibilityWarnings(warnings, courseRows)) {
+            !_onlyModuleVisibilityWarnings(response['warnings'], courseRows)) {
           assignmentsVerified = false;
         }
-        for (final item in decodeAssignments(
-          response,
-          baseUrl: _dio.options.baseUrl,
-          // Grade release does not change the assignment's own modified timestamp.
-        )) {
-          byId[item.externalId] = item;
+        for (final course in courseRows.cast<Map>()) {
+          final courseId = course['id'] as int;
+          for (final item in course['assignments'] as List) {
+            if (item is! Map || !_positiveId(item['id'])) {
+              assignmentsVerified = false;
+              continue;
+            }
+            final id = item['id'] as int;
+            // Instance IDs are site-wide, not course or title scoped. An
+            // inconsistent duplicate must not overwrite one known assignment.
+            if (!seen.add(id)) {
+              byId.remove(id.toString());
+              assignmentsVerified = false;
+              continue;
+            }
+            if (!_validAssignmentRow(item, courseId)) {
+              assignmentsVerified = false;
+              continue;
+            }
+            final module = item['cmid'];
+            if (module is int) {
+              final original = seenModules.putIfAbsent(module, () => id);
+              if (original != id) {
+                byId.remove(original.toString());
+                assignmentsVerified = false;
+                continue;
+              }
+            }
+            final assignment = _assignmentFromRow(
+              item,
+              courseId,
+              _dio.options.baseUrl,
+            );
+            if (assignment != null) byId[assignment.externalId] = assignment;
+          }
         }
         assignmentReadSucceeded = true;
       } on IntegrationException catch (error) {
-        if (error.code == 'invalidtoken' ||
-            error.code == 'invalid_credentials' ||
-            error.code == 'invaliduser' ||
-            error.code == 'accessexception' ||
-            error.code == 'rate_limited') {
-          if (!assignmentReadSucceeded) rethrow;
-          firstAssignmentError ??= error;
-          assignmentsVerified = false;
-          break;
-        }
         firstAssignmentError ??= error;
         assignmentsVerified = false;
+        stopOnAuth(error);
+        if (stopOptionalReads || error.code == 'accessexception') {
+          if (!assignmentReadSucceeded) rethrow;
+          break;
+        }
       }
     }
     if (!assignmentReadSucceeded) {
       throw firstAssignmentError ?? _invalidAssignmentSnapshot;
     }
-    // Keep nearest deadlines when Moodle has more than the local cache budget.
-    // Taking the first rows across arbitrary course order hid current tasks.
+
     final now = DateTime.now();
     final ordered = byId.values.toList()
       ..sort((a, b) {
         final aPast = a.dueAt.isBefore(now);
         final bPast = b.dueAt.isBefore(now);
         if (aPast != bPast) return aPast ? 1 : -1;
-        return aPast ? b.dueAt.compareTo(a.dueAt) : a.dueAt.compareTo(b.dueAt);
+        final due = aPast
+            ? b.dueAt.compareTo(a.dueAt)
+            : a.dueAt.compareTo(b.dueAt);
+        return due != 0 ? due : a.externalId.compareTo(b.externalId);
       });
+    if (ordered.length > 300) assignmentsVerified = false;
     final assignments = ordered.take(300).toList();
-    // A due date is primary; optional per-assignment reads must not spend
-    // minutes hydrating every deadline from past semesters.
+    // The request already returned a full primary list. Do not filter by the
+    // global timestamp: enrollment and effective due-date overrides can change
+    // without modifying the assignment row, and deleted rows have no timestamp.
     final close =
         assignments
             .where(
@@ -312,9 +390,11 @@ class MoodleClient {
             )
             .toList()
           ..sort((a, b) => a.dueAt.compareTo(b.dueAt));
-    final statusEntries = close.take(12).toList();
+    final statusEntries = _advertises(site, 'mod_assign_get_submission_status')
+        ? close.take(12).toList()
+        : const <MoodleAssignment>[];
     final statuses = <String, MoodleAssignment>{};
-    var stopOptionalReads = false;
+    var stopStatuses = false;
     Future<void> readStatus(MoodleAssignment assignment) async {
       try {
         final status = await _call(
@@ -324,23 +404,28 @@ class MoodleClient {
           maxAttempts: 1,
           timeout: const Duration(seconds: 5),
         );
-        statuses[assignment.externalId] = assignment.copyWith(
-          submissionState: decodeSubmissionState(status),
-        );
+        final value = decodeSubmissionState(status, userId: userId);
+        if (value != null) {
+          statuses[assignment.externalId] = assignment.copyWith(
+            submissionState: value,
+          );
+        }
       } on IntegrationException catch (error) {
-        if (const {
-          'invalidtoken',
-          'invaliduser',
-          'invalid_credentials',
-        }.contains(error.code)) {
-          stopOptionalReads = true;
+        stopOnAuth(error);
+        if (error.statusCode == 403 ||
+            const {
+              'accessexception',
+              'servicenotavailable',
+              'nopermissions',
+            }.contains(error.code)) {
+          stopStatuses = true;
         }
       }
     }
 
     for (
       var start = 0;
-      start < statusEntries.length && !stopOptionalReads;
+      start < statusEntries.length && !stopOptionalReads && !stopStatuses;
       start += 3
     ) {
       await Future.wait(statusEntries.skip(start).take(3).map(readStatus));
@@ -349,35 +434,44 @@ class MoodleClient {
       for (final entry in assignments)
         if (statuses[entry.externalId] case final updated?) updated else entry,
     ];
-    if (!stopOptionalReads && _hasGradeReport(site)) {
+    if (!stopOptionalReads &&
+        _advertises(site, _gradeItemsFunction, whenUnknown: false)) {
       assignmentsWithStatus = await _attachAssignmentMarks(
         token,
-        userId.toInt(),
+        userId,
         assignmentsWithStatus,
         now: now,
+        onFailure: stopOnAuth,
       );
     }
-    // When optional evidence isn't accessible, an unchanged deadline can keep
-    // its prior cache entry. A verified grade read is itself a cache update.
-    assignmentsWithStatus = assignmentsWithStatus
-        .where(
-          (entry) =>
-              since == null ||
-              entry.markChecked ||
-              statuses.containsKey(entry.externalId) ||
-              entry.modifiedAt == null ||
-              entry.modifiedAt!.isAfter(since),
-        )
-        .toList();
-    if (stopOptionalReads) {
-      return MoodleSyncBundle(
-        courses: courses,
-        assignments: assignmentsWithStatus,
-        announcements: const [],
-        announcementsVerified: false,
-        assignmentsVerified: assignmentsVerified,
-      );
+
+    MoodleSyncBundle bundle(
+      List<MoodleAnnouncement> announcements,
+      bool verified,
+    ) => MoodleSyncBundle(
+      courses: courses,
+      assignments: assignmentsWithStatus,
+      announcements: announcements,
+      announcementsVerified: verified,
+      assignmentsVerified: assignmentsVerified,
+      assignmentSnapshotComplete: assignmentsVerified,
+      authenticationFailure: authenticationFailure,
+    );
+
+    const modern = 'mod_forum_get_forum_discussions';
+    const legacy = 'mod_forum_get_forum_discussions_paginated';
+    final modernAvailable = _advertises(site, modern, whenUnknown: false);
+    final discussionFunction = modernAvailable
+        ? modern
+        : _advertises(site, legacy)
+        ? legacy
+        : null;
+    if (stopOptionalReads ||
+        !_advertises(site, 'mod_forum_get_forums_by_courses') ||
+        discussionFunction == null) {
+      return bundle(const [], false);
     }
+
     dynamic forumsJson;
     try {
       forumsJson = await _call(
@@ -390,74 +484,124 @@ class MoodleClient {
         maxAttempts: 1,
         timeout: const Duration(seconds: 8),
       );
-    } on IntegrationException {
-      return MoodleSyncBundle(
-        courses: courses,
-        assignments: assignmentsWithStatus,
-        announcements: const [],
-        announcementsVerified: false,
-        assignmentsVerified: assignmentsVerified,
-      );
+    } on IntegrationException catch (error) {
+      stopOnAuth(error);
+      return bundle(const [], false);
     }
-    final newsForums = _asList(
-      forumsJson,
-    ).where((item) => item['type'] == 'news').take(100).toList();
-    final announcements = <MoodleAnnouncement>[];
+    if (forumsJson is! List) return bundle(const [], false);
+    final forumById = <int, Map>{};
+    final seenForums = <int>{};
     var announcementsVerified = true;
-    for (final forum in newsForums) {
-      final forumId = forum['id'];
-      if (forumId is! num) continue;
+    for (final forum in forumsJson) {
+      if (forum is! Map ||
+          !_positiveId(forum['id']) ||
+          !_positiveId(forum['course']) ||
+          !ids.contains(forum['course']) ||
+          forum['type'] is! String) {
+        announcementsVerified = false;
+        continue;
+      }
+      final id = forum['id'] as int;
+      if (!seenForums.add(id)) {
+        announcementsVerified = false;
+        forumById.remove(id);
+      } else if (forum['type'] == 'news') {
+        forumById[id] = forum;
+      }
+    }
+    if (forumById.length > 100) announcementsVerified = false;
+    final byDiscussion = <String, MoodleAnnouncement>{};
+    final seenDiscussions = <String>{};
+    for (final forum in forumById.values.take(100)) {
       dynamic discussions;
       try {
         discussions = await _call(
           token,
-          'mod_forum_get_forum_discussions_paginated',
+          discussionFunction,
           parameters: {
-            'forumid': forumId.toInt(),
-            'sortdirection': 'DESC',
+            'forumid': forum['id'],
+            if (modernAvailable) 'sortorder': 1 else 'sortby': 'timemodified',
+            if (!modernAvailable) 'sortdirection': 'DESC',
+            'page': 0,
             'perpage': 20,
           },
+          maxAttempts: 1,
+          timeout: const Duration(seconds: 8),
         );
       } on IntegrationException catch (error) {
         announcementsVerified = false;
-        if (const {
-          'invalidtoken',
-          'invaliduser',
-          'invalid_credentials',
-        }.contains(error.code)) {
-          break;
-        }
-        // A deleted or inaccessible news forum must not invalidate courses and
-        // assignment deadlines that were already fetched successfully.
+        stopOnAuth(error);
+        if (stopOptionalReads || error.statusCode == 403) break;
         continue;
       }
-      announcements.addAll(
-        decodeAnnouncements(
-          discussions,
-          courseId: forum['course']?.toString() ?? '',
-          baseUrl: _dio.options.baseUrl,
-          since: since,
-        ),
-      );
+      if (discussions is! Map || discussions['discussions'] is! List) {
+        announcementsVerified = false;
+        continue;
+      }
+      final rows = discussions['discussions'] as List;
+      if (rows.length > 20 || !_noWarnings(discussions['warnings'])) {
+        announcementsVerified = false;
+      }
+      // A missed optional forum must not inherit the assignment high-water
+      // mark. Read the bounded recent page every time; stable discussion IDs
+      // merge recovered/edit records and prevent duplicate announcements.
+      for (final row in rows.take(20)) {
+        if (row is Map && _positiveId(row['discussion'])) {
+          final id = row['discussion'].toString();
+          if (!seenDiscussions.add(id)) {
+            byDiscussion.remove(id);
+            announcementsVerified = false;
+            continue;
+          }
+        }
+        if (!_validDiscussion(row)) {
+          announcementsVerified = false;
+          continue;
+        }
+        final item = _announcementFromRow(
+          row as Map,
+          forum['course'].toString(),
+          _dio.options.baseUrl,
+        );
+        byDiscussion[item.externalId] = item;
+      }
     }
-    return MoodleSyncBundle(
-      courses: courses,
-      assignments: assignmentsWithStatus,
-      announcements: announcements.take(300).toList(),
-      announcementsVerified: announcementsVerified,
-      assignmentsVerified: assignmentsVerified,
-    );
+    final announcements = byDiscussion.values.toList()
+      ..sort((a, b) {
+        final created = b.createdAt.compareTo(a.createdAt);
+        return created != 0 ? created : a.externalId.compareTo(b.externalId);
+      });
+    return bundle(announcements.take(300).toList(), announcementsVerified);
   }
 
-  static bool _hasGradeReport(Map site) => _asList(
-    site['functions'],
-  ).any((item) => item['name'] == _gradeItemsFunction);
+  static bool _advertises(
+    Map site,
+    String function, {
+    bool whenUnknown = true,
+  }) {
+    final functions = site['functions'];
+    if (functions == null) return whenUnknown;
+    return functions is List &&
+        functions.whereType<Map>().any((item) => item['name'] == function);
+  }
+
+  static bool _isAuthenticationFailure(IntegrationException error) =>
+      const {'invalidtoken', 'invaliduser'}.contains(error.code) ||
+      error.statusCode == 401 ||
+      (error.code == 'invalid_credentials' && error.statusCode != 403);
+
+  static bool _positiveId(Object? value) => value is int && value > 0;
+  static bool _epochSeconds(Object? value) =>
+      value is int && value >= 0 && value <= 8640000000000;
+  static bool _noWarnings(Object? warnings) =>
+      warnings == null || warnings is List && warnings.isEmpty;
 
   Future<List<MoodleAssignment>> _attachAssignmentMarks(
     String token,
     int userId,
     List<MoodleAssignment> assignments, {
     required DateTime now,
+    required void Function(IntegrationException) onFailure,
   }) async {
     // Limit optional work to recent/upcoming coursework and at most eight
     // gradebooks on each refresh. Moodle deadlines remain usable if it fails.
@@ -481,7 +625,11 @@ class MoodleClient {
         .toSet()
         .take(8)
         .toList();
-    final checked = <String, Map<String, MoodleAssignmentMark>>{};
+    final checked =
+        <
+          String,
+          ({Map<String, MoodleAssignmentMark> marks, Set<String> verified})
+        >{};
     bool stop = false;
     for (var i = 0; i < courseIds.length && !stop; i += 3) {
       await Future.wait(
@@ -495,7 +643,7 @@ class MoodleClient {
               timeout: const Duration(seconds: 4),
             );
             final id = courseId.toString();
-            final marks = decodeAssignmentMarks(
+            final marks = _assignmentMarkEvidence(
               response,
               courseId: courseId,
               userId: userId,
@@ -503,20 +651,27 @@ class MoodleClient {
             );
             if (marks != null) checked[id] = marks;
           } on IntegrationException catch (e) {
-            stop |= const {
-              'invalidtoken',
-              'invaliduser',
-              'accessexception',
-              'rate_limited',
-            }.contains(e.code);
+            onFailure(e);
+            stop |=
+                _isAuthenticationFailure(e) ||
+                e.statusCode == 403 ||
+                const {
+                  'invalidtoken',
+                  'invaliduser',
+                  'accessexception',
+                  'servicenotavailable',
+                  'nopermissions',
+                  'rate_limited',
+                }.contains(e.code);
           }
         }),
       );
     }
     return [
       for (final a in assignments)
-        if (checked[a.courseId] case final marks?)
-          a.copyWith(mark: marks[a.externalId], markChecked: true)
+        if (checked[a.courseId] case final evidence?
+            when evidence.verified.contains(a.externalId))
+          a.copyWith(mark: evidence.marks[a.externalId], markChecked: true)
         else
           a,
     ];
@@ -530,12 +685,23 @@ class MoodleClient {
     required int courseId,
     required int userId,
     required Iterable<MoodleAssignment> assignments,
+  }) => _assignmentMarkEvidence(
+    json,
+    courseId: courseId,
+    userId: userId,
+    assignments: assignments,
+  )?.marks;
+
+  static ({Map<String, MoodleAssignmentMark> marks, Set<String> verified})?
+  _assignmentMarkEvidence(
+    dynamic json, {
+    required int courseId,
+    required int userId,
+    required Iterable<MoodleAssignment> assignments,
   }) {
     if (json is! Map ||
         json['usergrades'] is! List ||
-        (json['warnings'] != null &&
-            (json['warnings'] is! List ||
-                (json['warnings'] as List).isNotEmpty))) {
+        !_noWarnings(json['warnings'])) {
       return null;
     }
     final rows = json['usergrades'] as List;
@@ -555,51 +721,91 @@ class MoodleClient {
       ))
         a.externalId: a,
     };
-    for (final i in items.cast<Map>()) {
-      if (i['itemtype'] != 'mod' ||
-          i['itemmodule'] != 'assign' ||
-          i['itemnumber'] != 0) {
-        continue;
+    final gradeItemIds = <int>{};
+    for (final item in items.cast<Map>()) {
+      final gradeItemId = item['id'];
+      if (gradeItemId != null &&
+          (!_positiveId(gradeItemId) ||
+              !gradeItemIds.add(gradeItemId as int))) {
+        return null;
       }
-      final id = i['iteminstance']?.toString();
-      if (id == null || !byId.containsKey(id)) continue;
-      (identified[id] ??= []).add(i);
+      if (!const {
+            'mod',
+            'manual',
+            'course',
+            'category',
+          }.contains(item['itemtype']) ||
+          (item['itemtype'] == 'mod' && item['itemmodule'] is! String)) {
+        return null;
+      }
+      if (item['itemtype'] != 'mod' || item['itemmodule'] != 'assign') continue;
+      if (!_positiveId(item['iteminstance']) || item['itemnumber'] is! int) {
+        return null;
+      }
+      if (item['itemnumber'] != 0) continue;
+      final id = item['iteminstance'].toString();
+      if (byId.containsKey(id)) (identified[id] ??= []).add(item);
     }
-    final result = <String, MoodleAssignmentMark>{};
-    bool flagged(Map item, String key) =>
-        item[key] != null && item[key] != false && item[key] != 0;
+    final marks = <String, MoodleAssignmentMark>{};
+    // An absent primary item in a complete scoped report is distinct from an
+    // ambiguous/malformed returned one. The latter must not withdraw a cache.
+    final verified = byId.keys
+        .where((id) => !identified.containsKey(id))
+        .toSet();
+    bool? flag(Map item, String key) {
+      final value = item[key];
+      if (value == null || value == false || value == 0) return false;
+      if (value == true || value == 1) return true;
+      return null;
+    }
+
     for (final entry in identified.entries) {
-      if (entry.value.length != 1) {
-        continue; // Ambiguous primary item; never guess.
-      }
+      if (entry.value.length != 1) continue;
       final item = entry.value.single;
       final module = byId[entry.key]!.moduleId;
-      if (module != null &&
-          item['cmid'] != null &&
-          item['cmid'].toString() != module) {
+      if (item['cmid'] != null &&
+          (!_positiveId(item['cmid']) ||
+              (module != null && item['cmid'].toString() != module))) {
         continue;
       }
-      if (flagged(item, 'gradeishidden') ||
-          flagged(item, 'gradehiddenbydate') ||
-          flagged(item, 'gradeneedsupdate') ||
-          flagged(item, 'scaleid')) {
+
+      final hidden = flag(item, 'gradeishidden');
+      final hiddenByDate = flag(item, 'gradehiddenbydate');
+      final stale = flag(item, 'gradeneedsupdate');
+      // An explicit hidden item is a verified withdrawal even without a raw mark.
+      if (hidden == true || hiddenByDate == true) {
+        verified.add(entry.key);
+        continue;
+      }
+      if (hidden == null || hiddenByDate == null || stale != false) continue;
+      final scale = item['scaleid'];
+      if (scale is int && scale > 0) {
+        verified.add(entry.key);
+        continue;
+      }
+      if (scale != null && scale != 0) continue;
+      if (item.containsKey('graderaw') && item['graderaw'] == null) {
+        verified.add(entry.key);
         continue;
       }
       final minimum = item['grademin'];
-      if (minimum is num &&
-          item['graderaw'] is num &&
-          (item['graderaw'] as num) < minimum) {
+      if (minimum != null &&
+          (minimum is! num ||
+              !minimum.isFinite ||
+              (item['graderaw'] is num &&
+                  (item['graderaw'] as num) < minimum))) {
         continue;
       }
-      if (MoodleAssignmentMark.fromJson({
-            'value': item['graderaw'],
-            'maximum': item['grademax'],
-          })
-          case final mark?) {
-        result[entry.key] = mark;
+      final mark = MoodleAssignmentMark.fromJson({
+        'value': item['graderaw'],
+        'maximum': item['grademax'],
+      });
+      if (mark != null) {
+        marks[entry.key] = mark;
+        verified.add(entry.key);
       }
     }
-    return result;
+    return (marks: marks, verified: verified);
   }
 
   // The official assignment endpoint may include a `module` warning even
@@ -738,19 +944,59 @@ class MoodleClient {
     dynamic json, {
     required String baseUrl,
   }) => _asList(json)
-      .where((item) => item['id'] != null)
+      .where((item) => _positiveId(item['id']))
       .map(
         (item) => MoodleCourse(
           externalId: item['id'].toString(),
           name:
-              item['fullname']?.toString() ??
-              item['shortname']?.toString() ??
-              'Course',
-          shortName: item['shortname']?.toString() ?? '',
+              item['fullname'] is String &&
+                  (item['fullname'] as String).trim().isNotEmpty
+              ? item['fullname'] as String
+              : item['shortname'] is String
+              ? item['shortname'] as String
+              : 'Course',
+          shortName: item['shortname'] is String
+              ? item['shortname'] as String
+              : '',
           url: '$baseUrl/course/view.php?id=${item['id']}',
         ),
       )
       .toList();
+
+  static bool _validAssignmentRow(Map row, int courseId) =>
+      _positiveId(row['id']) &&
+      _epochSeconds(row['duedate']) &&
+      (row['course'] == null || row['course'] == courseId) &&
+      (row['cmid'] == null || _positiveId(row['cmid'])) &&
+      (row['name'] == null || row['name'] is String) &&
+      (row['timemodified'] == null || _epochSeconds(row['timemodified']));
+
+  static MoodleAssignment? _assignmentFromRow(
+    Map item,
+    int courseId,
+    String baseUrl,
+  ) {
+    final due = item['duedate'] as int;
+    // Moodle uses zero for assignments without a deadline. The dated
+    // evaluation model must not invent a date or assignment-link module ID.
+    if (due == 0) return null;
+    final modified = item['timemodified'] as int?;
+    final moduleId = item['cmid']?.toString();
+    return MoodleAssignment(
+      externalId: item['id'].toString(),
+      courseId: courseId.toString(),
+      name: item['name'] as String? ?? 'Assignment',
+      dueAt: DateTime.fromMillisecondsSinceEpoch(due * 1000, isUtc: true),
+      url: moduleId == null
+          ? '$baseUrl/course/view.php?id=$courseId'
+          : '$baseUrl/mod/assign/view.php?id=$moduleId',
+      moduleId: moduleId,
+      submissionState: _submissionValue(item['submissionstatus']),
+      modifiedAt: modified == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(modified * 1000, isUtc: true),
+    );
+  }
 
   static List<MoodleAssignment> decodeAssignments(
     dynamic json, {
@@ -760,46 +1006,62 @@ class MoodleClient {
     if (json is! Map) return const [];
     final result = <MoodleAssignment>[];
     for (final course in _asList(json['courses'])) {
-      final courseId = course['id']?.toString() ?? '';
+      if (!_positiveId(course['id'])) continue;
+      final courseId = course['id'] as int;
       for (final item in _asList(course['assignments'])) {
-        final due = item['duedate'];
-        final assignmentId = item['id'];
-        if (assignmentId is! int ||
-            assignmentId <= 0 ||
-            due is! num ||
-            due <= 0) {
+        if (!_validAssignmentRow(item, courseId)) continue;
+        final a = _assignmentFromRow(item, courseId, baseUrl);
+        if (a == null ||
+            (since != null &&
+                a.modifiedAt != null &&
+                !a.modifiedAt!.isAfter(since))) {
           continue;
         }
-        final modifiedSeconds = item['timemodified'] as num?;
-        final modifiedAt = modifiedSeconds == null
-            ? null
-            : DateTime.fromMillisecondsSinceEpoch(
-                modifiedSeconds.toInt() * 1000,
-                isUtc: true,
-              );
-        if (since != null && modifiedAt != null && !modifiedAt.isAfter(since)) {
-          continue;
-        }
-        final cmid = item['cmid'];
-        final moduleId = cmid is int && cmid > 0 ? cmid.toString() : null;
-        result.add(
-          MoodleAssignment(
-            externalId: item['id'].toString(),
-            courseId: courseId,
-            name: item['name']?.toString() ?? 'Assignment',
-            dueAt: DateTime.fromMillisecondsSinceEpoch(
-              due.toInt() * 1000,
-              isUtc: true,
-            ),
-            url: '$baseUrl/mod/assign/view.php?id=${moduleId ?? assignmentId}',
-            moduleId: moduleId,
-            submissionState: item['submissionstatus']?.toString(),
-            modifiedAt: modifiedAt,
-          ),
-        );
+        result.add(a);
       }
     }
     return result;
+  }
+
+  static bool _validDiscussion(Object? row) =>
+      row is Map &&
+      _positiveId(row['discussion']) &&
+      _epochSeconds(row['created']) &&
+      row['created'] != 0 &&
+      (row['timemodified'] == null || _epochSeconds(row['timemodified'])) &&
+      (row['name'] == null || row['name'] is String) &&
+      (row['subject'] == null || row['subject'] is String) &&
+      (row['message'] == null || row['message'] is String);
+
+  static MoodleAnnouncement _announcementFromRow(
+    Map item,
+    String courseId,
+    String baseUrl,
+  ) {
+    // Official paginated and modern endpoints distinguish post id from
+    // discussion id. Only the latter is valid for discuss.php and dedupe.
+    final id = item['discussion'].toString();
+    final message = item['message'] as String? ?? '';
+    return MoodleAnnouncement(
+      externalId: id,
+      courseId: courseId,
+      title:
+          item['name'] as String? ??
+          item['subject'] as String? ??
+          'Announcement',
+      preview: String.fromCharCodes(
+        (html_parser.parseFragment(message).text ?? '')
+            .trim()
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .runes
+            .take(500),
+      ),
+      createdAt: DateTime.fromMillisecondsSinceEpoch(
+        (item['created'] as int) * 1000,
+        isUtc: true,
+      ),
+      url: '$baseUrl/mod/forum/discuss.php?d=$id',
+    );
   }
 
   static List<MoodleAnnouncement> decodeAnnouncements(
@@ -810,56 +1072,47 @@ class MoodleClient {
   }) {
     if (json is! Map) return const [];
     return _asList(json['discussions'])
-        .where((item) => item['discussion'] != null || item['id'] != null)
+        .where(_validDiscussion)
         .where((item) {
           if (since == null) return true;
-          final modified = item['timemodified'] ?? item['created'];
-          if (modified is! num) return true;
+          final modified = (item['timemodified'] ?? item['created']) as int;
           return DateTime.fromMillisecondsSinceEpoch(
-            modified.toInt() * 1000,
+            modified * 1000,
             isUtc: true,
           ).isAfter(since);
         })
-        .map((item) {
-          final id = (item['discussion'] ?? item['id']).toString();
-          final timestamp = (item['created'] as num?)?.toInt() ?? 0;
-          final message = item['message']?.toString() ?? '';
-          return MoodleAnnouncement(
-            externalId: id,
-            courseId: courseId,
-            title:
-                item['name']?.toString() ??
-                item['subject']?.toString() ??
-                'Announcement',
-            preview: (html_parser.parseFragment(message).text ?? '')
-                .trim()
-                .replaceAll(RegExp(r'\s+'), ' '),
-            createdAt: DateTime.fromMillisecondsSinceEpoch(
-              timestamp * 1000,
-              isUtc: true,
-            ),
-            url: '$baseUrl/mod/forum/discuss.php?d=$id',
-          );
-        })
+        .map((item) => _announcementFromRow(item, courseId, baseUrl))
         .toList();
   }
 
-  static String? decodeSubmissionState(dynamic json) {
-    if (json is! Map) return null;
+  static String? _submissionValue(Object? value) =>
+      const {'new', 'draft', 'submitted', 'reopened'}.contains(value)
+      ? value as String
+      : null;
+
+  static String? decodeSubmissionState(dynamic json, {int? userId}) {
+    if (json is! Map || !_noWarnings(json['warnings'])) return null;
     final attempt = json['lastattempt'];
     if (attempt is! Map) return null;
     final submission = attempt['submission'];
-    if (submission is Map && submission['status'] != null) {
-      return submission['status'].toString();
+    if (submission is Map) {
+      if (userId != null &&
+          submission['userid'] != null &&
+          submission['userid'] != userId) {
+        return null;
+      }
+      return _submissionValue(submission['status']);
     }
-    return attempt['submissionsenabled'] == false ? 'closed' : null;
+    // A disabled submission UI is not a student's submission status.
+    return null;
   }
 }
 
-List<Map<String, dynamic>> _asList(dynamic value) =>
-    (value as List<dynamic>? ?? const [])
-        .whereType<Map>()
-        .map(
-          (item) => item.map((key, value) => MapEntry(key.toString(), value)),
-        )
-        .toList();
+List<Map<String, dynamic>> _asList(dynamic value) => value is List
+    ? value
+          .whereType<Map>()
+          .map(
+            (item) => item.map((key, value) => MapEntry(key.toString(), value)),
+          )
+          .toList()
+    : const [];
