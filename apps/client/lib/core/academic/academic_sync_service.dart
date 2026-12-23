@@ -696,6 +696,7 @@ class AcademicSyncService implements AcademicHubActions {
               item,
               registrations,
               enrollment,
+              evaluations,
             );
             return item.copyWith(
               subjectId: _mapSubject(
@@ -714,9 +715,11 @@ class AcademicSyncService implements AcademicHubActions {
               source: AcademicSource.portal,
               kind: AcademicRecordKind.evaluation,
             );
+            final context = await _portalExamEvidence();
             await _replaceEvaluations(
               AcademicSource.portal,
-              mergePartialPortalExams(existing, records),
+              mergePartialPortalExams(existing, records, context),
+              portalContext: context,
             );
             await _database.saveCursor(
               'academic_problem_examSchedule',
@@ -1804,6 +1807,7 @@ class AcademicSyncService implements AcademicHubActions {
   Future<void> confirmFormula(AcademicRecord record) async {
     final formula = AssessmentFormula.fromJson(record.payload);
     final confirmed = formula.copyWith(confirmed: true);
+    if (GradeCalculator.validationErrors(confirmed).isNotEmpty) return;
     await _database.upsertAcademicRecord(
       record.copyWith(payload: confirmed.toJson()),
     );
@@ -2109,10 +2113,23 @@ class AcademicSyncService implements AcademicHubActions {
     await _notifications.cancelAcademicReminder('$key:daily');
   }
 
+  Future<List<AcademicRecord>> _portalExamEvidence() async => [
+    for (final kind in [
+      AcademicRecordKind.timetable,
+      AcademicRecordKind.enrollment,
+      AcademicRecordKind.absence,
+    ])
+      ...await _database.readAcademicRecords(
+        source: AcademicSource.portal,
+        kind: kind,
+      ),
+  ];
+
   Future<void> _replaceEvaluations(
     AcademicSource source,
-    List<AcademicRecord> records,
-  ) async {
+    List<AcademicRecord> records, {
+    List<AcademicRecord>? portalContext,
+  }) async {
     final preferences = await _database.readAcademicRecords(
       source: AcademicSource.manual,
       kind: AcademicRecordKind.reminderPreference,
@@ -2122,20 +2139,10 @@ class AcademicSyncService implements AcademicHubActions {
         record.externalId: record.payload['minutes'] as int,
     };
     final canonical = source == AcademicSource.portal
-        ? coalescePortalExamCopies(records, [
-            ...await _database.readAcademicRecords(
-              source: source,
-              kind: AcademicRecordKind.timetable,
-            ),
-            ...await _database.readAcademicRecords(
-              source: source,
-              kind: AcademicRecordKind.enrollment,
-            ),
-            ...await _database.readAcademicRecords(
-              source: source,
-              kind: AcademicRecordKind.absence,
-            ),
-          ])
+        ? coalescePortalExamCopies(
+            records,
+            portalContext ?? await _portalExamEvidence(),
+          )
         : records;
     final effectiveRecords = canonical.map((record) {
       final event = EvaluationEvent.fromJson(record.payload);
@@ -2201,44 +2208,31 @@ class AcademicSyncService implements AcademicHubActions {
     EvaluationEvent event,
     Iterable<ExamRegistration> registrations,
     Iterable<AcademicRecord> enrollment,
+    Iterable<EvaluationEvent> evaluations,
   ) {
-    final exact = registrations
-        .where(
-          (r) =>
-              event.externalId.isNotEmpty &&
-              r.externalId == event.externalId &&
-              (r.examAt == null || _sameExamDate(event.start, r.examAt!)),
-        )
-        .toList();
-    if (exact.isNotEmpty) return exact.length == 1 ? exact.single : null;
-
-    // The timetable publishes a UC code and a decorated exam season. The
-    // registration grid can publish only the UC name and the bare season.
-    // Join only with the same date, same season and an unambiguous UC identity.
+    // Explicit IDs may be reused across seasons. Even an exact ID must agree
+    // with the course identity, season and (if provided) exam date.
     final code = SubjectMapper.normalize(event.subjectCode ?? '');
     final type = _examSeason(event.type);
     final names = {
       SubjectMapper.normalize(event.subjectName ?? ''),
       for (final row in enrollment)
-        if (SubjectMapper.normalize(row.payload['code']?.toString() ?? '') ==
-            code)
+        if (code.isNotEmpty &&
+            SubjectMapper.normalize(row.payload['code']?.toString() ?? '') ==
+                code)
           SubjectMapper.normalize(row.payload['name']?.toString() ?? ''),
     }..remove('');
     if (type.isEmpty || (code.isEmpty && names.isEmpty)) return null;
-    final matches = registrations.where((r) {
-      final exam = r.examAt;
-      if (exam == null ||
-          !_sameExamDate(event.start, exam) ||
-          _examSeason(r.examType) != type) {
-        return false;
-      }
-      final registrationCode = SubjectMapper.normalize(r.subjectCode);
+
+    bool sameCourse(String candidateCode, String candidateName) {
+      final registrationCode = SubjectMapper.normalize(candidateCode);
       if (registrationCode.isNotEmpty && code.isNotEmpty) {
         return registrationCode == code;
       }
-      final registrationName = SubjectMapper.normalize(r.subjectName);
+      final registrationName = SubjectMapper.normalize(candidateName);
       if (!names.contains(registrationName)) return false;
-      // Homonymous enrolments cannot establish the missing UC code.
+      // Homonymous or contradictory enrolments cannot establish a missing UC
+      // code. A known code must agree with the sole known alias, if any.
       final otherCodes = enrollment
           .where(
             (row) =>
@@ -2253,10 +2247,74 @@ class AcademicSyncService implements AcademicHubActions {
           )
           .where((value) => value.isNotEmpty)
           .toSet();
-      return otherCodes.length <= 1;
+      if (otherCodes.length > 1) return false;
+      final knownCode = code.isNotEmpty ? code : registrationCode;
+      return knownCode.isEmpty ||
+          otherCodes.isEmpty ||
+          otherCodes.contains(knownCode);
+    }
+
+    bool sameSeasonAndCourse(ExamRegistration r) =>
+        _examSeason(r.examType) == type &&
+        sameCourse(r.subjectCode, r.subjectName);
+
+    final exact = registrations
+        .where(
+          (r) =>
+              event.externalId.isNotEmpty && r.externalId == event.externalId,
+        )
+        .toList();
+    if (exact.isNotEmpty) {
+      final compatible = exact
+          .where(
+            (r) =>
+                sameSeasonAndCourse(r) &&
+                (r.examAt == null ||
+                    _compatibleExamTime(event.start, r.examAt!)),
+          )
+          .toList();
+      // A conflicting exact ID is not a reason to fall back to a looser join.
+      return exact.length == 1 && compatible.length == 1
+          ? compatible.single
+          : null;
+    }
+
+    // Only known seasons and a matching date can establish a non-ID join.
+    if (!const {'normal', 'recurso', 'especial'}.contains(type)) return null;
+    final matches = registrations.where((r) {
+      final at = r.examAt;
+      if (at == null ||
+          !_compatibleExamTime(event.start, at) ||
+          !sameSeasonAndCourse(r)) {
+        return false;
+      }
+      if (!_dateOnly(at)) return true;
+      // A date-only roster row cannot distinguish multiple sittings of
+      // the same UC and season. Same-time copies can still coalesce.
+      final times = evaluations
+          .where(
+            (other) =>
+                _sameExamDate(other.start, at) &&
+                _examSeason(other.type) == type &&
+                sameCourse(other.subjectCode ?? '', other.subjectName ?? ''),
+          )
+          .map((other) => other.start.millisecondsSinceEpoch ~/ 60000)
+          .toSet();
+      return times.length == 1;
     }).toList();
     return matches.length == 1 ? matches.single : null;
   }
+
+  static bool _dateOnly(DateTime value) {
+    final local = value.toLocal();
+    return local.hour == 0 && local.minute == 0 && local.second == 0;
+  }
+
+  static bool _compatibleExamTime(DateTime event, DateTime registration) =>
+      _sameExamDate(event, registration) &&
+      (_dateOnly(registration) ||
+          (event.toLocal().hour == registration.toLocal().hour &&
+              event.toLocal().minute == registration.toLocal().minute));
 
   static bool _sameExamDate(DateTime a, DateTime b) {
     final left = a.toLocal();
@@ -2276,10 +2334,12 @@ class AcademicSyncService implements AcademicHubActions {
       'recurso' ||
       'epoca recurso' ||
       'epoca de recurso' ||
+      'exame recurso' ||
       'exame epoca recurso' ||
       'exame epoca de recurso' => 'recurso',
       'especial' ||
       'epoca especial' ||
+      'exame especial' ||
       'exame epoca especial' ||
       'epoca especial de setembro' ||
       'exame epoca especial de setembro' => 'especial',

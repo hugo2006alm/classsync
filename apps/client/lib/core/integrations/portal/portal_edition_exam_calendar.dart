@@ -138,18 +138,53 @@ bool isPartialPortalExam(EvaluationEvent event) =>
 /// Adds fallback evidence while retaining saved keys, reminders and full data.
 List<AcademicRecord> mergePartialPortalExams(
   Iterable<AcademicRecord> existing,
-  Iterable<AcademicRecord> incoming,
-) {
-  final merged = {for (final row in existing) row.key: row};
-  for (final record in incoming) {
-    final event = EvaluationEvent.fromJson(record.payload);
+  Iterable<AcademicRecord> incoming, [
+  Iterable<AcademicRecord> context = const [],
+]) {
+  final oldRows = existing.toList();
+  final incomingByKey = {for (final row in incoming) row.key: row};
+  final allEvents = {
+    for (final row in [...oldRows, ...incomingByKey.values])
+      row.key: EvaluationEvent.fromJson(row.payload),
+  };
+  final match = _examMatcher(allEvents.values, context).match;
+  bool fromEdition(EvaluationEvent e) => e.provenance.any((p) {
+    if (p.source != AcademicSource.portal) return false;
+    final uri = Uri.tryParse(p.url ?? '');
+    return p.externalId.startsWith('edition-exam:') ||
+        (uri != null && portalCoursePage(uri, uri.toString()) == uri);
+  });
+  bool sameReceipt(EvaluationEvent a, EvaluationEvent b) => a.provenance.any(
+    (left) => b.provenance.any(
+      (right) =>
+          left.source == right.source && left.externalId == right.externalId,
+    ),
+  );
+  // Distinct IDs from the same feed are not duplicates merely because a
+  // subject/season/time is shared. A previously coalesced receipt may recur.
+  bool canPair(EvaluationEvent a, EvaluationEvent b) =>
+      match(a, b) && (sameReceipt(a, b) || fromEdition(a) != fromEdition(b));
+
+  final merged = {for (final row in oldRows) row.key: row};
+  for (final record in incomingByKey.values) {
+    final event = allEvents[record.key]!;
     final old = merged[record.key];
     if (old != null) {
       final previous = EvaluationEvent.fromJson(old.payload);
-      if (isPartialPortalExam(previous)) {
+      if (isPartialPortalExam(previous) || !isPartialPortalExam(event)) {
         merged[record.key] = record.copyWith(
           payload: event
-              .copyWith(reminderMinutes: previous.reminderMinutes)
+              .copyWith(
+                reminderMinutes:
+                    previous.reminderMinutes ?? event.reminderMinutes,
+                registrationState:
+                    isPartialPortalExam(event) &&
+                        event.registrationState ==
+                            ExamRegistrationState.unknown &&
+                        match(previous, event)
+                    ? previous.registrationState
+                    : event.registrationState,
+              )
               .toJson(),
         );
       }
@@ -157,10 +192,8 @@ List<AcademicRecord> mergePartialPortalExams(
     }
     final equivalents = merged.values
         .where(
-          (candidate) => _samePortalExam(
-            EvaluationEvent.fromJson(candidate.payload),
-            event,
-          ),
+          (candidate) =>
+              canPair(EvaluationEvent.fromJson(candidate.payload), event),
         )
         .toList();
     if (equivalents.isEmpty) {
@@ -168,10 +201,21 @@ List<AcademicRecord> mergePartialPortalExams(
     } else if (equivalents.length == 1) {
       final preferred = equivalents.single;
       final previous = EvaluationEvent.fromJson(preferred.payload);
-      if (!isPartialPortalExam(previous)) continue;
-      final edition = event.provenance.any(
-        (p) => p.externalId.startsWith('edition-exam:'),
+      // Check the reverse match against the original complete evidence set,
+      // not just the processed prefix. Otherwise both parallel sittings can
+      // disappear behind one cached row with an unknown room.
+      final alternate = allEvents.entries.any(
+        (other) =>
+            other.key != record.key &&
+            other.key != preferred.key &&
+            canPair(previous, other.value),
       );
+      if (alternate) {
+        merged[record.key] = record;
+        continue;
+      }
+      if (!isPartialPortalExam(previous)) continue;
+      final edition = fromEdition(event);
       final richer = edition && (event.subjectName?.isNotEmpty ?? false);
       final combined = previous.copyWith(
         reminderMinutes: previous.reminderMinutes ?? event.reminderMinutes,
@@ -264,19 +308,16 @@ String _season(String value) {
   };
 }
 
-/// Coalesce edition/timetable copies, including those already in an old cache.
-/// This projection is also used before persistence so repeat notifications and
-/// display follow the same identity. Never match different student events by time alone.
-List<AcademicRecord> coalescePortalExamCopies(
-  List<AcademicRecord> input,
+// Use the same academic-year/edition evidence before staging a partial
+// response as when rendering or persisting the final calendar.
+({
+  String? Function(EvaluationEvent) identity,
+  bool Function(EvaluationEvent, EvaluationEvent) match,
+})
+_examMatcher(
+  Iterable<EvaluationEvent> events,
   Iterable<AcademicRecord> context,
 ) {
-  final exams = <AcademicRecord, EvaluationEvent>{
-    for (final r in input)
-      if (r.source == AcademicSource.portal &&
-          r.kind == AcademicRecordKind.evaluation)
-        r: EvaluationEvent.fromJson(r.payload, changedFields: r.changedFields),
-  };
   final aliases = <(int, String), Set<String>>{};
   void bind(int year, String? term, String? id) {
     final t = SubjectMapper.normalize(term ?? '');
@@ -292,8 +333,8 @@ List<AcademicRecord> coalescePortalExamCopies(
       for (final k in ['subjectName', 'subjectCode']) {
         bind(
           year(r.startsAt!),
-          p[k] as String?,
-          p['portalSubjectId'] as String?,
+          p[k] is String ? p[k] as String : null,
+          p['portalSubjectId']?.toString(),
         );
       }
     } else if (r.kind == AcademicRecordKind.enrollment ||
@@ -308,8 +349,8 @@ List<AcademicRecord> coalescePortalExamCopies(
       final absence = r.kind == AcademicRecordKind.absence;
       final edition = absence ? p['subjectCode']?.toString() : r.externalId;
       if (!RegExp(r'^\d+$').hasMatch(edition ?? '')) continue;
-      bind(y, p[absence ? 'subjectName' : 'name'] as String?, edition);
-      if (!absence) bind(y, p['code'] as String?, edition);
+      bind(y, p[absence ? 'subjectName' : 'name']?.toString(), edition);
+      if (!absence) bind(y, p['code']?.toString(), edition);
     }
   }
   String? direct(EvaluationEvent e) {
@@ -323,17 +364,21 @@ List<AcademicRecord> coalescePortalExamCopies(
     return null;
   }
 
-  for (final e in exams.values) {
+  for (final e in events) {
     for (final k in [e.subjectCode, e.subjectName]) {
       bind(year(e.start), k, direct(e));
     }
   }
-  String? identity(EvaluationEvent e) {
-    if (direct(e) case final id?) return id;
-    final ids = <String>{
+  Set<String> possibleIdentities(EvaluationEvent e) {
+    if (direct(e) case final id?) return {id};
+    return {
       for (final k in [e.subjectCode, e.subjectName])
         ...?aliases[(year(e.start), SubjectMapper.normalize(k ?? ''))],
     };
+  }
+
+  String? identity(EvaluationEvent e) {
+    final ids = possibleIdentities(e);
     return ids.length == 1 ? ids.single : null;
   }
 
@@ -344,11 +389,30 @@ List<AcademicRecord> coalescePortalExamCopies(
       return false;
     }
     if (_conflicting(a, b)) return false;
-    final aId = identity(a), bId = identity(b);
-    if (aId != null && bId != null) return aId == bId;
+    final aIds = possibleIdentities(a), bIds = possibleIdentities(b);
+    // An ambiguous alias is evidence against fallback matching by name.
+    if (aIds.length > 1 || bIds.length > 1) return false;
+    if (aIds.isNotEmpty && bIds.isNotEmpty) return aIds.single == bIds.single;
     return _samePortalExam(a, b);
   }
 
+  return (identity: identity, match: match);
+}
+
+/// Coalesce edition/timetable copies, including those already in an old cache.
+/// This projection is also used before persistence so repeat notifications and
+/// display follow the same identity. Never match different student events by time alone.
+List<AcademicRecord> coalescePortalExamCopies(
+  List<AcademicRecord> input,
+  Iterable<AcademicRecord> context,
+) {
+  final exams = <AcademicRecord, EvaluationEvent>{
+    for (final r in input)
+      if (r.source == AcademicSource.portal &&
+          r.kind == AcademicRecordKind.evaluation)
+        r: EvaluationEvent.fromJson(r.payload, changedFields: r.changedFields),
+  };
+  final (:identity, :match) = _examMatcher(exams.values, context);
   bool edition(EvaluationEvent e) =>
       e.provenance.any((p) => p.externalId.startsWith('edition-exam:'));
   final ignored = <String>{};

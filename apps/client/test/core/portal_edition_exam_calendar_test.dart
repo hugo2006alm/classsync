@@ -52,6 +52,98 @@ AcademicRecord _record(EvaluationEvent event) => AcademicRecord(
 );
 
 void main() {
+  test(
+    'mixed-source partial batches refresh full keys but keep confirmed partial registration',
+    () {
+      final edition = _parse(_normal)!.single;
+      final oldPartial = edition.copyWith(
+        registrationState: ExamRegistrationState.registered,
+        reminderMinutes: 45,
+      );
+      final full = EvaluationEvent(
+        externalId: 'full',
+        title: 'Full',
+        type: 'Normal',
+        start: edition.start,
+        subjectCode: 'OTHER',
+        provenance: const [
+          AcademicProvenance(source: AcademicSource.portal, externalId: 'full'),
+        ],
+      );
+      final moved = EvaluationEvent.fromJson({
+        ...full.toJson(),
+        'start': full.start.add(const Duration(days: 2)).toIso8601String(),
+      });
+      final rows = mergePartialPortalExams(
+        [_record(oldPartial), _record(full)],
+        [_record(edition), _record(moved)],
+      );
+      final events = {
+        for (final row in rows)
+          row.externalId: EvaluationEvent.fromJson(row.payload),
+      };
+      expect(
+        events[edition.externalId]!.registrationState,
+        ExamRegistrationState.registered,
+      );
+      expect(events[edition.externalId]!.reminderMinutes, 45);
+      expect(events['full']!.start, moved.start);
+    },
+  );
+
+  test(
+    'unresolved full slot cannot absorb two possible edition or same-origin sittings',
+    () {
+      final edition = _parse(_normal)!.single;
+      EvaluationEvent slot(
+        String id, {
+        String? room,
+        bool fromEdition = false,
+      }) {
+        return EvaluationEvent(
+          externalId: id,
+          title: 'Same',
+          type: edition.type,
+          start: edition.start,
+          subjectCode: 'TEST',
+          location: room,
+          portalEditionId: fromEdition ? '42' : null,
+          provenance: [
+            AcademicProvenance(
+              source: AcademicSource.portal,
+              externalId: id,
+              url: fromEdition
+                  ? _url.toString()
+                  : 'https://portal.isep.ipp.pt/intranet/exames/calendario.aspx',
+            ),
+          ],
+        );
+      }
+
+      final old = _record(slot('old'));
+      final a = _record(slot('edition-exam:a', room: 'A', fromEdition: true));
+      final b = _record(slot('edition-exam:b', room: 'B', fromEdition: true));
+      for (final order in [
+        [a, b],
+        [b, a],
+      ]) {
+        final rows = coalescePortalExamCopies(
+          mergePartialPortalExams([old], order),
+          [],
+        );
+        expect(
+          rows.map((r) => r.externalId),
+          unorderedEquals(['old', 'edition-exam:a', 'edition-exam:b']),
+        );
+      }
+      final newFull = _record(slot('distinct-provider-id'));
+      expect(
+        mergePartialPortalExams([old], [newFull]).map((r) => r.externalId),
+        unorderedEquals(['old', 'distinct-provider-id']),
+      );
+    },
+  );
+
   test('reads both authenticated edition calendar cards, not registration', () {
     final rows = _parse('$_recurso$_normal')!;
     expect(rows.map((item) => item.start), [
@@ -217,6 +309,44 @@ void main() {
       );
     },
   );
+  test('homonymous edition aliases cannot force a calendar merge', () {
+    final edition = _parse(_normal)!.single;
+    final peer = EvaluationEvent(
+      externalId: 'ambiguous-slot',
+      title: 'Same day and name',
+      type: 'Exame · Época Normal',
+      subjectName: edition.subjectName,
+      start: edition.start,
+      provenance: const [
+        AcademicProvenance(
+          source: AcademicSource.portal,
+          externalId: 'ambiguous-slot',
+        ),
+      ],
+    );
+    final conflicting = AcademicRecord(
+      key: 'other-edition',
+      source: AcademicSource.portal,
+      kind: AcademicRecordKind.timetable,
+      externalId: 'other-edition',
+      title: 'Same title',
+      startsAt: edition.start,
+      payload: {'subjectName': edition.subjectName, 'portalSubjectId': '777'},
+      syncedAt: edition.start,
+    );
+    expect(
+      coalescePortalExamCopies([_record(edition), _record(peer)], []),
+      hasLength(1),
+    );
+    expect(
+      coalescePortalExamCopies(
+        [_record(edition), _record(peer)],
+        [conflicting],
+      ),
+      hasLength(2),
+    );
+  });
+
   test('fallback only reads the bound active-year edition calendar', () async {
     const editionPath = '/intranet/educacao/ver_edicoes_disciplina.aspx';
     const studentPath = '/intranet/areapessoal/estudante.aspx';

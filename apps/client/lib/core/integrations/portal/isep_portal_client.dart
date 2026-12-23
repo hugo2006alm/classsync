@@ -88,15 +88,19 @@ class ExamRegistration {
 
 /// Some season views loaded, but the verified rows are not a complete list.
 class PartialExamRegistrationRead extends IntegrationException {
-  PartialExamRegistrationRead(Iterable<ExamRegistration> verified)
-    : registrations = List.unmodifiable(verified),
-      super(
-        integration: 'ISEP Portal',
-        code: 'exam_registration_partial',
-        userMessage:
-            'Portal confirmed only some exam registration seasons. Previously verified registrations were kept.',
-        retryable: false,
-      );
+  PartialExamRegistrationRead(
+    Iterable<ExamRegistration> verified, {
+    IntegrationException? cause,
+  }) : registrations = List.unmodifiable(verified),
+       super(
+         integration: 'ISEP Portal',
+         code: 'exam_registration_partial',
+         userMessage:
+             'Portal confirmed only some exam registration seasons. Previously verified registrations were kept.',
+         retryable: false,
+         statusCode: cause?.statusCode,
+         retryAfter: cause?.retryAfter,
+       );
 
   final List<ExamRegistration> registrations;
 }
@@ -618,7 +622,13 @@ class IsepPortalClient implements PortalAdapter {
       'season_field': seasonField != null,
     });
     if (yearField == null && seasonField == null) {
-      return _parser.parseExamRegistrations(page.html, sourceUrl: page.url);
+      final parsed = _parser.parseExamRegistrations(
+        page.html,
+        sourceUrl: page.url,
+      );
+      final (unique, conflicted) = _uniqueExamRegistrations(parsed);
+      if (conflicted) throw PartialExamRegistrationRead(unique);
+      return unique;
     }
 
     (Element, Uri) verifiedForm(Document state, Uri pageUri) {
@@ -786,7 +796,7 @@ class IsepPortalClient implements PortalAdapter {
     var action = initialAction;
     var state = doc;
     var needsFreshForm = false;
-    final found = <String, ExamRegistration>{};
+    final found = <ExamRegistration>[];
     var verifiedSeasons = 0;
     var failedSeasons = 0;
     final initiallySelected = selectedValue(seasonFieldInForm);
@@ -900,20 +910,36 @@ class IsepPortalClient implements PortalAdapter {
           sourceUrl: page.url,
           verifiedSeason: season.value,
         );
+        // A selected filter does not authenticate a contradictory row.
+        // Decline the entire inconsistent season instead of deleting its
+        // previous cache or using its rows to infer registration.
+        if (registrations.any(
+          (item) => _registrationSeason(item.examType) != kind,
+        )) {
+          throw _examRegistrationUnverified;
+        }
         verifiedSeasons++;
         portalQaTrace('exam_registration_parsed', {
           'season': kind,
           'count': registrations.length,
         });
-        for (final item in registrations) {
-          found['${season.key}:${item.externalId}'] = item;
-        }
+        found.addAll(registrations);
       } on DioException catch (error) {
         portalQaTrace('exam_registration_transport', {
           'season': kind,
           'status': error.response?.statusCode,
         });
-        throw IntegrationException.fromDio('ISEP Portal', error);
+        final failure = IntegrationException.fromDio('ISEP Portal', error);
+        // Keep verified rows, but never replay another filter after a
+        // transport or rate-limit failure. Auth errors must still propagate
+        // so the service stops further authenticated requests.
+        if (verifiedSeasons > 0 && failure.retryable) {
+          throw PartialExamRegistrationRead(
+            _uniqueExamRegistrations(found).$1,
+            cause: failure,
+          );
+        }
+        throw failure;
       } on IntegrationException catch (error) {
         portalQaTrace('exam_registration_rejected', {
           'season': kind,
@@ -923,6 +949,15 @@ class IsepPortalClient implements PortalAdapter {
           'exam_registration_unverified',
           'portal_layout_changed',
         }.contains(error.code)) {
+          if (verifiedSeasons > 0 &&
+              error.retryable &&
+              error.statusCode != 401 &&
+              error.statusCode != 403) {
+            throw PartialExamRegistrationRead(
+              _uniqueExamRegistrations(found).$1,
+              cause: error,
+            );
+          }
           rethrow;
         }
         failedSeasons++;
@@ -930,10 +965,43 @@ class IsepPortalClient implements PortalAdapter {
       }
     }
     if (verifiedSeasons == 0) throw _examRegistrationUnverified;
-    if (failedSeasons != 0) {
-      throw PartialExamRegistrationRead(found.values);
+    final (unique, conflicted) = _uniqueExamRegistrations(found);
+    if (failedSeasons != 0 || conflicted) {
+      throw PartialExamRegistrationRead(unique);
     }
-    return found.values.toList();
+    return unique;
+  }
+
+  /// The cache key is the provider's registration ID. Never silently replace
+  /// conflicting rows with the last result from a different season.
+  static (List<ExamRegistration>, bool) _uniqueExamRegistrations(
+    Iterable<ExamRegistration> rows,
+  ) {
+    final unique = <String, ExamRegistration>{};
+    final conflicts = <String>{};
+    for (final row in rows) {
+      final id = row.externalId;
+      if (id.isEmpty || conflicts.contains(id)) {
+        conflicts.add(id);
+        continue;
+      }
+      final previous = unique[id];
+      if (previous != null &&
+          jsonEncode(previous.toJson()) != jsonEncode(row.toJson())) {
+        unique.remove(id);
+        conflicts.add(id);
+      } else {
+        unique[id] = row;
+      }
+    }
+    return (unique.values.toList(), conflicts.isNotEmpty);
+  }
+
+  static String _registrationSeason(String raw) {
+    final season = SubjectMapper.normalize(raw)
+        .replaceFirst(RegExp(r'^exames?\s+'), '')
+        .replaceFirst(RegExp(r'^epoca\s+(de\s+)?'), '');
+    return season == 'especial de setembro' ? 'especial' : season;
   }
 
   static const _examRegistrationUnverified = IntegrationException(
@@ -3300,6 +3368,8 @@ class IsepPortalParser {
   }) {
     final grouped = <String, List<GradeComponent>>{};
     final metadata = <String, Map<String, Object?>>{};
+    final finalMinima = <String, double>{};
+    final invalid = <String>{};
     for (final row in _tableRows(html)) {
       final name = _value(row, const [
         'unidade curricular',
@@ -3317,7 +3387,10 @@ class IsepPortalParser {
       );
       if ((name.isEmpty && code.isEmpty) ||
           component.isEmpty ||
-          weight == null) {
+          const {
+            'total',
+            'classificacao final',
+          }.contains(_normalize(component))) {
         continue;
       }
       final formulaLabel = _value(row, const [
@@ -3330,6 +3403,31 @@ class IsepPortalParser {
         'formula id',
       ]).ifEmpty(formulaLabel);
       final id = '${_normalize(code.ifEmpty(name))}:${_normalize(formulaKey)}';
+      final minimumText = _value(row, const [
+        'minimo',
+        'nota minima',
+        'minimo componente',
+      ]);
+      final minimum = _number(minimumText);
+      final finalText = _value(row, const [
+        'nota minima final',
+        'minimo final',
+      ]);
+      final finalMinimum = _number(finalText);
+      bool invalidMinimum(String raw, double? value) =>
+          raw.isNotEmpty &&
+          (value == null || !value.isFinite || value < 0 || value > 20);
+      if ((weight != null && (!weight.isFinite || weight <= 0 || weight > 1)) ||
+          invalidMinimum(minimumText, minimum) ||
+          invalidMinimum(finalText, finalMinimum)) {
+        invalid.add(id);
+        continue;
+      }
+      if (finalMinimum != null) {
+        final previous = finalMinima[id];
+        if (previous != null && previous != finalMinimum) invalid.add(id);
+        finalMinima[id] = finalMinimum;
+      }
       (grouped[id] ??= []).add(
         GradeComponent(
           externalId: '$id:${_normalize(component)}',
@@ -3337,9 +3435,7 @@ class IsepPortalParser {
           subjectName: name.ifEmpty(code),
           name: component,
           weight: weight,
-          minimum: _number(
-            _value(row, const ['minimo', 'nota minima', 'minimo componente']),
-          ),
+          minimum: minimum,
           source: GradeValueSource.fuc,
           confirmed: false,
           sourceUrl: sourceUrl,
@@ -3349,24 +3445,24 @@ class IsepPortalParser {
         'label': formulaLabel,
         'subjectCode': code,
         'subjectName': name.ifEmpty(code),
-        'minimumFinalGrade':
-            _number(_value(row, const ['nota minima final', 'minimo final'])) ??
-            9.5,
       };
     }
-    final result = grouped.entries.map((entry) {
-      final values = metadata[entry.key]!;
-      return AssessmentFormula(
-        id: entry.key,
-        label: values['label']! as String,
-        subjectCode: values['subjectCode']! as String,
-        subjectName: values['subjectName']! as String,
-        components: entry.value,
-        minimumFinalGrade: values['minimumFinalGrade']! as double,
-        confirmed: false,
-        source: GradeValueSource.fuc,
-      );
-    }).toList();
+    final result = grouped.entries
+        .where((entry) => !invalid.contains(entry.key))
+        .map((entry) {
+          final values = metadata[entry.key]!;
+          return AssessmentFormula(
+            id: entry.key,
+            label: values['label']! as String,
+            subjectCode: values['subjectCode']! as String,
+            subjectName: values['subjectName']! as String,
+            components: entry.value,
+            minimumFinalGrade: finalMinima[entry.key] ?? 9.5,
+            confirmed: false,
+            source: GradeValueSource.fuc,
+          );
+        })
+        .toList();
     return _requireParsed(result, 'FUC evaluation formula');
   }
 
@@ -3421,8 +3517,13 @@ class IsepPortalParser {
         'peso final',
       ]);
       if (title.isEmpty ||
-          raw.isEmpty ||
           const {'total', 'classificacao final'}.contains(_normalize(title))) {
+        continue;
+      }
+      // A component row with an absent weight cannot complete an official
+      // formula even if the remaining rows happen to add up to 100%.
+      if (raw.isEmpty) {
+        invalid.add(label);
         continue;
       }
       final weight = _percent(raw);
@@ -3432,17 +3533,29 @@ class IsepPortalParser {
           weight <= 0 ||
           weight > 1 ||
           (minText.isNotEmpty &&
-              (minimum == null || minimum < 0 || minimum > 20))) {
+              (minimum == null ||
+                  !minimum.isFinite ||
+                  minimum < 0 ||
+                  minimum > 20))) {
         invalid.add(label);
         continue;
       }
-      final overall = _number(
-        _value(row, const ['minimo final', 'nota minima final']),
-      );
-      if (overall != null && overall >= 0 && overall <= 20) {
-        final previous = minimumFinal[label];
-        if (previous != null && previous != overall) invalid.add(label);
-        minimumFinal[label] = overall;
+      final overallText = _value(row, const [
+        'minimo final',
+        'nota minima final',
+      ]);
+      final overall = _number(overallText);
+      if (overallText.isNotEmpty) {
+        if (overall == null ||
+            !overall.isFinite ||
+            overall < 0 ||
+            overall > 20) {
+          invalid.add(label);
+        } else {
+          final previous = minimumFinal[label];
+          if (previous != null && previous != overall) invalid.add(label);
+          minimumFinal[label] = overall;
+        }
       }
       final description = _value(row, const [
         'descricao',
@@ -3559,10 +3672,12 @@ class IsepPortalParser {
         ? double.tryParse(raw.replaceAll(',', '.'))
         : null;
     Map<String, String> component(Element row, String title, double value) {
-      final minimum =
-          row.querySelector('input.tbmin2')?.attributes['value'] ??
-          row.querySelector('span.tbmin2')?.text ??
-          '';
+      final minima = row.querySelectorAll('input.tbmin2, span.tbmin2');
+      final minimum = minima.length > 1
+          ? 'ambiguous'
+          : minima.firstOrNull?.attributes['value'] ??
+                minima.firstOrNull?.text ??
+                '';
       return {
         if (descriptionIndex >= 0 &&
             descriptionIndex < _directCells(row).length)
@@ -4774,26 +4889,31 @@ class IsepPortalParser {
 
   static ExamRegistrationState _registrationState(String value) {
     final normalized = _normalize(value);
-    if (normalized.contains('nao inscr') ||
-        normalized.contains('nao efetuad') ||
-        normalized.contains('por efetuar')) {
+    // Only explicit status phrases, never statements such as "não validada",
+    // "inscrição bloqueada" or "inscrito?" as positive proof of registration.
+    // Question marks in the original text are meaningful uncertainty.
+    if (value.contains('?')) return ExamRegistrationState.unknown;
+    if (RegExp(
+      r'^(?:inscricao )?(?:nao inscrit[oa]|nao efetuad[oa]|por efetuar)$',
+    ).hasMatch(normalized)) {
       return ExamRegistrationState.notRegistered;
     }
-    if (normalized.contains('inscrito') ||
-        normalized.contains('efetuad') ||
-        normalized.contains('validada') ||
-        normalized.contains('bloqueada')) {
+    if (RegExp(
+      r'^(?:inscricao )?(?:inscrit[oa]|efetuad[oa]|validad[oa]|confirmad[oa])$',
+    ).hasMatch(normalized)) {
       return ExamRegistrationState.registered;
     }
-    if (normalized.contains('encerr')) {
+    if (RegExp(r'^(?:inscricoes? )?encerrad[oa]s?$').hasMatch(normalized)) {
       return ExamRegistrationState.registrationClosed;
     }
-    if (normalized.contains('abert') ||
-        normalized.contains('disponivel') ||
-        normalized.contains('inscrever')) {
+    if (RegExp(
+      r'^(?:inscricoes? )?(?:abert[oa]s?|disponive[li]s?|inscrever)$',
+    ).hasMatch(normalized)) {
       return ExamRegistrationState.registrationAvailable;
     }
-    if (normalized.contains('agend') || normalized.contains('marcad')) {
+    if (RegExp(
+      r'^(?:exame )?(?:agendad[oa]|marcad[oa])$',
+    ).hasMatch(normalized)) {
       return ExamRegistrationState.scheduled;
     }
     return ExamRegistrationState.unknown;

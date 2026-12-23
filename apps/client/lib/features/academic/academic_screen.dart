@@ -3166,7 +3166,10 @@ class _SubjectGrades extends StatelessWidget {
     final formula = AssessmentFormula(
       id: 'current',
       label: 'Confirmed formula',
-      components: weighted,
+      // Include all confirmed current components; an unknown weight is not
+      // permission to guess a complete grade formula.
+      components: current,
+      confirmed: current.every((item) => item.confirmed),
     );
     final targets = weighted.isEmpty
         ? const <double, GradeCalculation>{}
@@ -3218,7 +3221,7 @@ class _SubjectGrades extends StatelessWidget {
                 [
                   _gradeSourceLabel(item.source),
                   if (item.weight != null)
-                    '${(item.weight! * 100).toStringAsFixed(0)}%',
+                    '${_compactNumber(item.weight! * 100)}%',
                   if (item.minimum != null) 'minimum ${item.minimum}',
                 ].join(' · '),
               ),
@@ -3235,16 +3238,25 @@ class _SubjectGrades extends StatelessWidget {
               title: const Text('Grade targets'),
               dense: true,
               children: [
-                for (final entry in targets.entries)
-                  ListTile(
-                    dense: true,
-                    title: Text('Target ${entry.key}'),
-                    trailing: Text(
-                      entry.value.possible
-                          ? '${entry.value.requiredAverage?.toStringAsFixed(2) ?? 'done'} needed'
-                          : 'Not reachable',
-                    ),
+                if (!targets.values.first.calculable)
+                  Text(
+                    'Grade estimate unavailable: ${targets.values.first.blockers.join(' ')}',
+                  )
+                else ...[
+                  const Text(
+                    'Weighted average needed; every component minimum still applies.',
                   ),
+                  for (final entry in targets.entries)
+                    ListTile(
+                      dense: true,
+                      title: Text('Target ${entry.key}'),
+                      trailing: Text(
+                        entry.value.possible
+                            ? '${entry.value.requiredAverage?.toStringAsFixed(2) ?? 'done'} needed'
+                            : 'Not reachable',
+                      ),
+                    ),
+                ],
               ],
             ),
           if (formulaRecords.isNotEmpty)
@@ -3304,14 +3316,24 @@ class _FormulaSummary extends ConsumerWidget {
         if (component.assessmentLabel != null) key(component.assessmentLabel!),
         ...component.name.split(' / ').map(key),
       }..remove('');
-      final candidates = officialMarks
-          .where(
-            (g) =>
-                (component.academicYear == null ||
-                    g.academicYear == component.academicYear) &&
-                keys.contains(key(g.name)),
-          )
-          .toList();
+      final componentCode = SubjectMapper.normalize(
+        component.subjectCode ?? '',
+      );
+      final candidates = officialMarks.where((g) {
+        final markCode = SubjectMapper.normalize(g.subjectCode ?? '');
+        // Sharing a display group/title is not proof of a matching
+        // course edition. Contradictory published course identifiers
+        // leave the mark visible and the estimate unavailable.
+        return (componentCode.isEmpty ||
+                markCode.isEmpty ||
+                componentCode == markCode) &&
+            (component.subjectId == null ||
+                g.subjectId == null ||
+                component.subjectId == g.subjectId) &&
+            (component.academicYear == null ||
+                g.academicYear == component.academicYear) &&
+            keys.contains(key(g.name));
+      }).toList();
       final uniqueWeight =
           formula.components
               .where(
@@ -3336,11 +3358,14 @@ class _FormulaSummary extends ConsumerWidget {
       0,
       (sum, component) => sum + (component.weight ?? 0),
     );
+    final validation = GradeCalculator.validationErrors(
+      effective.copyWith(confirmed: true),
+    );
     final targets =
         linked.isEmpty ||
             unlinked.isNotEmpty ||
             !formula.confirmed ||
-            (weight - 1).abs() > 0.001
+            validation.isNotEmpty
         ? const <double, GradeCalculation>{}
         : {
             for (final target in [9.5, 14.0, 16.0, 18.0])
@@ -3356,7 +3381,7 @@ class _FormulaSummary extends ConsumerWidget {
               Expanded(child: Text(formula.label)),
               if (!formula.confirmed)
                 FilledButton.tonal(
-                  onPressed: (weight - 1).abs() <= 0.001 ? onConfirm : null,
+                  onPressed: validation.isEmpty ? onConfirm : null,
                   child: const Text('Review and confirm'),
                 )
               else
@@ -3388,9 +3413,9 @@ class _FormulaSummary extends ConsumerWidget {
                 style: Theme.of(context).textTheme.bodyMedium,
               ),
             ),
-          if ((weight - 1).abs() > 0.001)
+          if (validation.isNotEmpty)
             Text(
-              'Weights total ${(weight * 100).toStringAsFixed(0)}%; confirmation is blocked.',
+              'Grade estimate unavailable. Weights total ${_compactNumber(weight * 100)}%. ${validation.join(' ')}',
               style: TextStyle(color: Theme.of(context).colorScheme.error),
             ),
           if (!formula.confirmed)
@@ -3402,6 +3427,9 @@ class _FormulaSummary extends ConsumerWidget {
               tilePadding: EdgeInsets.zero,
               title: const Text('Average needed on ungraded components'),
               children: [
+                const Text(
+                  'Weighted average needed; every component minimum still applies.',
+                ),
                 for (final entry in targets.entries)
                   ListTile(
                     title: Text('For a final mark of ${entry.key}'),
