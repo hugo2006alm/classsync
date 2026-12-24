@@ -83,11 +83,7 @@ class ReleaseUpdateService {
     if (compareVersions(version, current) <= 0) return null;
     final assets = release['assets'];
     if (assets is! List) throw const FormatException('Missing release assets.');
-    final wanted = switch (_platform) {
-      ReleasePlatform.android => 'ClassSync-Android.apk',
-      ReleasePlatform.windows => 'ClassSync-Setup-$version.exe',
-      ReleasePlatform.ios => 'ClassSync-iOS.ipa',
-    };
+    final wanted = _assetNameFor(_platform, version);
     if (_platform == ReleasePlatform.ios &&
         !assets.any((item) => item is Map && item['name'] == wanted)) {
       return null;
@@ -98,19 +94,49 @@ class ReleaseUpdateService {
     if (size is! int || size <= 0 || size > _maxAssetBytes) {
       throw const FormatException('Invalid update size.');
     }
-    return ReleaseUpdate(
+    final update = ReleaseUpdate(
       version: version,
       assetUrl: _assetApiUrl(asset),
       assetName: wanted,
       checksumUrl: _assetApiUrl(checksum),
       assetSize: size,
     );
+    _validateUpdate(update);
+    return update;
+  }
+
+  static String _assetNameFor(ReleasePlatform platform, String version) =>
+      switch (platform) {
+        ReleasePlatform.android => 'ClassSync-Android.apk',
+        ReleasePlatform.windows => 'ClassSync-Setup-$version.exe',
+        ReleasePlatform.ios => 'ClassSync-iOS.ipa',
+      };
+
+  void _validateUpdate(ReleaseUpdate update) {
+    final platform = _platform;
+    if (platform == null ||
+        !RegExp(r'^\d+\.\d+\.\d+$').hasMatch(update.version) ||
+        update.assetName != _assetNameFor(platform, update.version)) {
+      throw const FormatException('Invalid update identity.');
+    }
+    if (update.assetSize <= 0 || update.assetSize > _maxAssetBytes) {
+      throw const FormatException('Invalid update size.');
+    }
+    _validateAssetUri(update.assetUrl);
+    _validateAssetUri(update.checksumUrl);
+    if (update.assetUrl.path == update.checksumUrl.path) {
+      throw const FormatException(
+        'Update and checksum must be distinct assets.',
+      );
+    }
   }
 
   Future<File> download(
     ReleaseUpdate update, {
     void Function(int received, int total)? onProgress,
   }) async {
+    // Also validate a caller-supplied descriptor before network or file I/O.
+    _validateUpdate(update);
     final checksumStream = (await _openAsset(update.checksumUrl)).stream;
     final checksumBytes = <int>[];
     await for (final chunk in checksumStream) {
@@ -127,8 +153,11 @@ class ReleaseUpdateService {
       '${(await getTemporaryDirectory()).path}${Platform.pathSeparator}classsync-updates',
     );
     await directory.create(recursive: true);
+    // Each operation owns its own temporary directory and verified result.
+    // Another app instance's normal download cannot share its staging name.
+    final operation = await directory.createTemp('download-');
     final file = File(
-      '${directory.path}${Platform.pathSeparator}${update.assetName}',
+      '${operation.path}${Platform.pathSeparator}${update.assetName}',
     );
     final partial = File('${file.path}.part');
     try {
@@ -155,24 +184,39 @@ class ReleaseUpdateService {
       if (actual != expected) {
         throw const FormatException('Update checksum mismatch.');
       }
-      if (await file.exists()) await file.delete();
+      // Publish only this operation's verified file. It remains in the OS
+      // temporary/cache area for the installer (including permission handoff),
+      // not application data. Do not remove any earlier successful result.
       return await partial.rename(file.path);
     } catch (_) {
-      if (await partial.exists()) await partial.delete();
+      try {
+        if (await partial.exists()) await partial.delete();
+        // Non-recursive: never remove another operation or unexpected content.
+        await operation.delete();
+      } on FileSystemException {
+        // Best-effort cleanup; the app's temporary area can be reclaimed by
+        // the OS. Preserve the underlying download failure.
+      }
       rethrow;
     }
   }
 
-  Future<ResponseBody> _openAsset(Uri uri) async {
+  static void _validateAssetUri(Uri uri) {
     if (uri.scheme != 'https' ||
         uri.host != 'api.github.com' ||
+        uri.port != 443 ||
         uri.userInfo.isNotEmpty ||
-        uri.query.isNotEmpty ||
+        uri.hasQuery ||
+        uri.hasFragment ||
         !RegExp(
-          r'^/repos/hugo2006alm/classsync/releases/assets/\d+$',
+          r'^/repos/hugo2006alm/classsync/releases/assets/[1-9]\d*$',
         ).hasMatch(uri.path)) {
       throw const FormatException('Untrusted release asset URL.');
     }
+  }
+
+  Future<ResponseBody> _openAsset(Uri uri) async {
+    _validateAssetUri(uri);
     final response = await _dio.get<ResponseBody>(
       uri.toString(),
       options: Options(
@@ -190,12 +234,17 @@ class ReleaseUpdateService {
     if (location == null ||
         location.scheme != 'https' ||
         !location.host.endsWith('.githubusercontent.com') ||
+        location.port != 443 ||
+        location.hasFragment ||
         location.userInfo.isNotEmpty) {
       throw const FormatException('Untrusted release redirect.');
     }
     final redirected = await _dio.get<ResponseBody>(
       location.toString(),
       options: Options(
+        // Dio merges these with base headers. Explicitly suppress inherited
+        // Authorization as well as avoiding the service's GitHub bearer.
+        headers: {HttpHeaders.authorizationHeader: null},
         responseType: ResponseType.stream,
         followRedirects: false,
         validateStatus: (status) => status == 200,
@@ -209,10 +258,17 @@ class ReleaseUpdateService {
   }
 
   static Map<String, dynamic> _asset(List<dynamic> assets, String name) {
+    Map<String, dynamic>? found;
     for (final item in assets) {
-      if (item is Map<String, dynamic> && item['name'] == name) return item;
+      if (item is Map<String, dynamic> && item['name'] == name) {
+        if (found != null) {
+          throw FormatException('Duplicate release asset: $name');
+        }
+        found = item;
+      }
     }
-    throw FormatException('Release asset missing: $name');
+    if (found == null) throw FormatException('Release asset missing: $name');
+    return found;
   }
 
   static Uri _assetApiUrl(Map<String, dynamic> asset) {
@@ -223,14 +279,10 @@ class ReleaseUpdateService {
     if (uri == null ||
         id is! int ||
         id <= 0 ||
-        uri.scheme != 'https' ||
-        uri.host != 'api.github.com' ||
-        uri.userInfo.isNotEmpty ||
-        uri.query.isNotEmpty ||
-        uri.fragment.isNotEmpty ||
         uri.path != '/repos/$_repository/releases/assets/$id') {
       throw const FormatException('Untrusted release URL.');
     }
+    _validateAssetUri(uri);
     return uri;
   }
 }
@@ -249,13 +301,16 @@ int compareVersions(String left, String right) {
 }
 
 String checksumForAsset(String body, String name) {
+  String? found;
   for (final line in const LineSplitter().convert(body)) {
     final match = RegExp(
       r'^([a-fA-F0-9]{64})\s+\*?(.+)$',
     ).firstMatch(line.trim());
     if (match != null && match.group(2) == name) {
-      return match.group(1)!.toLowerCase();
+      if (found != null) throw FormatException('Duplicate checksum for $name.');
+      found = match.group(1)!.toLowerCase();
     }
   }
-  throw FormatException('Checksum missing for $name.');
+  if (found == null) throw FormatException('Checksum missing for $name.');
+  return found;
 }
