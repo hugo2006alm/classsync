@@ -63,7 +63,14 @@ class MainActivity : FlutterActivity() {
                 val path = call.arguments as? String
                 val file = path?.let { File(it).canonicalFile }
                 val updateDir = File(cacheDir, "classsync-updates").canonicalFile
-                if (file == null || file.parentFile != updateDir ||
+                val operationDir = file?.parentFile
+                // New downloads retain a verified APK in a unique direct
+                // child of the same cache root. Keep the legacy direct path.
+                val validUpdateDirectory = operationDir == updateDir ||
+                    (operationDir != null && operationDir.parentFile == updateDir &&
+                        operationDir.name.startsWith("download-") &&
+                        operationDir.name.length > "download-".length)
+                if (file == null || !validUpdateDirectory ||
                     file.name != "ClassSync-Android.apk" || !file.isFile) {
                     result.error("invalid_apk", "Update file is unavailable.", null)
                     return@setMethodCallHandler
