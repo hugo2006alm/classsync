@@ -1,43 +1,10 @@
 import { readFileSync, readdirSync } from "node:fs";
-import { request } from "node:http";
-import type { IncomingMessage } from "node:http";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { expect, it } from "vitest";
+import { incompleteChunkedRequest } from "./support/incomplete_chunked_request";
 
 const admin = "synthetic-transport-admin-0000000000000000";
 
-function incompleteChunkedRequest(url: URL, path: string, headers: Record<string, string>) {
-  return new Promise<{ status: number | undefined; body: string; ended: boolean }>((resolve, reject) => {
-    const req = request(new URL(path, url), {
-      method: "POST",
-      headers: { ...headers, "transfer-encoding": "chunked", connection: "close" },
-    }, (response: IncomingMessage) => {
-      const body: Buffer[] = [];
-      response.on("data", (chunk: Buffer) => body.push(chunk));
-      response.on("error", (error) => { clearTimeout(timeout); req.destroy(); reject(error); });
-      response.on("end", () => {
-        clearTimeout(timeout);
-        resolve({
-          status: response.statusCode,
-          body: Buffer.concat(body).toString("utf8"),
-          ended: req.writableEnded,
-        });
-        req.destroy();
-      });
-    });
-    const timeout = setTimeout(() => {
-      req.destroy();
-      reject(new Error("No 413 before unfinished chunked request timeout"));
-    }, 5000);
-    req.on("error", (error) => { clearTimeout(timeout); reject(error); });
-    req.write("x".repeat(2048));
-    req.write("x".repeat(2049));
-    // Deliberately never send the terminating chunk. A rejection that waits
-    // for the client to upload the rest of the body cannot pass this test.
-    // The local HTTP socket (not Miniflare's Undici dispatchFetch wrapper)
-    // observes the complete early response before the request is destroyed.
-  });
-}
 
 it("returns a complete HTTP 413 before chunked EOF without mutating isolated D1", async () => {
   const runtime = new Miniflare(convertV4MiniflareOptions({ workers: [{
@@ -67,6 +34,7 @@ it("returns a complete HTTP 413 before chunked EOF without mutating isolated D1"
         const headers: Record<string, string> = path.startsWith("/admin") ? { authorization: `Bearer ${admin}` } : {};
         const response = await incompleteChunkedRequest(url, path, headers);
         expect(response.ended).toBe(false);
+        expect(response.complete).toBe(true);
         expect(response.status).toBe(413);
         expect(JSON.parse(response.body)).toEqual({ error: "payload_too_large" });
       }
