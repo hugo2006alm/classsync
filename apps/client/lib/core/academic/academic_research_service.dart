@@ -34,8 +34,8 @@ class AcademicResearchService {
     if (terms.isEmpty) return const [];
     final hits = <AcademicSearchHit>[];
     final records = await _database.readAcademicRecords();
-    final integrationsEnabled =
-        (await _database.readSettings()).academicIntegrationsEnabled;
+    final settings = await _database.readSettings();
+    final integrationsEnabled = settings.academicIntegrationsEnabled;
     for (final record in records) {
       if (isInvalidPortalRecord(record)) continue;
       if (!integrationsEnabled && isImportedAcademicSource(record.source)) {
@@ -65,7 +65,8 @@ class AcademicResearchService {
         ),
       );
     }
-    if (kinds == null || kinds.contains(AcademicRecordKind.lessonSummary)) {
+    if (!settings.isLocalAcademicOnly &&
+        (kinds == null || kinds.contains(AcademicRecordKind.lessonSummary))) {
       for (final job in await _database.readJobs()) {
         if (subjectId != null && job.subjectId != subjectId) continue;
         if (subjectIds != null && !subjectIds.contains(job.subjectId)) continue;
@@ -129,6 +130,15 @@ class AcademicResearchService {
         insufficientEvidence: true,
       );
     }
+    final settings = await _database.readSettings();
+    if (settings.isLocalAcademicOnly) {
+      return AcademicGroundedAnswer(
+        answer:
+            'AI answers are unavailable in this local workspace. The matching local sources are shown below.',
+        citationIds: evidence.take(5).map((item) => item.id).toList(),
+        insufficientEvidence: true,
+      );
+    }
     final apiKey = await _credentials.read(CredentialKey.geminiApiKey);
     if (apiKey == null || apiKey.isEmpty) {
       return AcademicGroundedAnswer(
@@ -138,7 +148,6 @@ class AcademicResearchService {
         insufficientEvidence: true,
       );
     }
-    final settings = await _database.readSettings();
     return _gemini.answerFromEvidence(
       apiKey: apiKey,
       model: settings.summaryModel,

@@ -195,6 +195,8 @@ class ManualAcademicWorkspaceController {
   final ManualAcademicPreviewRecovery? _previewRecovery;
 
   Future<SyncAccount?> _session() => AcademicAccountGuard.exclusive(() async {
+    // A local workspace is independent of even a retained or partial pairing.
+    if ((await _database.readSettings()).isLocalAcademicOnly) return null;
     final values = await Future.wait([
       _credentials.read(CredentialKey.syncAccountId),
       _credentials.read(CredentialKey.syncLocalOwnerId),

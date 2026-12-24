@@ -4,6 +4,44 @@ import '../../domain/settings/app_settings.dart';
 import '../../domain/sync/sync_models.dart';
 import '../database/classsync_database.dart';
 
+enum DatabaseSchemaDiagnosticState { matching, mismatch, unavailable }
+
+/// The SQLite schema marker is only a version comparison, not an integrity
+/// check, proof of successful migrations, or a health guarantee.
+class DatabaseSchemaDiagnostic {
+  const DatabaseSchemaDiagnostic({
+    required this.expectedVersion,
+    this.actualVersion,
+  });
+  final int expectedVersion;
+  final int? actualVersion;
+
+  DatabaseSchemaDiagnosticState get state => actualVersion == null
+      ? DatabaseSchemaDiagnosticState.unavailable
+      : actualVersion == expectedVersion
+      ? DatabaseSchemaDiagnosticState.matching
+      : DatabaseSchemaDiagnosticState.mismatch;
+}
+
+/// Read the same non-mutating marker for on-screen diagnostics and exports.
+Future<DatabaseSchemaDiagnostic> readDatabaseSchemaDiagnostic(
+  ClassSyncDatabase database,
+) async {
+  final expectedVersion = database.schemaVersion;
+  int? actualVersion;
+  try {
+    final row = await database.customSelect('PRAGMA user_version').getSingle();
+    actualVersion = row.read<int>('user_version');
+  } catch (_) {
+    // Safe troubleshooting metadata must survive a failed/closed database
+    // without leaking arbitrary exception details or claiming readiness.
+  }
+  return DatabaseSchemaDiagnostic(
+    expectedVersion: expectedVersion,
+    actualVersion: actualVersion,
+  );
+}
+
 /// Builds a bounded, allowlisted support report. This is diagnostic metadata,
 /// not a backup or a copy of the user's lecture records.
 Future<String> buildDiagnosticsExport({
@@ -14,18 +52,7 @@ Future<String> buildDiagnosticsExport({
   required String platform,
   required DateTime generatedAt,
 }) async {
-  final expectedSchema = database.schemaVersion;
-  int? actualSchema;
-  try {
-    // Read the file's actual SQLite version, not a stale constant or the
-    // target version advertised by the generated database class.
-    final row = await database.customSelect('PRAGMA user_version').getSingle();
-    actualSchema = row.read<int>('user_version');
-  } catch (_) {
-    // A diagnostic export is most useful when an operation failed. Preserve
-    // the ability to export safe metadata without claiming the DB is ready
-    // or including arbitrary database exception text.
-  }
+  final schema = await readDatabaseSchemaDiagnostic(database);
   final entries = jobs ?? const <SyncJob>[];
   final report = <String, Object?>{
     'application': 'ClassSync',
@@ -34,13 +61,15 @@ Future<String> buildDiagnosticsExport({
     'generatedAt': generatedAt.toUtc().toIso8601String(),
     'diagnosticsFormatVersion': 2,
     'database': {
-      'status': actualSchema == null
-          ? 'unavailable'
-          : actualSchema == expectedSchema
-          ? 'ready'
-          : 'schema_mismatch',
-      'schemaVersion': actualSchema,
-      'expectedSchemaVersion': expectedSchema,
+      // Preserve diagnostics v2 wire categories. "ready" means the schema
+      // marker matches, not that the database passed an integrity check.
+      'status': switch (schema.state) {
+        DatabaseSchemaDiagnosticState.matching => 'ready',
+        DatabaseSchemaDiagnosticState.mismatch => 'schema_mismatch',
+        DatabaseSchemaDiagnosticState.unavailable => 'unavailable',
+      },
+      'schemaVersion': schema.actualVersion,
+      'expectedSchemaVersion': schema.expectedVersion,
     },
     'queueStatus': jobs == null ? 'unavailable' : 'ready',
     'queueEntries': jobs?.length,

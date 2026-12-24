@@ -154,6 +154,17 @@ class AppSettings {
   final String? notionSummariesDataSourceId;
   final String? relayBaseUrl;
 
+  /// A completed local academic workspace has no lecture mappings or relay.
+  /// This combination was not a valid completed setup in prior versions,
+  /// so existing paired/full workspaces keep their original interpretation.
+  /// No additional credential or schema field is needed for this local mode.
+  bool get isLocalAcademicOnly =>
+      setupComplete &&
+      academicIntegrationsEnabled &&
+      relayBaseUrl == null &&
+      notionSubjectsDataSourceId == null &&
+      notionSummariesDataSourceId == null;
+
   AppSettings copyWith({
     String? displayName,
     bool? setupComplete,
@@ -257,6 +268,7 @@ class AppSettings {
       }
     }
     if (setupComplete &&
+        !isLocalAcademicOnly &&
         ((notionSubjectsDataSourceId?.trim().isEmpty ?? true) ||
             (notionSummariesDataSourceId?.trim().isEmpty ?? true))) {
       throw const FormatException('Both Notion data sources are required.');

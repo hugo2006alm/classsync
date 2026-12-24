@@ -1,7 +1,35 @@
+import 'package:classsync/domain/settings/app_settings.dart';
 import 'package:classsync/platform/mobile/mobile_background_policy.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test(
+    'local workspace refuses lecture background requests even with stale opt-in',
+    () {
+      final full = AppSettings.defaults.copyWith(
+        setupComplete: true,
+        notionSubjectsDataSourceId: 'synthetic-subjects',
+        notionSummariesDataSourceId: 'synthetic-summaries',
+      );
+      final local = full.copyWith(
+        relayBaseUrl: null,
+        notionSubjectsDataSourceId: null,
+        notionSummariesDataSourceId: null,
+        academicIntegrationsEnabled: true,
+      );
+      expect(allowsMobileLectureWork(full), isTrue);
+      expect(allowsMobileLectureWork(local), isFalse);
+      expect(
+        allowsMobileLectureWork(full.copyWith(automaticSync: false)),
+        isFalse,
+      );
+      expect(
+        allowsMobileLectureWork(full.copyWith(backgroundMobileSync: false)),
+        isFalse,
+      );
+      expect(allowsMobileLectureWork(AppSettings.defaults), isFalse);
+    },
+  );
   test('keeps push token for background automation without visible alerts', () {
     expect(
       needsMobilePushToken(

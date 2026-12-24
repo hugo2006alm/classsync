@@ -1,0 +1,114 @@
+{
+  "@@locale": "en",
+  "navOverview": "Overview",
+  "navClasses": "Classes",
+  "navLibrary": "Library",
+  "navAcademic": "Academic",
+  "navSync": "Sync",
+  "navSettings": "Settings",
+  "more": "More",
+  "moreDestinations": "More destinations",
+  "workspaceTools": "Workspace tools",
+  "workspaceSyncSubtitle": "Lecture queue and imports",
+  "workspaceSettingsSubtitle": "Connections, devices and preferences",
+  "studyDesk": "Study desk",
+  "classesSubtitle": "Current, future, and completed subjects from Notion",
+  "librarySubtitle": "Notion lecture notebooks, organized by semester",
+  "settingsSubtitle": "Integrations, automation, AI, storage, and diagnostics",
+  "lectureQueue": "Lecture queue",
+  "starting": "ClassSync is starting",
+  "localDatabaseOpenFailed": "ClassSync could not open its local database.",
+  "refresh": "Refresh",
+  "refreshing": "Refreshing",
+  "syncNow": "Sync now",
+  "syncing": "Syncing…",
+  "importTranscript": "Import transcript",
+  "syncInProgress": "Sync in progress",
+  "tryAgain": "Try again",
+  "openQueue": "Open queue",
+  "syncFailed": "Sync failed: {error}",
+  "@syncFailed": {
+    "description": "Presentation string only. Preserve the supplied domain/source value.",
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "syncComplete": "Sync complete · Everything is up to date.",
+  "syncCompleteCounts": "Sync complete · {discovered} discovered · {processed} processed",
+  "@syncCompleteCounts": {
+    "description": "Presentation string only. Preserve the supplied domain/source value.",
+    "placeholders": {
+      "discovered": {
+        "type": "int"
+      },
+      "processed": {
+        "type": "int"
+      }
+    }
+  },
+  "syncFailedSuffix": " · {failed} failed",
+  "@syncFailedSuffix": {
+    "description": "Presentation string only. Preserve the supplied domain/source value.",
+    "placeholders": {
+      "failed": {
+        "type": "int"
+      }
+    }
+  },
+  "classesLoadError": "Could not load classes",
+  "libraryLoadError": "Could not load your Notion library.",
+  "academicCacheError": "Could not open academic cache",
+  "academicCacheHelp": "The saved academic workspace could not be opened. Try again without changing your Portal credentials.",
+  "academicConnections": "Connections",
+  "refreshSection": "Refresh section",
+  "academicTimetable": "Timetable",
+  "academicTasks": "Tasks",
+  "academicEvaluations": "Evaluations",
+  "academicAbsences": "Absences",
+  "academicSchoolCalendar": "School calendar",
+  "academicGradesProgress": "Grades & progress",
+  "academicFinance": "Finance",
+  "moreAcademicSections": "More academic sections",
+  "moreSectionLabel": "More · {section}",
+  "@moreSectionLabel": {
+    "description": "Presentation string only. Preserve the supplied domain/source value.",
+    "placeholders": {
+      "section": {
+        "type": "String"
+      }
+    }
+  },
+  "retryModelTitle": "Try another Gemini model?",
+  "classIdentification": "class identification",
+  "summaryGeneration": "summary generation",
+  "retryModelSummary": "{operation} failed {count} times. Current model: {model}.",
+  "@retryModelSummary": {
+    "description": "Presentation string only. Preserve the supplied domain/source value.",
+    "placeholders": {
+      "operation": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      },
+      "model": {
+        "type": "String"
+      }
+    }
+  },
+  "retryModelLabel": "Retry model",
+  "keepScheduledRetry": "Keep scheduled retry",
+  "keepCurrentModel": "Keep current model",
+  "switchRetryNow": "Switch and retry now",
+  "retryFailed": "Retry failed: {error}",
+  "@retryFailed": {
+    "description": "Presentation string only. Preserve the supplied domain/source value.",
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  }
+}

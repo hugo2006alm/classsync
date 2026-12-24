@@ -1,9 +1,10 @@
 import legacyHandler from "./index";
-import { json, methodNotAllowed } from "./http";
+import { boundedBody, json, methodNotAllowed } from "./http";
 import { isDeviceAuthorized, randomSecret, sha256 } from "./security";
 import type { Env } from "./types";
 
 type RegistrationMode = "open" | "invite" | "token";
+const maxRegistrationBodyBytes = 4096;
 
 function registrationMode(env: Env): RegistrationMode {
   const configured = env.ACCOUNT_REGISTRATION_MODE?.trim().toLowerCase();
@@ -56,6 +57,11 @@ async function authorizeRegistration(request: Request, env: Env): Promise<boolea
 }
 
 async function createAccount(request: Request, env: Env): Promise<Response> {
+  // These entrypoint routes bypass the legacy handler body admission. Reject
+  // oversized bodies before consuming a single-use invite or writing D1.
+  if (await boundedBody(request, maxRegistrationBodyBytes) === null) {
+    return json({ error: "payload_too_large" }, 413);
+  }
   if (!(await authorizeRegistration(request, env))) {
     return json({ error: "registration_unauthorized" }, 401);
   }
@@ -74,26 +80,20 @@ async function createInvite(request: Request, env: Env): Promise<Response> {
     return json({ error: "unauthorized" }, 401);
   }
 
-  const declaredLength = Number.parseInt(request.headers.get("content-length") ?? "0", 10);
-  if (declaredLength > 4096) return json({ error: "payload_too_large" }, 413);
+  const raw = await boundedBody(request, maxRegistrationBodyBytes);
+  if (raw === null) return json({ error: "payload_too_large" }, 413);
   let hours = 24;
-  if (request.body) {
-    const raw = await request.text();
-    if (new TextEncoder().encode(raw).byteLength > 4096) {
-      return json({ error: "payload_too_large" }, 413);
-    }
-    if (raw.trim().length > 0) {
-      try {
-        const value = JSON.parse(raw) as Record<string, unknown>;
-        if (value.expiresInHours !== undefined) {
-          if (typeof value.expiresInHours !== "number" || !Number.isFinite(value.expiresInHours)) {
-            return json({ error: "invalid_payload" }, 400);
-          }
-          hours = Math.min(Math.max(Math.round(value.expiresInHours), 1), 168);
+  if (raw.trim().length > 0) {
+    try {
+      const value = JSON.parse(raw) as Record<string, unknown>;
+      if (value.expiresInHours !== undefined) {
+        if (typeof value.expiresInHours !== "number" || !Number.isFinite(value.expiresInHours)) {
+          return json({ error: "invalid_payload" }, 400);
         }
-      } catch {
-        return json({ error: "invalid_json" }, 400);
+        hours = Math.min(Math.max(Math.round(value.expiresInHours), 1), 168);
       }
+    } catch {
+      return json({ error: "invalid_json" }, 400);
     }
   }
 

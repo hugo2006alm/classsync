@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../../l10n/classsync_localization.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -144,7 +145,7 @@ class _OverviewScreenState extends ConsumerState<OverviewScreen>
 
     return PageFrame(
       folio: AtlasFolio.desk,
-      title: 'Study desk',
+      title: context.l10n.studyDesk,
       subtitle: subtitleParts.join(' · '),
       actions: [
         FilledButton.icon(
@@ -161,9 +162,11 @@ class _OverviewScreenState extends ConsumerState<OverviewScreen>
                   if (nextState.hasError) {
                     messenger.showSnackBar(
                       SnackBar(
-                        content: Text('Sync failed: ${nextState.error}'),
+                        content: Text(
+                          context.l10n.syncFailed(nextState.error.toString()),
+                        ),
                         action: SnackBarAction(
-                          label: 'Open queue',
+                          label: context.l10n.openQueue,
                           onPressed: () => context.go('/sync'),
                         ),
                       ),
@@ -173,9 +176,14 @@ class _OverviewScreenState extends ConsumerState<OverviewScreen>
                         result.discovered == 0 &&
                             result.processed == 0 &&
                             result.failed == 0
-                        ? 'Sync complete · Everything is up to date.'
-                        : 'Sync complete · ${result.discovered} discovered · ${result.processed} processed'
-                              '${result.failed > 0 ? ' · ${result.failed} failed' : ''}';
+                        ? context.l10n.syncComplete
+                        : context.l10n.syncCompleteCounts(
+                                result.discovered,
+                                result.processed,
+                              ) +
+                              (result.failed > 0
+                                  ? context.l10n.syncFailedSuffix(result.failed)
+                                  : '');
                     messenger.showSnackBar(SnackBar(content: Text(summary)));
                   }
                 },
@@ -185,7 +193,7 @@ class _OverviewScreenState extends ConsumerState<OverviewScreen>
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
               : const Icon(Icons.sync_rounded, size: 18),
-          label: const Text('Sync now'),
+          label: Text(context.l10n.syncNow),
         ),
       ],
       child: LayoutBuilder(

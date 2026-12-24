@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import '../../l10n/classsync_localization.dart';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
@@ -33,8 +34,8 @@ class SettingsScreen extends ConsumerWidget {
     final settingsValue = ref.watch(settingsProvider);
     return PageFrame(
       folio: AtlasFolio.settings,
-      title: 'Settings',
-      subtitle: 'Integrations, automation, AI, storage, and diagnostics',
+      title: context.l10n.navSettings,
+      subtitle: context.l10n.settingsSubtitle,
       child: settingsValue.when(
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (error, stack) => Center(child: Text(error.toString())),
@@ -1384,6 +1385,11 @@ class _ThresholdSlider extends StatelessWidget {
   );
 }
 
+final _databaseSchemaDiagnosticProvider =
+    FutureProvider.autoDispose<DatabaseSchemaDiagnostic>(
+      (ref) => readDatabaseSchemaDiagnostic(ref.watch(databaseProvider)),
+    );
+
 class _Diagnostics extends ConsumerWidget {
   const _Diagnostics({required this.settings});
   final AppSettings settings;
@@ -1392,6 +1398,21 @@ class _Diagnostics extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final jobsValue = ref.watch(syncJobsProvider);
     final jobs = jobsValue.asData?.value;
+    final schema = ref.watch(_databaseSchemaDiagnosticProvider);
+    final schemaLabel = schema.when(
+      skipLoadingOnRefresh: false,
+      skipLoadingOnReload: false,
+      loading: () => 'Checking…',
+      error: (_, _) => 'Unavailable',
+      data: (value) => switch (value.state) {
+        DatabaseSchemaDiagnosticState.matching =>
+          'Matches v${value.expectedVersion}',
+        DatabaseSchemaDiagnosticState.mismatch =>
+          'Mismatch: v${value.actualVersion}; expected v${value.expectedVersion}',
+        DatabaseSchemaDiagnosticState.unavailable =>
+          'Unavailable (expected v${value.expectedVersion})',
+      },
+    );
     return _SettingsSection(
       title: 'Diagnostics',
       child: Card(
@@ -1399,7 +1420,7 @@ class _Diagnostics extends ConsumerWidget {
           padding: const EdgeInsets.all(18),
           child: Column(
             children: [
-              _DiagnosticRow('Database', 'Ready'),
+              _DiagnosticRow('Database schema', schemaLabel),
               _DiagnosticRow(
                 'Queue size',
                 jobs == null
@@ -1452,9 +1473,11 @@ class _DiagnosticRow extends StatelessWidget {
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 6),
     child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Expanded(child: Text(label)),
-        Text(value),
+        const SizedBox(width: 8),
+        Expanded(child: Text(value, textAlign: TextAlign.end)),
       ],
     ),
   );

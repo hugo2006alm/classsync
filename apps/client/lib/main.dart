@@ -31,13 +31,16 @@ Future<void> main(List<String> arguments) async {
   )) {
     return;
   }
-  if (Platform.isAndroid) {
-    await Firebase.initializeApp(options: DefaultFirebaseOptions.android);
-    FirebaseMessaging.onBackgroundMessage(classSyncFirebaseBackgroundHandler);
-  }
   final database = ClassSyncDatabase();
   await database.initialize();
   final settings = await database.readSettings();
+  // A known local academic profile does not need lecture push registration.
+  // Keep the existing bootstrap for unfinished/full setup; provider admission
+  // is independently gated by the persisted setup and workspace mode.
+  if (Platform.isAndroid && !settings.isLocalAcademicOnly) {
+    await Firebase.initializeApp(options: DefaultFirebaseOptions.android);
+    FirebaseMessaging.onBackgroundMessage(classSyncFirebaseBackgroundHandler);
+  }
   if (Platform.isAndroid || Platform.isIOS) {
     NextClassWidget.observe(database);
   }
@@ -128,7 +131,7 @@ Future<void> main(List<String> arguments) async {
   // The academic stream already rejects invalid records. Local maintenance
   // must not delay the first cached frame or block offline startup.
   await configureMobileBackgroundSync(settings);
-  if (Platform.isAndroid) {
+  if (Platform.isAndroid && !settings.isLocalAcademicOnly) {
     await FirebasePushService(
       database: database,
       credentials: container.read(credentialStoreProvider),
