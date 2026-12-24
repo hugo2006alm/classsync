@@ -50,3 +50,13 @@ Enable Windows Developer Mode, reopen the terminal, run `flutter clean`, then `f
 The Settings diagnostic export includes the actual SQLite schema version and expected application schema, bounded queue counts and job status, recognized error categories, and configuration-presence booleans. If the schema cannot be checked or the queue is unavailable, the report says so rather than assuming it is ready or empty.
 
 Format v2 includes at most 100 jobs with export-local entry numbers, coarse source categories, status, attempts, and update times. It excludes credentials, URLs, persistent job/provider/source identifiers, titles, free-form error messages, transcripts, and summaries. Unrecognized error codes are reported as `unclassified`. More detailed errors remain in the local app; verify the export before sharing it with support. This report is not a data backup.
+
+## Database schema diagnostics
+
+Settings → Diagnostics compares SQLite's saved schema-version marker with the
+version expected by this app. A match is **not** a database integrity check.
+A mismatch or unavailable marker stays explicit; the redacted support export
+uses the same read and preserves diagnostics v2 wire categories (`ready`
+means only that the schema marker matches). The read does not modify or repair
+the database. Do not remove or reset local data merely to clear this indicator.
+Export redacted diagnostics for troubleshooting instead.
