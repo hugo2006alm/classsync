@@ -16,6 +16,7 @@ import '../../core/security/secure_credential_store.dart';
 import '../../domain/settings/app_settings.dart';
 import '../../domain/settings/fireflies_connection.dart';
 import '../../domain/sync/sync_models.dart';
+import '../../l10n/classsync_localization.dart';
 import '../../platform/mobile/background_sync.dart';
 
 class SetupWizard extends ConsumerStatefulWidget {
@@ -27,6 +28,7 @@ class SetupWizard extends ConsumerStatefulWidget {
 
 class _SetupWizardState extends ConsumerState<SetupWizard> {
   final _pageController = PageController();
+  final _setupErrorKey = GlobalKey();
   final _firefliesController = TextEditingController();
   final _firefliesNameController = TextEditingController(text: 'My Fireflies');
   final _geminiController = TextEditingController();
@@ -73,16 +75,19 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
   FirefliesIdentity? _primaryFirefliesIdentity;
   List<String> _recoveryMissingConnections = const [];
 
-  static const _steps = <_StepDefinition>[
-    _StepDefinition('Welcome', Icons.waving_hand_outlined),
-    _StepDefinition('Fireflies', Icons.mic_none_rounded),
-    _StepDefinition('Gemini', Icons.auto_awesome_outlined),
-    _StepDefinition('Notion', Icons.account_tree_outlined),
-    _StepDefinition('Academic', Icons.school_outlined),
-    _StepDefinition('Relay', Icons.cloud_queue_outlined),
-    _StepDefinition('Account', Icons.devices_rounded),
-    _StepDefinition('Automation', Icons.tune_rounded),
-    _StepDefinition('Ready', Icons.check_circle_outline_rounded),
+  List<_StepDefinition> _stepsFor(BuildContext context) => <_StepDefinition>[
+    _StepDefinition(context.l10n.setupStepWelcome, Icons.waving_hand_outlined),
+    const _StepDefinition('Fireflies', Icons.mic_none_rounded),
+    const _StepDefinition('Gemini', Icons.auto_awesome_outlined),
+    const _StepDefinition('Notion', Icons.account_tree_outlined),
+    _StepDefinition(context.l10n.setupStepAcademic, Icons.school_outlined),
+    _StepDefinition(context.l10n.setupStepRelay, Icons.cloud_queue_outlined),
+    _StepDefinition(context.l10n.setupStepAccount, Icons.devices_rounded),
+    _StepDefinition(context.l10n.setupStepAutomation, Icons.tune_rounded),
+    _StepDefinition(
+      context.l10n.setupStepReady,
+      Icons.check_circle_outline_rounded,
+    ),
   ];
 
   @override
@@ -107,6 +112,7 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final steps = _stepsFor(context);
     return Scaffold(
       body: ColoredBox(
         color: scheme.surface,
@@ -128,7 +134,7 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
                                   width: 300,
                                   child: _SetupRail(
                                     current: _flow.indexOf(_page),
-                                    steps: _flow.map((i) => _steps[i]).toList(),
+                                    steps: _flow.map((i) => steps[i]).toList(),
                                   ),
                                 ),
                                 Expanded(child: _setupPanel(compact: false)),
@@ -153,66 +159,94 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
       compact ? 18 : 48,
       compact ? 16 : 28,
     ),
-    child: Column(
-      children: [
-        _SetupHeader(
-          current: _flow.indexOf(_page),
-          total: _flow.length,
-          compact: compact,
-        ),
-        const SizedBox(height: 18),
-        Expanded(
-          child: PageView(
-            controller: _pageController,
-            physics: const NeverScrollableScrollPhysics(),
-            children: [
-              _welcome(),
-              _fireflies(),
-              _gemini(),
-              _notion(),
-              _academicConnections(),
-              _relay(),
-              _account(),
-              _automation(),
-              _ready(),
-            ],
-          ),
-        ),
-        if (_error != null) ...[
-          const SizedBox(height: 12),
-          _InlineError(message: _error!),
-        ],
-        const SizedBox(height: 16),
-        _SetupFooter(page: _page, busy: _busy, onBack: _back, onNext: _next),
-      ],
+    child: LayoutBuilder(
+      builder: (context, constraints) {
+        // With the keyboard open, reserve space for the actual step and both
+        // actions rather than decorative header/arrow chrome at large text.
+        final condensed = constraints.maxHeight < 360;
+        return Column(
+          children: [
+            _SetupHeader(
+              current: _flow.indexOf(_page),
+              total: _flow.length,
+              compact: compact,
+              condensed: condensed,
+            ),
+            SizedBox(height: condensed ? 6 : 18),
+            Expanded(
+              child: PageView(
+                controller: _pageController,
+                physics: const NeverScrollableScrollPhysics(),
+                children: [
+                  _welcome(),
+                  _fireflies(),
+                  _gemini(),
+                  _notion(),
+                  _academicConnections(),
+                  _relay(),
+                  _account(),
+                  _automation(),
+                  _ready(),
+                ],
+              ),
+            ),
+            SizedBox(height: condensed ? 6 : 16),
+            _SetupFooter(
+              page: _page,
+              busy: _busy,
+              onBack: _back,
+              onNext: _next,
+              condensed: condensed,
+            ),
+          ],
+        );
+      },
     ),
   );
 
+  Widget? _errorFor(int page) => _page == page && _error != null
+      ? KeyedSubtree(
+          key: _setupErrorKey,
+          child: _InlineError(message: _error!),
+        )
+      : null;
+
+  void _showSetupError(String message) {
+    if (!mounted) return;
+    setState(() => _error = message);
+    // Keep the error in the current scrollable step, not outside the
+    // limited keyboard viewport. Back/continue remain visible.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final errorContext = _setupErrorKey.currentContext;
+      if (errorContext != null) {
+        unawaited(Scrollable.ensureVisible(errorContext, alignment: 0));
+      }
+    });
+  }
+
   Widget _welcome() => _StepBody(
-    eyebrow: 'WELCOME TO YOUR STUDY DESK',
+    error: _errorFor(0),
+    eyebrow: context.l10n.setupWelcomeEyebrow,
     icon: Icons.auto_stories_rounded,
-    title: 'From lecture to study notes, quietly.',
-    description:
-        'Use your academic workspace on its own, or connect lecture automation to turn completed Fireflies lectures into Notion study notes.',
+    title: context.l10n.setupWelcomeTitle,
+    description: context.l10n.setupWelcomeDescription,
     child: Column(
       children: [
         SizedBox(
           width: double.infinity,
           child: OutlinedButton.icon(
             icon: const Icon(Icons.school_outlined),
-            label: const Text('Academic workspace only'),
+            label: Text(context.l10n.setupLocalOnly),
             onPressed: _busy ? null : _selectLocalAcademicWorkspace,
           ),
         ),
-        const Text(
-          'Timetable, grades and tasks. No AI or relay account needed.',
-        ),
+        Text(context.l10n.setupLocalOnlyHelp),
         const SizedBox(height: 12),
         SizedBox(
           width: double.infinity,
           child: OutlinedButton.icon(
             icon: const Icon(Icons.devices_rounded),
-            label: const Text('Use recovery code'),
+            label: Text(context.l10n.setupRecovery),
             onPressed: _busy
                 ? null
                 : () {
@@ -227,39 +261,42 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
                   },
           ),
         ),
-        const Text('Already have an account? Restore your saved setup.'),
+        Text(context.l10n.setupRecoveryHelp),
         const SizedBox(height: 14),
-        const _GuideCard(
-          title: 'Have these three things ready',
+        _GuideCard(
+          title: context.l10n.setupLectureGuide,
           items: [
-            'A Fireflies API key',
-            'A Gemini API key',
-            'A Notion integration token and the ISEP page shared with it',
+            context.l10n.setupGuideFireflies,
+            context.l10n.setupGuideGemini,
+            context.l10n.setupGuideNotion,
           ],
         ),
         const SizedBox(height: 14),
-        const _InfoStrip(
-          icon: Icons.check_circle_outline_rounded,
-          message:
-              'The hosted ClassSync relay creates accounts without a setup token. A custom relay may require an invite or registration token.',
+        _InfoStrip(
+          icon: Icons.info_outline_rounded,
+          message: context.l10n.setupLectureDataNotice,
         ),
         const SizedBox(height: 10),
-        const _InfoStrip(
+        _InfoStrip(
+          icon: Icons.check_circle_outline_rounded,
+          message: context.l10n.setupRelayRegistration,
+        ),
+        const SizedBox(height: 10),
+        _InfoStrip(
           icon: Icons.lock_outline_rounded,
-          message:
-              'Your API keys stay in OS secure storage. The relay receives identifiers and timestamps, never transcript text or summaries.',
+          message: context.l10n.setupPrivacyDisclosure,
         ),
       ],
     ),
   );
 
-  Future<AppSettings> _requireFreshLocalAcademicProfile() async {
+  Future<AppSettings> _requireFreshLocalAcademicProfile(
+    AppLocalizations l10n,
+  ) async {
     final database = ref.read(databaseProvider);
     final settings = await database.readSettings();
     final store = ref.read(credentialStoreProvider);
-    const incompatible = FormatException(
-      'This workspace already has lecture or account setup. Continue the existing setup or use recovery instead.',
-    );
+    final incompatible = FormatException(l10n.setupLocalIncompatible);
     if (settings.setupComplete ||
         settings.notionSubjectsDataSourceId != null ||
         settings.notionSummariesDataSourceId != null ||
@@ -301,12 +338,15 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
   }
 
   Future<void> _selectLocalAcademicWorkspace() async {
+    final l10n = context.l10n;
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      await AcademicAccountGuard.exclusive(_requireFreshLocalAcademicProfile);
+      await AcademicAccountGuard.exclusive(
+        () => _requireFreshLocalAcademicProfile(l10n),
+      );
       if (!mounted) return;
       setState(() {
         _localAcademicOnly = true;
@@ -315,19 +355,18 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
       });
       _pageController.jumpToPage(4);
     } catch (error) {
-      if (mounted) {
-        setState(
-          () => _error = error is FormatException
-              ? error.message
-              : 'Could not verify local workspace ownership. Try again.',
-        );
-      }
+      _showSetupError(
+        error is FormatException
+            ? error.message
+            : l10n.setupLocalOwnershipFailed,
+      );
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
   Widget _fireflies() => _StepBody(
+    error: _errorFor(1),
     eyebrow: 'FIREFLIES SOURCE',
     icon: Icons.mic_none_rounded,
     title: 'Bring in your lectures.',
@@ -416,6 +455,7 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
   );
 
   Widget _gemini() => _StepBody(
+    error: _errorFor(2),
     eyebrow: 'AI',
     icon: Icons.auto_awesome_rounded,
     title: 'Shape raw speech into notes.',
@@ -480,6 +520,7 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
   );
 
   Widget _notion() => _StepBody(
+    error: _errorFor(3),
     eyebrow: 'DESTINATION',
     icon: Icons.account_tree_outlined,
     title: 'Point to your study workspace.',
@@ -580,11 +621,11 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
   );
 
   Widget _relay() => _StepBody(
+    error: _errorFor(5),
     eyebrow: 'CLASSSYNC INFRASTRUCTURE',
     icon: Icons.cloud_queue_rounded,
     title: 'Choose your relay.',
-    description:
-        'The hosted ClassSync relay is already selected and allows account creation directly. Self-hosted relays can be open or require an invite/registration token.',
+    description: context.l10n.setupRelayRegistration,
     child: Column(
       children: [
         Card(
@@ -607,9 +648,7 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
                       const SizedBox(height: 4),
                       const SelectableText(AppSettings.productionRelayBaseUrl),
                       const SizedBox(height: 6),
-                      const Text(
-                        'Account registration is open · no code required',
-                      ),
+                      Text(context.l10n.setupRelayPolicyCheck),
                     ],
                   ),
                 ),
@@ -653,20 +692,19 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
   );
 
   Widget _academicConnections() => _StepBody(
-    eyebrow: 'ACADEMIC SOURCES · OPTIONAL',
+    error: _errorFor(4),
+    eyebrow: context.l10n.setupAcademicEyebrow,
     icon: Icons.school_outlined,
-    title: 'Connect your academic sources.',
+    title: context.l10n.setupAcademicTitle,
     description: _localAcademicOnly
-        ? 'Connect either read-only source now or do it later from Settings. Tasks and manual assessments work without ISEP.'
-        : 'Optional: import your timetable and grades. Tasks and manual assessments work without ISEP.',
+        ? context.l10n.setupAcademicLocalDescription
+        : context.l10n.setupAcademicFullDescription,
     child: Column(
       children: [
         if (!_localAcademicOnly)
           SwitchListTile(
-            title: const Text('Use ISEP Portal and Moodle'),
-            subtitle: const Text(
-              'See your timetable and grades from Portal, and assignments from Moodle. You can connect later.',
-            ),
+            title: Text(context.l10n.setupAcademicToggle),
+            subtitle: Text(context.l10n.setupAcademicToggleHelp),
             value: _academicIntegrationsEnabled,
             onChanged: (value) =>
                 setState(() => _academicIntegrationsEnabled = value),
@@ -675,8 +713,8 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
           _InfoStrip(
             icon: Icons.lock_outline_rounded,
             message: _localAcademicOnly
-                ? 'Read-only. Credentials are stored securely on this device only.'
-                : 'Read-only. Credentials stay in secure storage and sync only in your encrypted account snapshot.',
+                ? context.l10n.setupAcademicLocalPrivacy
+                : context.l10n.setupAcademicPairedPrivacy,
           ),
           const SizedBox(height: 14),
           Card(
@@ -684,23 +722,22 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
               initiallyExpanded: true,
               leading: const Icon(Icons.account_balance_outlined),
               title: const Text('ISEP Portal'),
-              subtitle: const Text('Recommended · username and password'),
+              subtitle: Text(context.l10n.setupPortalSubtitle),
               childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
               children: [
                 TextField(
                   controller: _portalUsernameController,
                   autofillHints: const [AutofillHints.username],
-                  decoration: const InputDecoration(
-                    labelText: 'Portal username or ISEP email',
-                    helperText:
-                        'Username and password are both required on the first connection.',
+                  decoration: InputDecoration(
+                    labelText: context.l10n.setupPortalUsername,
+                    helperText: context.l10n.setupPortalUsernameHelp,
                   ),
                 ),
                 const SizedBox(height: 12),
                 _SecretField(
                   controller: _portalPasswordController,
-                  label: 'Portal password',
-                  hint: 'Same password used at portal.isep.ipp.pt',
+                  label: context.l10n.setupPortalPassword,
+                  hint: context.l10n.setupPortalPasswordHint,
                 ),
               ],
             ),
@@ -710,7 +747,7 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
             child: ExpansionTile(
               leading: const Icon(Icons.hub_outlined),
               title: const Text('Moodle ISEP'),
-              subtitle: const Text('Optional · ISEP username and password'),
+              subtitle: Text(context.l10n.setupMoodleSubtitle),
               childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
               children: [
                 Align(
@@ -723,49 +760,45 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
                           _portalPasswordController.text;
                     }),
                     icon: const Icon(Icons.copy_all_outlined),
-                    label: const Text('Use Portal credentials'),
+                    label: Text(context.l10n.setupUsePortalCredentials),
                   ),
                 ),
                 TextField(
                   controller: _moodleUsernameController,
                   autocorrect: false,
                   enableSuggestions: false,
-                  decoration: const InputDecoration(
-                    labelText: 'Moodle username or ISEP email',
-                    hintText: 'Usually the same username as the Portal',
+                  decoration: InputDecoration(
+                    labelText: context.l10n.setupMoodleUsername,
+                    hintText: context.l10n.setupMoodleUsernameHint,
                     prefixIcon: Icon(Icons.person_outline_rounded),
                   ),
                 ),
                 const SizedBox(height: 12),
                 _SecretField(
                   controller: _moodlePasswordController,
-                  label: 'Moodle password',
-                  hint: 'Leave blank to connect later',
+                  label: context.l10n.setupMoodlePassword,
+                  hint: context.l10n.setupMoodlePasswordHint,
                 ),
                 const SizedBox(height: 10),
-                const Text(
-                  'ClassSync exchanges these credentials for a Moodle app token, stores only the token, and immediately discards the password.',
-                ),
+                Text(context.l10n.setupMoodleTokenHelp),
               ],
             ),
           ),
           const SizedBox(height: 10),
-          const Text(
-            'You can connect or replace either source later from Academic → Connections.',
-          ),
+          Text(context.l10n.setupConnectLater),
         ],
       ],
     ),
   );
 
   Widget _account() => _StepBody(
-    eyebrow: 'YOUR ACCOUNT',
+    error: _errorFor(6),
+    eyebrow: context.l10n.setupAccountEyebrow,
     icon: Icons.devices_rounded,
     title: _recoveryEntry
-        ? 'Restore your study desk.'
-        : 'Keep each person separate.',
-    description:
-        'One private account connects your own PCs and phone. Other people create their own account, keys, Notion workspace, and queue.',
+        ? context.l10n.setupAccountRestoreTitle
+        : context.l10n.setupAccountNewTitle,
+    description: context.l10n.setupAccountDescription,
     child: Column(
       children: [
         if (!_joinAccount && _syncAccount == null) ...[
@@ -773,25 +806,25 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
             controller: _accountNameController,
             textCapitalization: TextCapitalization.words,
             maxLength: 80,
-            decoration: const InputDecoration(
-              labelText: 'Your name',
-              hintText: 'Name shown across your ClassSync devices',
+            decoration: InputDecoration(
+              labelText: context.l10n.setupAccountName,
+              hintText: context.l10n.setupAccountNameHint,
             ),
           ),
           const SizedBox(height: 14),
         ],
         if (!_recoveryEntry)
           SegmentedButton<bool>(
-            segments: const [
+            segments: [
               ButtonSegment(
                 value: false,
                 icon: Icon(Icons.add_rounded),
-                label: Text('New account'),
+                label: Text(context.l10n.setupAccountNew),
               ),
               ButtonSegment(
                 value: true,
                 icon: Icon(Icons.devices_rounded),
-                label: Text('Join mine'),
+                label: Text(context.l10n.setupAccountJoin),
               ),
             ],
             selected: {_joinAccount},
@@ -800,24 +833,24 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
                 : null,
           ),
         if (_joinAccount && _syncAccount == null) ...[
-          const Text(
-            'Use your recovery code to restore saved API keys and Notion mappings. No registration token needed.',
-          ),
+          Text(context.l10n.setupAccountRecoveryHelp),
           const SizedBox(height: 14),
           TextField(
             controller: _accountCodeController,
             obscureText: true,
-            decoration: const InputDecoration(
-              labelText: 'Recovery code from your first device',
+            decoration: InputDecoration(
+              labelText: context.l10n.setupAccountCode,
               hintText: 'CS1.…',
             ),
           ),
           ExpansionTile(
-            title: const Text('Custom relay (optional)'),
+            title: Text(context.l10n.setupCustomRelay),
             children: [
               TextField(
                 controller: _relayUrlController,
-                decoration: const InputDecoration(labelText: 'Relay URL'),
+                decoration: InputDecoration(
+                  labelText: context.l10n.setupRelayUrl,
+                ),
               ),
             ],
           ),
@@ -829,7 +862,9 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
             onPressed: _busy || _syncAccount != null ? null : _prepareAccount,
             icon: Icon(_joinAccount ? Icons.login_rounded : Icons.lock_rounded),
             label: Text(
-              _joinAccount ? 'Join account' : 'Create private account',
+              _joinAccount
+                  ? context.l10n.setupJoinAccount
+                  : context.l10n.setupCreateAccount,
             ),
           ),
         ),
@@ -841,11 +876,9 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('Account recovery'),
+                  Text(context.l10n.setupAccountRecoveryTitle),
                   const SizedBox(height: 8),
-                  const Text(
-                    'Save this recovery code before continuing. It restores account identity and decrypts account configuration on another device.',
-                  ),
+                  Text(context.l10n.setupAccountSaveCodeHelp),
                   const SizedBox(height: 12),
                   Wrap(
                     spacing: 8,
@@ -856,7 +889,7 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
                           ClipboardData(text: _syncAccount!.recoveryCode),
                         ),
                         icon: const Icon(Icons.save_alt_rounded),
-                        label: const Text('Copy recovery code'),
+                        label: Text(context.l10n.setupCopyRecoveryCode),
                       ),
                     ],
                   ),
@@ -865,10 +898,9 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
             ),
           ),
           const SizedBox(height: 10),
-          const _InfoStrip(
+          _InfoStrip(
             icon: Icons.security_rounded,
-            message:
-                'Save the recovery code in a password manager. The relay cannot decrypt your synced API keys or settings.',
+            message: context.l10n.setupRecoveryCodeSecurity,
           ),
         ],
       ],
@@ -936,13 +968,14 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
       });
       if (_joinAccount) _pageController.jumpToPage(7);
     } catch (error) {
-      if (mounted) setState(() => _error = error.toString());
+      _showSetupError(error.toString());
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
   Widget _automation() => _StepBody(
+    error: _errorFor(7),
     eyebrow: 'PREFERENCES',
     icon: Icons.settings_suggest_rounded,
     title: 'Choose how quietly it works.',
@@ -993,19 +1026,19 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
   );
 
   Widget _ready() => _localAcademicOnly
-      ? const _StepBody(
-          eyebrow: 'READY',
+      ? _StepBody(
+          error: _errorFor(8),
+          eyebrow: context.l10n.setupReadyEyebrow,
           icon: Icons.check_circle_outline_rounded,
-          title: 'Your academic workspace is ready.',
-          description:
-              'Your records stay on this device. No lecture services, account or relay are connected. If you skipped ISEP sources, connect them later in Settings.',
+          title: context.l10n.setupLocalReadyTitle,
+          description: context.l10n.setupLocalReadyDescription,
           child: _InfoStrip(
             icon: Icons.lock_outline_rounded,
-            message:
-                'Local workspace only. Automatic lecture processing and cross-device account sync are not configured.',
+            message: context.l10n.setupLocalReadyPrivacy,
           ),
         )
       : _StepBody(
+          error: _errorFor(8),
           eyebrow: 'READY',
           icon: Icons.check_circle_outline_rounded,
           title: 'Your study desk is ready.',
@@ -1075,6 +1108,7 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
         );
 
   Future<void> _next() async {
+    final l10n = context.l10n;
     setState(() => _error = null);
     try {
       setState(() => _busy = true);
@@ -1121,7 +1155,7 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
         case 4:
           if (_localAcademicOnly) {
             await AcademicAccountGuard.exclusive(
-              _requireFreshLocalAcademicProfile,
+              () => _requireFreshLocalAcademicProfile(l10n),
             );
           }
           if (!_academicIntegrationsEnabled) break;
@@ -1129,9 +1163,7 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
           final portalPassword = _portalPasswordController.text;
           if (portalUser.isNotEmpty || portalPassword.isNotEmpty) {
             if (portalUser.isEmpty || portalPassword.isEmpty) {
-              throw const FormatException(
-                'Enter both Portal fields, or leave both blank to skip.',
-              );
+              throw FormatException(l10n.setupPortalBothFields);
             }
             await ref
                 .read(academicHubActionsProvider)
@@ -1141,9 +1173,7 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
           final moodlePassword = _moodlePasswordController.text;
           if (moodleUser.isNotEmpty || moodlePassword.isNotEmpty) {
             if (moodleUser.isEmpty || moodlePassword.isEmpty) {
-              throw const FormatException(
-                'Enter both Moodle fields, or leave both blank to skip.',
-              );
+              throw FormatException(l10n.setupMoodleBothFields);
             }
             try {
               await ref
@@ -1182,7 +1212,7 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
           }
         case 8:
           if (_localAcademicOnly) {
-            await _finishLocalAcademicWorkspace();
+            await _finishLocalAcademicWorkspace(l10n);
           } else {
             await _finish();
           }
@@ -1194,10 +1224,8 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
         _pageController.jumpToPage(_page);
       }
     } catch (error) {
-      setState(
-        () => _error = error is FormatException
-            ? error.message
-            : error.toString(),
+      _showSetupError(
+        error is FormatException ? error.message : error.toString(),
       );
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -1239,10 +1267,10 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
     }
   }
 
-  Future<void> _finishLocalAcademicWorkspace() async {
+  Future<void> _finishLocalAcademicWorkspace(AppLocalizations l10n) async {
     final database = ref.read(databaseProvider);
     final completed = await AcademicAccountGuard.exclusive(() async {
-      final current = await _requireFreshLocalAcademicProfile();
+      final current = await _requireFreshLocalAcademicProfile(l10n);
       final settings = current.copyWith(
         setupComplete: true,
         academicIntegrationsEnabled: true,
@@ -1381,72 +1409,80 @@ class _SetupRail extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     return ColoredBox(
       color: scheme.primary,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(28, 30, 24, 26),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: scheme.onPrimary.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.all(10),
-                    child: Icon(
-                      Icons.auto_stories_rounded,
-                      color: scheme.onPrimary,
+      child: LayoutBuilder(
+        builder: (context, constraints) => SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: IntrinsicHeight(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(28, 30, 24, 26),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: scheme.onPrimary.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.all(10),
+                            child: Icon(
+                              Icons.auto_stories_rounded,
+                              color: scheme.onPrimary,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            'ClassSync',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.titleLarge
+                                ?.copyWith(color: scheme.onPrimary),
+                          ),
+                        ),
+                      ],
                     ),
-                  ),
+                    const SizedBox(height: 36),
+                    Text(
+                      context.l10n.setupRailTitle,
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        color: scheme.onPrimary.withValues(alpha: 0.78),
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    for (var index = 0; index < steps.length; index++)
+                      _RailStep(
+                        step: steps[index],
+                        index: index,
+                        current: current,
+                        last: index == steps.length - 1,
+                      ),
+                    const Spacer(),
+                    Icon(Icons.lock_outline_rounded, color: scheme.onPrimary),
+                    const SizedBox(height: 10),
+                    Text(
+                      context.l10n.setupRailPrivacyTitle,
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        color: scheme.onPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      context.l10n.setupRailPrivacy,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: scheme.onPrimary.withValues(alpha: 0.78),
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    'ClassSync',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(
-                      context,
-                    ).textTheme.titleLarge?.copyWith(color: scheme.onPrimary),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 36),
-            Text(
-              'Setup syllabus',
-              style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                color: scheme.onPrimary.withValues(alpha: 0.78),
-                fontWeight: FontWeight.w600,
               ),
             ),
-            const SizedBox(height: 14),
-            for (var index = 0; index < steps.length; index++)
-              _RailStep(
-                step: steps[index],
-                index: index,
-                current: current,
-                last: index == steps.length - 1,
-              ),
-            const Spacer(),
-            Icon(Icons.lock_outline_rounded, color: scheme.onPrimary),
-            const SizedBox(height: 10),
-            Text(
-              'Private by design',
-              style: Theme.of(
-                context,
-              ).textTheme.titleMedium?.copyWith(color: scheme.onPrimary),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'Credentials stay in secure storage and encrypted snapshots.',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: scheme.onPrimary.withValues(alpha: 0.78),
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );
@@ -1472,12 +1508,15 @@ class _RailStep extends StatelessWidget {
     final complete = index < current;
     final foreground = scheme.onPrimary;
     return Semantics(
-      label:
-          'Step ${index + 1}, ${step.label}, ${complete
-              ? 'completed'
-              : selected
-              ? 'current'
-              : 'upcoming'}',
+      label: context.l10n.setupStepSemantics(
+        index + 1,
+        step.label,
+        complete
+            ? context.l10n.setupStepCompleted
+            : selected
+            ? context.l10n.setupStepCurrent
+            : context.l10n.setupStepUpcoming,
+      ),
       child: SizedBox(
         height: 48,
         child: Row(
@@ -1550,14 +1589,36 @@ class _SetupHeader extends StatelessWidget {
     required this.current,
     required this.total,
     required this.compact,
+    this.condensed = false,
   });
   final int current;
   final int total;
   final bool compact;
+  final bool condensed;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    if (condensed) {
+      return Row(
+        children: [
+          Expanded(
+            child: LinearProgressIndicator(
+              semanticsLabel: context.l10n.setupProgress,
+              value: (current + 1) / total,
+              minHeight: 5,
+              backgroundColor: scheme.surfaceContainer,
+              color: scheme.secondary,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            '${current + 1} / $total',
+            style: Theme.of(context).textTheme.labelMedium,
+          ),
+        ],
+      );
+    }
     return Column(
       children: [
         Row(
@@ -1578,15 +1639,24 @@ class _SetupHeader extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 10),
-              Text('ClassSync', style: Theme.of(context).textTheme.titleLarge),
-            ] else
-              Text(
-                'Setup progress',
-                style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                  color: scheme.onSurfaceVariant,
+              Expanded(
+                child: Text(
+                  'ClassSync',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleLarge,
                 ),
               ),
-            const Spacer(),
+            ] else
+              Expanded(
+                child: Text(
+                  context.l10n.setupProgress,
+                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            const SizedBox(width: 8),
             Text(
               '${current + 1} / $total',
               style: Theme.of(context).textTheme.labelLarge?.copyWith(
@@ -1617,30 +1687,90 @@ class _SetupFooter extends StatelessWidget {
     required this.busy,
     required this.onBack,
     required this.onNext,
+    this.condensed = false,
   });
   final int page;
   final bool busy;
   final VoidCallback onBack;
   final VoidCallback onNext;
+  final bool condensed;
 
   @override
   Widget build(BuildContext context) {
     final label = switch (page) {
-      0 => 'Start setup',
-      >= 1 && <= 3 => 'Test & continue',
-      4 => 'Save or skip',
-      5 => 'Check relay & continue',
-      6 => 'Continue',
-      7 => 'Continue',
-      _ => 'Finish setup',
+      0 => context.l10n.setupStart,
+      >= 1 && <= 3 => context.l10n.setupTestContinue,
+      4 => context.l10n.setupSaveSkip,
+      5 => context.l10n.setupCheckRelayContinue,
+      6 => context.l10n.setupContinue,
+      7 => context.l10n.setupContinue,
+      _ => context.l10n.setupFinish,
     };
+    if (condensed) {
+      // Text-only controls retain their full accessible names and stop the
+      // decorative icons from squeezing translated labels into many lines.
+      return Row(
+        children: [
+          if (page > 0) ...[
+            Flexible(
+              flex: 2,
+              child: TextButton(
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 8,
+                  ),
+                ),
+                onPressed: busy ? null : onBack,
+                child: Text(
+                  context.l10n.setupBack,
+                  style: TextStyle(
+                    fontSize: Theme.of(context).textTheme.labelMedium?.fontSize,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+          ],
+          Expanded(
+            flex: 3,
+            child: FilledButton(
+              style: FilledButton.styleFrom(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 10,
+                ),
+              ),
+              onPressed: busy ? null : onNext,
+              child: busy
+                  ? const SizedBox.square(
+                      dimension: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: Theme.of(
+                          context,
+                        ).textTheme.labelMedium?.fontSize,
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+            ),
+          ),
+        ],
+      );
+    }
     return Row(
       children: [
         if (page > 0)
-          TextButton.icon(
-            onPressed: busy ? null : onBack,
-            icon: const Icon(Icons.arrow_back_rounded),
-            label: const Text('Back'),
+          Flexible(
+            child: TextButton.icon(
+              onPressed: busy ? null : onBack,
+              icon: const Icon(Icons.arrow_back_rounded),
+              label: Text(context.l10n.setupBack),
+            ),
           ),
         const SizedBox(width: 8),
         Expanded(
@@ -1674,12 +1804,14 @@ class _StepBody extends StatelessWidget {
     required this.title,
     required this.description,
     required this.child,
+    this.error,
   });
   final String eyebrow;
   final IconData icon;
   final String title;
   final String description;
   final Widget child;
+  final Widget? error;
 
   @override
   Widget build(BuildContext context) {
@@ -1693,6 +1825,7 @@ class _StepBody extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (error != null) ...[error!, const SizedBox(height: 12)],
                 Wrap(
                   spacing: 8,
                   runSpacing: 4,
@@ -1882,7 +2015,9 @@ class _InlineError extends StatelessWidget {
               Expanded(
                 child: Text(
                   message,
-                  style: TextStyle(color: scheme.onErrorContainer),
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: scheme.onErrorContainer,
+                  ),
                 ),
               ),
             ],

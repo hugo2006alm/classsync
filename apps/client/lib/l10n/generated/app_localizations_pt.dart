@@ -393,6 +393,289 @@ class AppLocalizationsPt extends AppLocalizations {
   @override
   String get noGradesCachedHelp =>
       'Os valores do Portal continuam a ser oficiais. Os valores provisórios manuais estão sempre identificados.';
+
+  @override
+  String get setupWelcomeEyebrow => 'BEM-VINDO À ÁREA DE ESTUDO';
+
+  @override
+  String get setupWelcomeTitle =>
+      'Das aulas aos apontamentos, sem complicações.';
+
+  @override
+  String get setupWelcomeDescription =>
+      'Usa apenas a área académica ou ativa a automatização para transformar aulas do Fireflies em apontamentos no Notion.';
+
+  @override
+  String get setupLocalOnly => 'Apenas área académica';
+
+  @override
+  String get setupLocalOnlyHelp =>
+      'Horário, notas e tarefas. Não precisas de IA nem de uma conta de sincronização.';
+
+  @override
+  String get setupRecovery => 'Usar código de recuperação';
+
+  @override
+  String get setupRecoveryHelp =>
+      'Já tens conta? Recupera a configuração guardada.';
+
+  @override
+  String get setupLectureGuide => 'Para automatizar aulas, prepara o seguinte';
+
+  @override
+  String get setupGuideFireflies => 'Uma chave da API do Fireflies';
+
+  @override
+  String get setupGuideGemini => 'Uma chave da API do Gemini';
+
+  @override
+  String get setupGuideNotion =>
+      'Um token de integração do Notion com acesso à página do ISEP';
+
+  @override
+  String get setupLectureDataNotice =>
+      'A automatização de aulas envia conteúdo das transcrições e contexto para o Gemini e publica os resumos gerados no Notion. Processa apenas gravações que tens autorização para usar e verifica os requisitos e termos dos serviços.';
+
+  @override
+  String get setupRelayRegistration =>
+      'O registo depende do relay escolhido. Pode ser aberto ou exigir um convite ou token de registo. Sem acesso ao registo, não é possível criar uma conta.';
+
+  @override
+  String get setupRelayPolicyCheck =>
+      'A política de registo é verificada antes de criar a conta.';
+
+  @override
+  String get setupPrivacyDisclosure =>
+      'As chaves ficam no armazenamento seguro do dispositivo. Ao emparelhar dispositivos, as credenciais dos serviços e alguns dados da fila e das tarefas, incluindo títulos e descrições das tarefas, viajam também em cópias cifradas da conta. O relay trata metadados de webhooks e sincronização.';
+
+  @override
+  String get setupAcademicEyebrow => 'FONTES ACADÉMICAS · OPCIONAIS';
+
+  @override
+  String get setupAcademicTitle => 'Liga as tuas fontes académicas.';
+
+  @override
+  String get setupAcademicLocalDescription =>
+      'Liga estas fontes só de leitura agora ou mais tarde nas Definições. As tarefas e avaliações manuais funcionam sem o ISEP.';
+
+  @override
+  String get setupAcademicFullDescription =>
+      'Opcional: importa o horário e as notas. As tarefas e avaliações manuais funcionam sem o ISEP.';
+
+  @override
+  String get setupAcademicToggle => 'Usar o Portal do ISEP e o Moodle';
+
+  @override
+  String get setupAcademicToggleHelp =>
+      'Consulta o horário e as notas do Portal e os trabalhos do Moodle. Podes ligar mais tarde.';
+
+  @override
+  String get setupAcademicLocalPrivacy =>
+      'Só de leitura. As credenciais ficam guardadas em segurança apenas neste dispositivo.';
+
+  @override
+  String get setupAcademicPairedPrivacy =>
+      'Só de leitura. As credenciais ficam no armazenamento seguro e são sincronizadas apenas na cópia cifrada da conta.';
+
+  @override
+  String get setupPortalSubtitle => 'Recomendado · utilizador e palavra-passe';
+
+  @override
+  String get setupPortalUsername => 'Utilizador do Portal ou e-mail do ISEP';
+
+  @override
+  String get setupPortalUsernameHelp =>
+      'Na primeira ligação, são necessários o utilizador e a palavra-passe.';
+
+  @override
+  String get setupPortalPassword => 'Palavra-passe do Portal';
+
+  @override
+  String get setupPortalPasswordHint =>
+      'A mesma palavra-passe de portal.isep.ipp.pt';
+
+  @override
+  String get setupMoodleSubtitle =>
+      'Opcional · utilizador e palavra-passe do ISEP';
+
+  @override
+  String get setupUsePortalCredentials => 'Usar as credenciais do Portal';
+
+  @override
+  String get setupMoodleUsername => 'Utilizador do Moodle ou e-mail do ISEP';
+
+  @override
+  String get setupMoodleUsernameHint =>
+      'Normalmente, o mesmo utilizador do Portal';
+
+  @override
+  String get setupMoodlePassword => 'Palavra-passe do Moodle';
+
+  @override
+  String get setupMoodlePasswordHint => 'Deixa em branco para ligar mais tarde';
+
+  @override
+  String get setupMoodleTokenHelp =>
+      'O ClassSync usa as credenciais para obter um token da app Moodle. Guarda apenas o token e elimina a palavra-passe do formulário.';
+
+  @override
+  String get setupConnectLater =>
+      'Podes ligar ou substituir cada fonte mais tarde em Académico → Ligações.';
+
+  @override
+  String get setupAccountEyebrow => 'A TUA CONTA';
+
+  @override
+  String get setupAccountRestoreTitle => 'Recupera a tua área de estudo.';
+
+  @override
+  String get setupAccountNewTitle =>
+      'Mantém os espaços de cada pessoa separados.';
+
+  @override
+  String get setupAccountDescription =>
+      'Uma conta privada liga os teus computadores e telemóvel. Cada pessoa cria a sua conta, chaves, espaço Notion e fila.';
+
+  @override
+  String get setupAccountName => 'O teu nome';
+
+  @override
+  String get setupAccountNameHint =>
+      'Nome apresentado nos teus dispositivos ClassSync';
+
+  @override
+  String get setupAccountNew => 'Nova conta';
+
+  @override
+  String get setupAccountJoin => 'Ligar à minha conta';
+
+  @override
+  String get setupAccountRecoveryHelp =>
+      'Usa o código de recuperação para restaurar as chaves API e as ligações Notion guardadas. Não precisas de um token de registo.';
+
+  @override
+  String get setupAccountCode =>
+      'Código de recuperação do primeiro dispositivo';
+
+  @override
+  String get setupCustomRelay => 'Relay personalizado (opcional)';
+
+  @override
+  String get setupRelayUrl => 'Endereço do relay';
+
+  @override
+  String get setupJoinAccount => 'Ligar à conta';
+
+  @override
+  String get setupCreateAccount => 'Criar conta privada';
+
+  @override
+  String get setupAccountRecoveryTitle => 'Recuperação da conta';
+
+  @override
+  String get setupAccountSaveCodeHelp =>
+      'Guarda este código antes de continuar. Recupera a identidade da conta e decifra a configuração noutro dispositivo.';
+
+  @override
+  String get setupCopyRecoveryCode => 'Copiar código de recuperação';
+
+  @override
+  String get setupRecoveryCodeSecurity =>
+      'Guarda o código de recuperação num gestor de palavras-passe. O relay não tem a chave necessária para decifrar as chaves API e as definições sincronizadas.';
+
+  @override
+  String get setupReadyEyebrow => 'PRONTO';
+
+  @override
+  String get setupLocalReadyTitle => 'A tua área académica está pronta.';
+
+  @override
+  String get setupLocalReadyDescription =>
+      'Os teus registos ficam neste dispositivo. Não estão ligados serviços de aulas, conta ou relay. Se ignoraste as fontes do ISEP, liga-as mais tarde nas Definições.';
+
+  @override
+  String get setupLocalReadyPrivacy =>
+      'Apenas área local. A automatização de aulas e a sincronização entre dispositivos não estão configuradas.';
+
+  @override
+  String get setupStart => 'Iniciar configuração';
+
+  @override
+  String get setupTestContinue => 'Testar e continuar';
+
+  @override
+  String get setupSaveSkip => 'Guardar ou ignorar';
+
+  @override
+  String get setupCheckRelayContinue => 'Verificar e continuar';
+
+  @override
+  String get setupContinue => 'Continuar';
+
+  @override
+  String get setupFinish => 'Concluir configuração';
+
+  @override
+  String get setupBack => 'Voltar';
+
+  @override
+  String get setupProgress => 'Progresso da configuração';
+
+  @override
+  String get setupRailTitle => 'Etapas da configuração';
+
+  @override
+  String get setupRailPrivacyTitle => 'Privacidade por princípio';
+
+  @override
+  String get setupRailPrivacy =>
+      'As chaves ficam guardadas em segurança. O emparelhamento sincroniza a configuração cifrada, incluindo credenciais.';
+
+  @override
+  String get setupStepWelcome => 'Bem-vindo';
+
+  @override
+  String get setupStepAcademic => 'Académico';
+
+  @override
+  String get setupStepRelay => 'Relay';
+
+  @override
+  String get setupStepAccount => 'Conta';
+
+  @override
+  String get setupStepAutomation => 'Automatização';
+
+  @override
+  String get setupStepReady => 'Pronto';
+
+  @override
+  String get setupStepCompleted => 'concluída';
+
+  @override
+  String get setupStepCurrent => 'atual';
+
+  @override
+  String get setupStepUpcoming => 'por fazer';
+
+  @override
+  String setupStepSemantics(int index, String label, String status) {
+    return 'Etapa $index, $label, $status';
+  }
+
+  @override
+  String get setupLocalIncompatible =>
+      'Esta área já tem configuração de aulas ou conta. Continua a configuração existente ou usa a recuperação.';
+
+  @override
+  String get setupLocalOwnershipFailed =>
+      'Não foi possível verificar a área local. Tenta novamente.';
+
+  @override
+  String get setupPortalBothFields => 'Portal: ambos os campos ou nenhum.';
+
+  @override
+  String get setupMoodleBothFields => 'Moodle: ambos os campos ou nenhum.';
 }
 
 /// The translations for Portuguese, as used in Portugal (`pt_PT`).

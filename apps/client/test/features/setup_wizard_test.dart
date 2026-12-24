@@ -96,11 +96,26 @@ void main() {
     await tester.pumpWidget(_testApp());
 
     expect(find.text('Setup syllabus'), findsOneWidget);
-    expect(find.text('Have these three things ready'), findsOneWidget);
+    expect(
+      find.text('For lecture automation, have these ready'),
+      findsOneWidget,
+    );
     expect(find.text('Academic'), findsOneWidget);
     expect(
       find.text(
-        'The hosted ClassSync relay creates accounts without a setup token. A custom relay may require an invite or registration token.',
+        'Lecture automation sends transcript content and related context to Gemini and publishes generated summaries to Notion. Only process recordings you are authorized to use, and check provider eligibility and terms.',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.text(
+        'Registration depends on the selected relay. It may allow open registration or require an invite or setup token. If unavailable, account creation cannot continue.',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.text(
+        'Keys are stored in the device\'s secure storage. If you pair devices, provider credentials and selected job/task data, including titles and task descriptions, also travel in encrypted account snapshots. The relay handles webhook and sync metadata.',
       ),
       findsOneWidget,
     );
