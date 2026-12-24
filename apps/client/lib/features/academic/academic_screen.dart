@@ -15,6 +15,7 @@ import 'package:uuid/uuid.dart';
 import '../../core/providers.dart';
 import '../../domain/academic/academic_hub_actions.dart';
 import '../../domain/academic/academic_hub_models.dart';
+import '../../domain/academic/manual_grade_validation.dart';
 import '../../domain/academic/academic_models.dart';
 import '../../domain/academic/portal_record_validation.dart';
 import '../../domain/academic/grade_roster_term.dart';
@@ -3440,21 +3441,18 @@ class _GradesSection extends ConsumerWidget {
               final subjectName = localOnly
                   ? subjectText.text.trim()
                   : subject?.name ?? '';
-              final parsedWeight = _parseNumber(weight.text);
-              final parsedValue = value.text.trim().isEmpty
-                  ? null
-                  : _parseNumber(value.text);
+              final numbers = ManualGradeNumbers.tryFromForm(
+                value: value.text,
+                weight: weight.text,
+                minimum: minimum.text,
+              );
               if (subjectName.isEmpty ||
                   name.text.trim().isEmpty ||
-                  parsedWeight == null ||
-                  parsedWeight <= 0 ||
-                  parsedWeight > 100 ||
-                  (parsedValue != null &&
-                      (parsedValue < 0 || parsedValue > 20))) {
+                  numbers == null) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   const SnackBar(
                     content: Text(
-                      'Enter a subject, component, weight 1–100, and grade 0–20.',
+                      'Enter a subject and assessment, a weight above 0 and up to 100%, and optional grade and minimum from 0 to 20.',
                     ),
                   ),
                 );
@@ -3468,9 +3466,9 @@ class _GradesSection extends ConsumerWidget {
                       subjectName: subjectName,
                       subjectId: localOnly ? null : subject?.notionId,
                       name: name.text.trim(),
-                      value: parsedValue,
-                      weight: parsedWeight / 100,
-                      minimum: _parseNumber(minimum.text),
+                      value: numbers.value,
+                      weight: numbers.weight,
+                      minimum: numbers.minimum,
                       source: GradeValueSource.manual,
                     ),
                   );
@@ -3957,9 +3955,6 @@ String _minutesLabel(int minutes) =>
 
 bool _sameDay(DateTime a, DateTime b) =>
     a.year == b.year && a.month == b.month && a.day == b.day;
-
-double? _parseNumber(String value) =>
-    double.tryParse(value.trim().replaceAll(',', '.'));
 
 String _gradeSourceLabel(GradeValueSource source) => switch (source) {
   GradeValueSource.officialPortal => 'Official Portal value',
