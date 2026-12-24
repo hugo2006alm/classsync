@@ -676,6 +676,236 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get setupMoodleBothFields => 'Moodle: ambos os campos ou nenhum.';
+
+  @override
+  String get restoreReviewTitle => 'Revisão da cópia';
+
+  @override
+  String get restoreReviewOnly =>
+      'Revê as escolhas. Nenhuma alteração é aplicada.';
+
+  @override
+  String get restoreReviewScope =>
+      'Apenas avaliações manuais, notas provisórias e tarefas locais. Sem definições de conta, credenciais ou registos importados.';
+
+  @override
+  String restoreReviewProgress(int resolved, int total) {
+    return '$resolved de $total escolhas';
+  }
+
+  @override
+  String get restoreNeedsChoice => 'Por decidir';
+
+  @override
+  String get restoreAllRecords => 'Todos';
+
+  @override
+  String restoreConflictCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count conflitos',
+      one: '1 conflito',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String restoreIncomingCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count novos registos',
+      one: '1 novo registo',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String restoreUnchangedCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count registos sem alteração',
+      one: '1 registo sem alteração',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String restoreTargetOnlyCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count registos existentes preservados',
+      one: '1 registo existente preservado',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get restoreConflictLabel => 'Conflito';
+
+  @override
+  String get restoreIncomingLabel => 'Novo registo';
+
+  @override
+  String get restoreUnchangedLabel => 'Sem alteração';
+
+  @override
+  String get restoreTargetOnlyLabel => 'Registo existente preservado';
+
+  @override
+  String get restoreCurrent => 'Registo atual';
+
+  @override
+  String get restoreBackup => 'Registo da cópia';
+
+  @override
+  String get restoreAllFields => 'Ver todos os campos';
+
+  @override
+  String get restoreKeepCurrent => 'Manter o atual';
+
+  @override
+  String get restoreUseBackup => 'Usar o da cópia';
+
+  @override
+  String get restoreSkip => 'Ignorar';
+
+  @override
+  String get restoreChooseSubject => 'Escolhe a associação da cadeira';
+
+  @override
+  String get restoreUnlinked => 'Manter sem associação';
+
+  @override
+  String get restoreHintWarning =>
+      'Uma referência da cópia não é uma associação verificada.';
+
+  @override
+  String get restoreNoVerifiedSubjects =>
+      'Não existem cadeiras verificadas para associar.';
+
+  @override
+  String get restoreBlockedRecord =>
+      'Este registo não pode ser usado nesta revisão.';
+
+  @override
+  String restoreMissingChoices(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Faltam $count escolhas.',
+      one: 'Falta 1 escolha.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String restoreCapacityCount(int count, int slots) {
+    return 'Novos registos selecionados: $count / $slots';
+  }
+
+  @override
+  String get restoreCapacityError =>
+      'Demasiadas entradas para o limite indicado. Altera uma escolha.';
+
+  @override
+  String get restoreStale =>
+      'Os dados para esta revisão mudaram. Volta a comparar.';
+
+  @override
+  String get restoreUnavailable =>
+      'Esta revisão não está disponível para o espaço de trabalho ou lista de cadeiras indicada.';
+
+  @override
+  String get restoreReviewInvalid =>
+      'Não é possível rever estas escolhas. Verifica os registos.';
+
+  @override
+  String get restoreCompareAgain => 'Voltar a comparar';
+
+  @override
+  String get restoreReviewAction => 'Rever escolhas';
+
+  @override
+  String get restoreReviewedTitle => 'Escolhas revistas';
+
+  @override
+  String get restoreNothingChanged => 'Nenhuma alteração aplicada.';
+
+  @override
+  String get restoreBackToChoices => 'Voltar às escolhas';
+
+  @override
+  String get restoreClose => 'Fechar';
+
+  @override
+  String get restoreClosedTitle => 'Revisão fechada';
+
+  @override
+  String get restoreNoActionable =>
+      'Não são necessárias escolhas. Os registos existentes ficam preservados.';
+
+  @override
+  String get restoreNoValue => 'Não definido';
+
+  @override
+  String get restoreEmptyText => 'Vazio';
+
+  @override
+  String get restoreReference => 'Referência de cadeira não verificada';
+
+  @override
+  String get restoreStart => 'Início';
+
+  @override
+  String get restoreEnd => 'Fim';
+
+  @override
+  String get restoreDue => 'Prazo';
+
+  @override
+  String get restoreLocation => 'Local';
+
+  @override
+  String get restoreReminder => 'Lembrete (minutos)';
+
+  @override
+  String get restoreAcademicYear => 'Ano letivo';
+
+  @override
+  String get restoreGrade => 'Nota provisória';
+
+  @override
+  String get restoreWeightFraction => 'Fração do peso guardada';
+
+  @override
+  String get restoreMinimum => 'Nota mínima';
+
+  @override
+  String get restoreTaskStatus => 'Estado da tarefa';
+
+  @override
+  String get restoreTaskPending => 'Pendente';
+
+  @override
+  String get restoreTaskCompleted => 'Concluída';
+
+  @override
+  String get restoreTaskDismissed => 'Ignorada';
+
+  @override
+  String get restoreFieldRecordId => 'Identidade do registo';
+
+  @override
+  String get restoreAssessmentComponent => 'Componente da avaliação';
+
+  @override
+  String restoreLinkVerifiedSubject(String label) {
+    return 'Associar a «$label»';
+  }
 }
 
 /// The translations for Portuguese, as used in Portugal (`pt_PT`).

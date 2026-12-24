@@ -671,4 +671,233 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get setupMoodleBothFields =>
       'Enter both Moodle fields, or leave both blank to skip.';
+
+  @override
+  String get restoreReviewTitle => 'Backup preview';
+
+  @override
+  String get restoreReviewOnly =>
+      'Review your choices. Nothing is changed on this screen.';
+
+  @override
+  String get restoreReviewScope =>
+      'Manual evaluations, provisional grades and local tasks only. No account settings, credentials or imported records.';
+
+  @override
+  String restoreReviewProgress(int resolved, int total) {
+    return '$resolved of $total choices';
+  }
+
+  @override
+  String get restoreNeedsChoice => 'Needs a choice';
+
+  @override
+  String get restoreAllRecords => 'All records';
+
+  @override
+  String restoreConflictCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count conflicts',
+      one: '1 conflict',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String restoreIncomingCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count new records',
+      one: '1 new record',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String restoreUnchangedCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count unchanged records',
+      one: '1 unchanged record',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String restoreTargetOnlyCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count existing records preserved',
+      one: '1 existing record preserved',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get restoreConflictLabel => 'Conflict';
+
+  @override
+  String get restoreIncomingLabel => 'New record';
+
+  @override
+  String get restoreUnchangedLabel => 'Unchanged';
+
+  @override
+  String get restoreTargetOnlyLabel => 'Existing record preserved';
+
+  @override
+  String get restoreCurrent => 'Current record';
+
+  @override
+  String get restoreBackup => 'Backup record';
+
+  @override
+  String get restoreAllFields => 'View all fields';
+
+  @override
+  String get restoreKeepCurrent => 'Keep current';
+
+  @override
+  String get restoreUseBackup => 'Use backup version';
+
+  @override
+  String get restoreSkip => 'Skip';
+
+  @override
+  String get restoreChooseSubject => 'Choose the subject association';
+
+  @override
+  String get restoreUnlinked => 'Leave unlinked';
+
+  @override
+  String get restoreHintWarning =>
+      'A backup reference is not a verified association.';
+
+  @override
+  String get restoreNoVerifiedSubjects =>
+      'There are no verified subjects to link.';
+
+  @override
+  String get restoreBlockedRecord =>
+      'This record cannot be used in this review.';
+
+  @override
+  String restoreMissingChoices(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count choices remain.',
+      one: '1 choice remains.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String restoreCapacityCount(int count, int slots) {
+    return 'New records selected: $count / $slots';
+  }
+
+  @override
+  String get restoreCapacityError =>
+      'Too many additions for the supplied limit. Change a choice.';
+
+  @override
+  String get restoreStale => 'The data for this review changed. Compare again.';
+
+  @override
+  String get restoreUnavailable =>
+      'This review is unavailable for the supplied workspace or subject list.';
+
+  @override
+  String get restoreReviewInvalid =>
+      'These choices cannot be reviewed. Check the records.';
+
+  @override
+  String get restoreCompareAgain => 'Compare again';
+
+  @override
+  String get restoreReviewAction => 'Review choices';
+
+  @override
+  String get restoreReviewedTitle => 'Choices reviewed';
+
+  @override
+  String get restoreNothingChanged => 'Nothing was changed.';
+
+  @override
+  String get restoreBackToChoices => 'Back to choices';
+
+  @override
+  String get restoreClose => 'Close';
+
+  @override
+  String get restoreClosedTitle => 'Review closed';
+
+  @override
+  String get restoreNoActionable =>
+      'No choices are needed. Existing records stay preserved.';
+
+  @override
+  String get restoreNoValue => 'Not set';
+
+  @override
+  String get restoreEmptyText => 'Empty';
+
+  @override
+  String get restoreReference => 'Unverified subject reference';
+
+  @override
+  String get restoreStart => 'Start';
+
+  @override
+  String get restoreEnd => 'End';
+
+  @override
+  String get restoreDue => 'Deadline';
+
+  @override
+  String get restoreLocation => 'Location';
+
+  @override
+  String get restoreReminder => 'Reminder (minutes)';
+
+  @override
+  String get restoreAcademicYear => 'Academic year';
+
+  @override
+  String get restoreGrade => 'Provisional grade';
+
+  @override
+  String get restoreWeightFraction => 'Stored weight fraction';
+
+  @override
+  String get restoreMinimum => 'Minimum grade';
+
+  @override
+  String get restoreTaskStatus => 'Task status';
+
+  @override
+  String get restoreTaskPending => 'Pending';
+
+  @override
+  String get restoreTaskCompleted => 'Completed';
+
+  @override
+  String get restoreTaskDismissed => 'Dismissed';
+
+  @override
+  String get restoreFieldRecordId => 'Record identity';
+
+  @override
+  String get restoreAssessmentComponent => 'Assessment component';
+
+  @override
+  String restoreLinkVerifiedSubject(String label) {
+    return 'Link to “$label”';
+  }
 }

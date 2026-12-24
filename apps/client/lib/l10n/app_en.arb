@@ -277,5 +277,133 @@
         "type": "String"
       }
     }
+  },
+  "restoreReviewTitle": "Backup preview",
+  "restoreReviewOnly": "Review your choices. Nothing is changed on this screen.",
+  "restoreReviewScope": "Manual evaluations, provisional grades and local tasks only. No account settings, credentials or imported records.",
+  "restoreReviewProgress": "{resolved} of {total} choices",
+  "@restoreReviewProgress": {
+    "description": "Dormant local backup review count; no data is applied.",
+    "placeholders": {
+      "resolved": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "restoreNeedsChoice": "Needs a choice",
+  "restoreAllRecords": "All records",
+  "restoreConflictCount": "{count, plural, one{1 conflict} other{{count} conflicts}}",
+  "@restoreConflictCount": {
+    "description": "Dormant local backup review count; no data is applied.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "restoreIncomingCount": "{count, plural, one{1 new record} other{{count} new records}}",
+  "@restoreIncomingCount": {
+    "description": "Dormant local backup review count; no data is applied.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "restoreUnchangedCount": "{count, plural, one{1 unchanged record} other{{count} unchanged records}}",
+  "@restoreUnchangedCount": {
+    "description": "Dormant local backup review count; no data is applied.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "restoreTargetOnlyCount": "{count, plural, one{1 existing record preserved} other{{count} existing records preserved}}",
+  "@restoreTargetOnlyCount": {
+    "description": "Dormant local backup review count; no data is applied.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "restoreConflictLabel": "Conflict",
+  "restoreIncomingLabel": "New record",
+  "restoreUnchangedLabel": "Unchanged",
+  "restoreTargetOnlyLabel": "Existing record preserved",
+  "restoreCurrent": "Current record",
+  "restoreBackup": "Backup record",
+  "restoreAllFields": "View all fields",
+  "restoreKeepCurrent": "Keep current",
+  "restoreUseBackup": "Use backup version",
+  "restoreSkip": "Skip",
+  "restoreChooseSubject": "Choose the subject association",
+  "restoreUnlinked": "Leave unlinked",
+  "restoreHintWarning": "A backup reference is not a verified association.",
+  "restoreNoVerifiedSubjects": "There are no verified subjects to link.",
+  "restoreBlockedRecord": "This record cannot be used in this review.",
+  "restoreMissingChoices": "{count, plural, one{1 choice remains.} other{{count} choices remain.}}",
+  "@restoreMissingChoices": {
+    "description": "Dormant local backup review count; no data is applied.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "restoreCapacityCount": "New records selected: {count} / {slots}",
+  "@restoreCapacityCount": {
+    "description": "Dormant local backup review count; no data is applied.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "slots": {
+        "type": "int"
+      }
+    }
+  },
+  "restoreCapacityError": "Too many additions for the supplied limit. Change a choice.",
+  "restoreStale": "The data for this review changed. Compare again.",
+  "restoreUnavailable": "This review is unavailable for the supplied workspace or subject list.",
+  "restoreReviewInvalid": "These choices cannot be reviewed. Check the records.",
+  "restoreCompareAgain": "Compare again",
+  "restoreReviewAction": "Review choices",
+  "restoreReviewedTitle": "Choices reviewed",
+  "restoreNothingChanged": "Nothing was changed.",
+  "restoreBackToChoices": "Back to choices",
+  "restoreClose": "Close",
+  "restoreClosedTitle": "Review closed",
+  "restoreNoActionable": "No choices are needed. Existing records stay preserved.",
+  "restoreNoValue": "Not set",
+  "restoreEmptyText": "Empty",
+  "restoreReference": "Unverified subject reference",
+  "restoreStart": "Start",
+  "restoreEnd": "End",
+  "restoreDue": "Deadline",
+  "restoreLocation": "Location",
+  "restoreReminder": "Reminder (minutes)",
+  "restoreAcademicYear": "Academic year",
+  "restoreGrade": "Provisional grade",
+  "restoreWeightFraction": "Stored weight fraction",
+  "restoreMinimum": "Minimum grade",
+  "restoreTaskStatus": "Task status",
+  "restoreTaskPending": "Pending",
+  "restoreTaskCompleted": "Completed",
+  "restoreTaskDismissed": "Dismissed",
+  "restoreFieldRecordId": "Record identity",
+  "restoreAssessmentComponent": "Assessment component",
+  "restoreLinkVerifiedSubject": "Link to “{label}”",
+  "@restoreLinkVerifiedSubject": {
+    "description": "Explicit linking action referring to a supplied verified subject display label, distinct from leave unlinked.",
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
   }
 }
