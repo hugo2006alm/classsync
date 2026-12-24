@@ -15,6 +15,10 @@ Search the Classes index by name, semester or status, including subjects from
 older semesters. In Academic, **Back to this week** appears after browsing away
 from the current timetable. Sync and retention rules are unchanged.
 
+The main navigation, page headings and primary actions follow the system
+language (English fallback and Portuguese from Portugal). Detailed screens and
+provider content are not fully translated yet. See [localization](docs/localization.md).
+
 ## What is included
 
 - Flutter client for Windows and Android; macOS receives compile coverage but

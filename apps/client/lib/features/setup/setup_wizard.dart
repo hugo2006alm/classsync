@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../core/academic/academic_account_guard.dart';
 import '../../core/integrations/notion/notion_client.dart';
 import '../../core/integrations/fireflies/fireflies_client.dart';
 import '../../core/integrations/relay/account_sync_client.dart';
@@ -60,8 +61,12 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
   var _joinAccount = false;
   var _joinedExistingAccount = false;
   var _recoveryEntry = false;
-  List<int> get _flow =>
-      _recoveryEntry ? const [0, 6, 7, 8] : const [0, 5, 6, 1, 2, 3, 4, 7, 8];
+  var _localAcademicOnly = false;
+  List<int> get _flow => _recoveryEntry
+      ? const [0, 6, 7, 8]
+      : _localAcademicOnly
+      ? const [0, 4, 8]
+      : const [0, 5, 6, 1, 2, 3, 4, 7, 8];
   SyncAccount? _syncAccount;
   AccountWebhookConfig? _webhookConfig;
   AccountRegistrationPolicy? _registrationPolicy;
@@ -188,9 +193,21 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
     icon: Icons.auto_stories_rounded,
     title: 'From lecture to study notes, quietly.',
     description:
-        'Nine short steps connect the tools you already use. ClassSync then sorts completed Fireflies lectures into the correct Notion class and writes detailed notes.',
+        'Use your academic workspace on its own, or connect lecture automation to turn completed Fireflies lectures into Notion study notes.',
     child: Column(
       children: [
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            icon: const Icon(Icons.school_outlined),
+            label: const Text('Academic workspace only'),
+            onPressed: _busy ? null : _selectLocalAcademicWorkspace,
+          ),
+        ),
+        const Text(
+          'Timetable, grades and tasks. No AI or relay account needed.',
+        ),
+        const SizedBox(height: 12),
         SizedBox(
           width: double.infinity,
           child: OutlinedButton.icon(
@@ -201,6 +218,7 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
                 : () {
                     setState(() {
                       _recoveryEntry = true;
+                      _localAcademicOnly = false;
                       _joinAccount = true;
                       _page = 6;
                       _error = null;
@@ -234,6 +252,80 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
       ],
     ),
   );
+
+  Future<AppSettings> _requireFreshLocalAcademicProfile() async {
+    final database = ref.read(databaseProvider);
+    final settings = await database.readSettings();
+    final store = ref.read(credentialStoreProvider);
+    const incompatible = FormatException(
+      'This workspace already has lecture or account setup. Continue the existing setup or use recovery instead.',
+    );
+    if (settings.setupComplete ||
+        settings.notionSubjectsDataSourceId != null ||
+        settings.notionSummariesDataSourceId != null ||
+        (settings.relayBaseUrl != null &&
+            settings.relayBaseUrl != AppSettings.productionRelayBaseUrl)) {
+      throw incompatible;
+    }
+    // A removed pairing can still have a durable causal checkpoint. Never
+    // reinterpret it as a new local profile, even without secure material.
+    try {
+      await database.guardLegacyManualAcademicWrite();
+    } on FormatException {
+      throw incompatible;
+    }
+    // Never overwrite or detach an existing/partial lecture or recovery
+    // profile merely because the user chose a local workspace.
+    for (final key in const [
+      CredentialKey.syncLocalOwnerId,
+      CredentialKey.syncAccountId,
+      CredentialKey.syncAccountAuthSecret,
+      CredentialKey.syncEncryptionKey,
+      CredentialKey.syncDeviceId,
+      CredentialKey.syncConfigRevision,
+      CredentialKey.syncJobsRevision,
+      CredentialKey.relayDeviceToken,
+      CredentialKey.relayDeviceCredential,
+      CredentialKey.firefliesApiKey,
+      CredentialKey.firefliesConnections,
+      CredentialKey.geminiApiKey,
+      CredentialKey.notionToken,
+    ]) {
+      if ((await store.read(key))?.isNotEmpty == true) throw incompatible;
+    }
+    final row = await database
+        .customSelect('SELECT EXISTS(SELECT 1 FROM sync_jobs) AS has_jobs')
+        .getSingle();
+    if (row.read<int>('has_jobs') != 0) throw incompatible;
+    return settings;
+  }
+
+  Future<void> _selectLocalAcademicWorkspace() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await AcademicAccountGuard.exclusive(_requireFreshLocalAcademicProfile);
+      if (!mounted) return;
+      setState(() {
+        _localAcademicOnly = true;
+        _academicIntegrationsEnabled = true;
+        _page = 4;
+      });
+      _pageController.jumpToPage(4);
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () => _error = error is FormatException
+              ? error.message
+              : 'Could not verify local workspace ownership. Try again.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
 
   Widget _fireflies() => _StepBody(
     eyebrow: 'FIREFLIES SOURCE',
@@ -564,24 +656,27 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
     eyebrow: 'ACADEMIC SOURCES · OPTIONAL',
     icon: Icons.school_outlined,
     title: 'Connect your academic sources.',
-    description:
-        'Optional: import your timetable and grades. Tasks and manual assessments work without ISEP.',
+    description: _localAcademicOnly
+        ? 'Connect either read-only source now or do it later from Settings. Tasks and manual assessments work without ISEP.'
+        : 'Optional: import your timetable and grades. Tasks and manual assessments work without ISEP.',
     child: Column(
       children: [
-        SwitchListTile(
-          title: const Text('Use ISEP Portal and Moodle'),
-          subtitle: const Text(
-            'See your timetable and grades from Portal, and assignments from Moodle. You can connect later.',
+        if (!_localAcademicOnly)
+          SwitchListTile(
+            title: const Text('Use ISEP Portal and Moodle'),
+            subtitle: const Text(
+              'See your timetable and grades from Portal, and assignments from Moodle. You can connect later.',
+            ),
+            value: _academicIntegrationsEnabled,
+            onChanged: (value) =>
+                setState(() => _academicIntegrationsEnabled = value),
           ),
-          value: _academicIntegrationsEnabled,
-          onChanged: (value) =>
-              setState(() => _academicIntegrationsEnabled = value),
-        ),
         if (_academicIntegrationsEnabled) ...[
-          const _InfoStrip(
+          _InfoStrip(
             icon: Icons.lock_outline_rounded,
-            message:
-                'Read-only. Credentials stay in secure storage and sync only in your encrypted account snapshot.',
+            message: _localAcademicOnly
+                ? 'Read-only. Credentials are stored securely on this device only.'
+                : 'Read-only. Credentials stay in secure storage and sync only in your encrypted account snapshot.',
           ),
           const SizedBox(height: 14),
           Card(
@@ -897,74 +992,87 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
     ),
   );
 
-  Widget _ready() => _StepBody(
-    eyebrow: 'READY',
-    icon: Icons.check_circle_outline_rounded,
-    title: 'Your study desk is ready.',
-    description:
-        'Finish setup and ClassSync will perform its first sync. Healthy runs stay quiet; anything uncertain waits for your review.',
-    child: Card(
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          children: [
-            _ReadyRow(
-              Icons.mic_none_rounded,
-              _joinedExistingAccount
-                  ? 'Fireflies sources restored'
-                  : 'Fireflies source verified',
-            ),
-            const SizedBox(height: 12),
-            _ReadyRow(
-              Icons.auto_awesome_rounded,
-              _joinedExistingAccount
-                  ? 'Gemini configuration restored'
-                  : 'Gemini model verified',
-            ),
-            const SizedBox(height: 12),
-            const _ReadyRow(
-              Icons.account_tree_outlined,
-              'Notion databases mapped',
-            ),
-            const SizedBox(height: 12),
-            const _ReadyRow(
-              Icons.webhook_rounded,
-              'This device can reach the relay',
-            ),
-            if (_joinedExistingAccount &&
-                (ref
-                        .watch(settingsProvider)
-                        .valueOrNull
-                        ?.academicIntegrationsEnabled ??
-                    false)) ...[
-              const SizedBox(height: 12),
-              _ReadyRow(
-                Icons.school_outlined,
-                _recoveryMissingConnections.isEmpty
-                    ? 'Moodle and Portal credentials restored'
-                    : 'Recovery complete · reconnect ${_recoveryMissingConnections.join(' and ')}',
+  Widget _ready() => _localAcademicOnly
+      ? const _StepBody(
+          eyebrow: 'READY',
+          icon: Icons.check_circle_outline_rounded,
+          title: 'Your academic workspace is ready.',
+          description:
+              'Your records stay on this device. No lecture services, account or relay are connected. If you skipped ISEP sources, connect them later in Settings.',
+          child: _InfoStrip(
+            icon: Icons.lock_outline_rounded,
+            message:
+                'Local workspace only. Automatic lecture processing and cross-device account sync are not configured.',
+          ),
+        )
+      : _StepBody(
+          eyebrow: 'READY',
+          icon: Icons.check_circle_outline_rounded,
+          title: 'Your study desk is ready.',
+          description:
+              'Finish setup and ClassSync will perform its first sync. Healthy runs stay quiet; anything uncertain waits for your review.',
+          child: Card(
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                children: [
+                  _ReadyRow(
+                    Icons.mic_none_rounded,
+                    _joinedExistingAccount
+                        ? 'Fireflies sources restored'
+                        : 'Fireflies source verified',
+                  ),
+                  const SizedBox(height: 12),
+                  _ReadyRow(
+                    Icons.auto_awesome_rounded,
+                    _joinedExistingAccount
+                        ? 'Gemini configuration restored'
+                        : 'Gemini model verified',
+                  ),
+                  const SizedBox(height: 12),
+                  const _ReadyRow(
+                    Icons.account_tree_outlined,
+                    'Notion databases mapped',
+                  ),
+                  const SizedBox(height: 12),
+                  const _ReadyRow(
+                    Icons.webhook_rounded,
+                    'This device can reach the relay',
+                  ),
+                  if (_joinedExistingAccount &&
+                      (ref
+                              .watch(settingsProvider)
+                              .valueOrNull
+                              ?.academicIntegrationsEnabled ??
+                          false)) ...[
+                    const SizedBox(height: 12),
+                    _ReadyRow(
+                      Icons.school_outlined,
+                      _recoveryMissingConnections.isEmpty
+                          ? 'Moodle and Portal credentials restored'
+                          : 'Recovery complete · reconnect ${_recoveryMissingConnections.join(' and ')}',
+                    ),
+                  ],
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 16),
+                    child: Divider(),
+                  ),
+                  _ReadyRow(
+                    Icons.notifications_none_rounded,
+                    _notifications
+                        ? 'Review and failure notifications enabled'
+                        : 'Notifications disabled',
+                  ),
+                  const SizedBox(height: 12),
+                  const _ReadyRow(
+                    Icons.history_rounded,
+                    '48-hour recovery polling enabled',
+                  ),
+                ],
               ),
-            ],
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 16),
-              child: Divider(),
             ),
-            _ReadyRow(
-              Icons.notifications_none_rounded,
-              _notifications
-                  ? 'Review and failure notifications enabled'
-                  : 'Notifications disabled',
-            ),
-            const SizedBox(height: 12),
-            const _ReadyRow(
-              Icons.history_rounded,
-              '48-hour recovery polling enabled',
-            ),
-          ],
-        ),
-      ),
-    ),
-  );
+          ),
+        );
 
   Future<void> _next() async {
     setState(() => _error = null);
@@ -1011,6 +1119,11 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
                 metadataEnabled: _addMetadata,
               );
         case 4:
+          if (_localAcademicOnly) {
+            await AcademicAccountGuard.exclusive(
+              _requireFreshLocalAcademicProfile,
+            );
+          }
           if (!_academicIntegrationsEnabled) break;
           final portalUser = _portalUsernameController.text.trim();
           final portalPassword = _portalPasswordController.text;
@@ -1068,7 +1181,11 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
             );
           }
         case 8:
-          await _finish();
+          if (_localAcademicOnly) {
+            await _finishLocalAcademicWorkspace();
+          } else {
+            await _finish();
+          }
           return;
       }
       final currentIndex = _flow.indexOf(_page);
@@ -1119,6 +1236,39 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
       }
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _finishLocalAcademicWorkspace() async {
+    final database = ref.read(databaseProvider);
+    final completed = await AcademicAccountGuard.exclusive(() async {
+      final current = await _requireFreshLocalAcademicProfile();
+      final settings = current.copyWith(
+        setupComplete: true,
+        academicIntegrationsEnabled: true,
+        relayBaseUrl: null,
+        notionSubjectsDataSourceId: null,
+        notionSummariesDataSourceId: null,
+        notionMetadataEnabled: false,
+        useAiClassification: false,
+        backgroundMobileSync: false,
+        notificationsEnabled: false,
+        launchWithWindows: false,
+        startMinimized: false,
+      );
+      // Save locally; no relay/account sync, Notion writes, or lecture
+      // credentials are necessary for the explicit local mode.
+      await database.transaction(() async {
+        await database.guardLegacyManualAcademicWrite();
+        await database.saveSettings(settings);
+      });
+      return settings;
+    });
+    try {
+      await configureMobileBackgroundSync(completed);
+    } catch (_) {
+      // The persisted admission guard is authoritative if native work
+      // cancellation is temporarily unavailable.
     }
   }
 
@@ -1208,6 +1358,7 @@ class _SetupWizardState extends ConsumerState<SetupWizard> {
         _joinAccount = false;
       } else {
         _page = _flow[_flow.indexOf(_page) - 1];
+        if (_page == 0) _localAcademicOnly = false;
       }
     });
     _pageController.jumpToPage(_page);

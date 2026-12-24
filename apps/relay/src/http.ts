@@ -30,7 +30,8 @@ export async function boundedBody(request: Request, limit: number): Promise<stri
       if (done) return text + decoder.decode();
       bytes += value.byteLength;
       if (bytes > limit) {
-        await reader.cancel();
+        // Do not let untrusted stream teardown delay or replace rejection.
+        void reader.cancel().catch(() => {});
         return null;
       }
       text += decoder.decode(value, { stream: true });

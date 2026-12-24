@@ -56,6 +56,7 @@ class SyncCoordinator extends base.SyncCoordinator {
 
   @override
   Future<void> confirmSubject(String jobId, AcademicSubject subject) async {
+    await requireLectureWorkspace();
     final before = await _database.readJob(jobId);
     final reconfirmingPublishedSubject =
         before?.subjectId == subject.notionId && before?.notionPageId != null;
@@ -76,6 +77,7 @@ class SyncCoordinator extends base.SyncCoordinator {
 
   @override
   Future<void> discardJob(String jobId) async {
+    await requireLectureWorkspace();
     await _database.transaction(() async {
       final job = await _database.readJob(jobId);
       if (job == null) return;

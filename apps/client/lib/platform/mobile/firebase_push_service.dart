@@ -17,6 +17,13 @@ import 'mobile_background_policy.dart';
 @pragma('vm:entry-point')
 Future<void> classSyncFirebaseBackgroundHandler(RemoteMessage message) async {
   DartPluginRegistrant.ensureInitialized();
+  final database = ClassSyncDatabase();
+  try {
+    await database.initialize();
+    if (!allowsMobileLectureWork(await database.readSettings())) return;
+  } finally {
+    await database.close();
+  }
   await Firebase.initializeApp(options: DefaultFirebaseOptions.android);
   await enqueueMobileSyncFromPush(
     eventId: message.data['eventId'],
@@ -77,7 +84,12 @@ class FirebasePushService {
 
   Future<void> _syncToken() async {
     final settings = _settings;
-    final baseUrl = settings?.relayBaseUrl;
+    if (settings == null ||
+        !settings.setupComplete ||
+        settings.isLocalAcademicOnly) {
+      return;
+    }
+    final baseUrl = settings.relayBaseUrl;
     final bootstrapToken = await _credentials.read(
       CredentialKey.relayDeviceToken,
     );
@@ -87,9 +99,7 @@ class FirebasePushService {
     final existingDevice = await _credentials.read(
       CredentialKey.relayDeviceCredential,
     );
-    if (settings == null ||
-        !settings.setupComplete ||
-        baseUrl == null ||
+    if (baseUrl == null ||
         baseUrl.isEmpty ||
         (bootstrapToken?.isNotEmpty != true &&
             accountSecret?.isNotEmpty != true &&

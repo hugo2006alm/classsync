@@ -1,7 +1,10 @@
 import 'dart:convert';
+
 import '../../core/integrations/moodle/moodle_client.dart'
     show MoodleAssignmentMark;
+
 import 'dart:async';
+import '../../l10n/classsync_localization.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -108,7 +111,7 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final manualPreview = ref.watch(manualAcademicSyncPreviewProvider);
+    final manualPreview = ref.watch(manualAcademicWorkspaceEnabledProvider);
     final settingsValue = ref.watch(settingsProvider);
     final integrationsEnabled =
         settingsValue.valueOrNull?.academicIntegrationsEnabled ?? false;
@@ -146,14 +149,14 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
     }
     return PageFrame(
       folio: AtlasFolio.academic,
-      title: 'Academic',
+      title: context.l10n.navAcademic,
       compactHeading: true,
       actions: [
         if (integrationsEnabled)
           OutlinedButton.icon(
             onPressed: () => showAcademicConnectionsDialog(context, ref),
             icon: const Icon(Icons.link_rounded),
-            label: const Text('Connections'),
+            label: Text(context.l10n.academicConnections),
           ),
         if (integrationsEnabled)
           FilledButton.tonalIcon(
@@ -164,7 +167,7 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
                 : const Icon(Icons.refresh_rounded),
-            label: const Text('Refresh section'),
+            label: Text(context.l10n.refreshSection),
           ),
       ],
       child: recordsValue.when(
@@ -172,9 +175,8 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (error, stack) => EmptyState(
           icon: Icons.storage_rounded,
-          title: 'Could not open academic cache',
-          message:
-              'The saved academic workspace could not be opened. Try again without changing your Portal credentials.',
+          title: context.l10n.academicCacheError,
+          message: context.l10n.academicCacheHelp,
         ),
         data: (records) => Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -276,7 +278,8 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
                       )
                     : _AbsencesSection(records: records),
               4 =>
-                connections?.portalConfigured == false
+                connections?.portalConfigured == false &&
+                        settingsValue.valueOrNull?.isLocalAcademicOnly != true
                     ? _SourceSetupState(
                         source: 'ISEP Portal',
                         detail:
@@ -447,16 +450,27 @@ class _AcademicSectionNavigation extends StatelessWidget {
   final ValueChanged<int> onSelected;
   final bool integrationsEnabled;
   static const primaryDestinations = [
-    (0, Icons.view_week_rounded, 'Timetable'),
-    (1, Icons.task_alt_rounded, 'Tasks'),
-    (2, Icons.event_rounded, 'Evaluations'),
+    (0, Icons.view_week_rounded),
+    (1, Icons.task_alt_rounded),
+    (2, Icons.event_rounded),
   ];
   static const moreDestinations = [
-    (3, Icons.fact_check_outlined, 'Absences'),
-    (6, Icons.date_range_rounded, 'School calendar'),
-    (4, Icons.calculate_rounded, 'Grades & progress'),
-    (5, Icons.account_balance_wallet_outlined, 'Finance'),
+    (3, Icons.fact_check_outlined),
+    (6, Icons.date_range_rounded),
+    (4, Icons.calculate_rounded),
+    (5, Icons.account_balance_wallet_outlined),
   ];
+  String _label(AppLocalizations strings, int section) => switch (section) {
+    0 => strings.academicTimetable,
+    1 => strings.academicTasks,
+    2 => strings.academicEvaluations,
+    3 => strings.academicAbsences,
+    4 => strings.academicGradesProgress,
+    5 => strings.academicFinance,
+    6 => strings.academicSchoolCalendar,
+    _ => throw StateError('Unknown academic destination: $section'),
+  };
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -473,13 +487,13 @@ class _AcademicSectionNavigation extends StatelessWidget {
             ChoiceChip(
               showCheckmark: false,
               avatar: Icon(item.$2, size: 18),
-              label: Text(item.$3),
+              label: Text(_label(context.l10n, item.$1)),
               selected: selected == item.$1,
               onSelected: (_) => onSelected(item.$1),
             ),
         if (integrationsEnabled)
           PopupMenuButton<int>(
-            tooltip: 'More academic sections',
+            tooltip: context.l10n.moreAcademicSections,
             onSelected: onSelected,
             itemBuilder: (context) => [
               for (final item in moreDestinations)
@@ -489,7 +503,7 @@ class _AcademicSectionNavigation extends StatelessWidget {
                     children: [
                       Icon(item.$2, size: 19),
                       const SizedBox(width: 10),
-                      Expanded(child: Text(item.$3)),
+                      Expanded(child: Text(_label(context.l10n, item.$1))),
                       if (selected == item.$1)
                         const Icon(Icons.check_rounded, size: 18),
                     ],
@@ -502,7 +516,11 @@ class _AcademicSectionNavigation extends StatelessWidget {
                 size: 18,
               ),
               label: Text(
-                selectedMore == null ? 'More' : 'More · ${selectedMore.$3}',
+                selectedMore == null
+                    ? context.l10n.more
+                    : context.l10n.moreSectionLabel(
+                        _label(context.l10n, selectedMore.$1),
+                      ),
               ),
               backgroundColor: selectedMore == null
                   ? null
@@ -548,6 +566,11 @@ class _TasksSection extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final localOnly = ref.watch(
+      settingsProvider.select(
+        (value) => value.valueOrNull?.isLocalAcademicOnly == true,
+      ),
+    );
     final now = DateTime.now();
     final recent = records
         .where(
@@ -666,9 +689,22 @@ class _TasksSection extends ConsumerWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         SectionHeader('Upcoming tasks'),
+        if (localOnly)
+          Align(
+            alignment: Alignment.centerRight,
+            child: OutlinedButton.icon(
+              onPressed: () => _addLocalTask(context, ref),
+              icon: const Icon(Icons.add_rounded),
+              label: const Text('Add local task'),
+            ),
+          ),
         if (upcoming.isEmpty && kept.isEmpty)
           Text(
-            config?.moodleConfigured == true
+            localOnly
+                ? config?.moodleConfigured == true
+                      ? 'No local tasks or upcoming assignments in the saved Moodle copy.'
+                      : 'Add a local task or connect Moodle to see official deadlines.'
+                : config?.moodleConfigured == true
                 ? 'No upcoming assignments in the saved Moodle copy.'
                 : 'Connect Moodle to see official deadlines. Lecture suggestions stay separate.',
           ),
@@ -710,6 +746,8 @@ class _TaskTile extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final task = LectureTask.fromJson(record.payload);
+    final manual =
+        record.source == AcademicSource.manual && task.sourceLectureId.isEmpty;
     final completed = task.status == LectureTaskStatus.completed;
     final dismissed = task.status == LectureTaskStatus.dismissed;
     return ExpansionTile(
@@ -718,7 +756,7 @@ class _TaskTile extends ConsumerWidget {
             ? Icons.check_circle_rounded
             : dismissed
             ? Icons.cancel_outlined
-            : task.needsReview
+            : !manual && task.needsReview
             ? Icons.help_outline_rounded
             : Icons.radio_button_unchecked_rounded,
       ),
@@ -734,28 +772,33 @@ class _TaskTile extends ConsumerWidget {
         [
           if (task.dueAt != null)
             DateFormat.yMMMd().add_Hm().format(task.dueAt!),
-          if (task.dueAt == null) 'No confirmed deadline',
+          if (task.dueAt == null)
+            manual ? 'No deadline' : 'No confirmed deadline',
+          if (manual && task.subjectName?.isNotEmpty == true) task.subjectName!,
           if (suggestion && task.needsReview) 'Needs review',
         ].join(' · '),
       ),
       childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
       children: [
-        Align(
-          alignment: Alignment.centerLeft,
-          child: Text(
-            task.description.isEmpty
-                ? task.supportingSegment
-                : task.description,
+        if (!manual || task.description.isNotEmpty)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+              task.description.isEmpty
+                  ? task.supportingSegment
+                  : task.description,
+            ),
           ),
-        ),
-        const SizedBox(height: 8),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: Text(
-            'Evidence: “${task.supportingSegment}”${task.timestampSeconds == null ? '' : ' · ${task.timestampSeconds!.round()}s'}',
-            style: Theme.of(context).textTheme.bodySmall,
+        if (!manual) ...[
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+              'Evidence: “${task.supportingSegment}”${task.timestampSeconds == null ? '' : ' · ${task.timestampSeconds!.round()}s'}',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
           ),
-        ),
+        ],
         const SizedBox(height: 10),
         Wrap(
           spacing: 8,
@@ -804,6 +847,137 @@ class _TaskTile extends ConsumerWidget {
   }
 }
 
+Future<void> _addLocalTask(BuildContext context, WidgetRef ref) async {
+  final title = TextEditingController();
+  final subject = TextEditingController();
+  final details = TextEditingController();
+  DateTime? dueAt;
+  var saving = false;
+  await _showManualAcademicInputDialog(
+    context,
+    (dialogContext) => StatefulBuilder(
+      builder: (context, setDialogState) => AlertDialog(
+        title: const Text('Add local task'),
+        scrollable: true,
+        content: SizedBox(
+          width: 430,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: title,
+                decoration: const InputDecoration(labelText: 'Task'),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: subject,
+                decoration: const InputDecoration(
+                  labelText: 'Subject (optional)',
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: details,
+                maxLines: 3,
+                decoration: const InputDecoration(
+                  labelText: 'Details (optional)',
+                ),
+              ),
+              const SizedBox(height: 12),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(
+                  dueAt == null
+                      ? 'No deadline'
+                      : DateFormat.yMMMd().add_Hm().format(dueAt!),
+                ),
+                leading: const Icon(Icons.event_outlined),
+                trailing: dueAt == null
+                    ? null
+                    : IconButton(
+                        tooltip: 'Clear deadline',
+                        onPressed: () => setDialogState(() => dueAt = null),
+                        icon: const Icon(Icons.clear_rounded),
+                      ),
+                onTap: () async {
+                  final now = DateTime.now();
+                  final day = await showDatePicker(
+                    context: context,
+                    firstDate: DateTime(now.year - 1),
+                    lastDate: DateTime(now.year + 5),
+                    initialDate: dueAt ?? now,
+                  );
+                  if (day == null || !context.mounted) return;
+                  final time = await showTimePicker(
+                    context: context,
+                    initialTime: dueAt == null
+                        ? TimeOfDay.fromDateTime(now)
+                        : TimeOfDay.fromDateTime(dueAt!),
+                  );
+                  if (time == null || !context.mounted) return;
+                  setDialogState(
+                    () => dueAt = DateTime(
+                      day.year,
+                      day.month,
+                      day.day,
+                      time.hour,
+                      time.minute,
+                    ),
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: saving ? null : () => Navigator.pop(dialogContext),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: saving
+                ? null
+                : () async {
+                    final name = title.text.trim();
+                    if (name.isEmpty) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Enter a task title.')),
+                      );
+                      return;
+                    }
+                    setDialogState(() => saving = true);
+                    try {
+                      await ref
+                          .read(academicHubActionsProvider)
+                          .addLocalTask(
+                            title: name,
+                            subjectName: subject.text,
+                            description: details.text,
+                            dueAt: dueAt,
+                          );
+                      if (dialogContext.mounted) Navigator.pop(dialogContext);
+                    } catch (_) {
+                      if (context.mounted) {
+                        setDialogState(() => saving = false);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Could not save this task.'),
+                          ),
+                        );
+                      }
+                    }
+                  },
+            child: const Text('Add'),
+          ),
+        ],
+      ),
+    ),
+  );
+  title.dispose();
+  subject.dispose();
+  details.dispose();
+}
+
 Future<void> _editTask(
   BuildContext context,
   WidgetRef ref,
@@ -813,11 +987,16 @@ Future<void> _editTask(
   final title = TextEditingController(text: task.title);
   final description = TextEditingController(text: task.description);
   var dueAt = task.dueAt;
-  await showDialog<void>(
-    context: context,
-    builder: (dialogContext) => StatefulBuilder(
+  await _showManualAcademicInputDialog(
+    context,
+    (dialogContext) => StatefulBuilder(
       builder: (context, setDialogState) => AlertDialog(
-        title: const Text('Review lecture task'),
+        title: Text(
+          record.source == AcademicSource.manual && task.sourceLectureId.isEmpty
+              ? 'Edit local task'
+              : 'Review lecture task',
+        ),
+        scrollable: true,
         content: SizedBox(
           width: 460,
           child: Column(
@@ -1352,7 +1531,7 @@ class _UpdatesSection extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final preview = ref.watch(manualAcademicSyncPreviewProvider);
+    final preview = ref.watch(manualAcademicWorkspaceEnabledProvider);
     final notices =
         records
             .where((item) => item.kind == AcademicRecordKind.portalNotification)
@@ -2204,6 +2383,23 @@ class _TimetableAgenda extends StatelessWidget {
   );
 }
 
+/// The form owns its input controllers until the dialog has left the tree,
+/// including its reverse animation after a successful local save.
+Future<void> _showManualAcademicInputDialog(
+  BuildContext context,
+  WidgetBuilder builder,
+) async {
+  final navigator = Navigator.of(context, rootNavigator: true);
+  final route = DialogRoute<void>(
+    context: context,
+    builder: builder,
+    themes: InheritedTheme.capture(from: context, to: navigator.context),
+    barrierColor: DialogTheme.of(context).barrierColor ?? Colors.black54,
+  );
+  await navigator.push(route);
+  await route.completed;
+}
+
 class _EvaluationSection extends ConsumerWidget {
   const _EvaluationSection({required this.records, required this.subjects});
   final List<AcademicRecord> records;
@@ -2211,7 +2407,7 @@ class _EvaluationSection extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final manualPreview = ref.watch(manualAcademicSyncPreviewProvider);
+    final manualPreview = ref.watch(manualAcademicWorkspaceEnabledProvider);
     final eventRecords = coalescePortalExamCopies(records, records)
         .where(
           (item) =>
@@ -2433,15 +2629,19 @@ class _EvaluationSection extends ConsumerWidget {
 
   Future<void> _addEvaluation(BuildContext context, WidgetRef ref) async {
     final title = TextEditingController();
+    final localOnly =
+        ref.read(settingsProvider).valueOrNull?.isLocalAcademicOnly == true;
+    final subjectText = TextEditingController();
     var selectedSubject = subjects.firstOrNull;
     var type = 'Test';
     var date = DateTime.now().add(const Duration(days: 7));
     var time = const TimeOfDay(hour: 9, minute: 0);
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
+    await _showManualAcademicInputDialog(
+      context,
+      (dialogContext) => StatefulBuilder(
         builder: (context, setState) => AlertDialog(
           title: const Text('Manual evaluation'),
+          scrollable: true,
           content: SizedBox(
             width: 430,
             child: Column(
@@ -2453,11 +2653,14 @@ class _EvaluationSection extends ConsumerWidget {
                 ),
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String>(
+                  isExpanded: true,
+                  itemHeight: null,
                   initialValue: type,
                   decoration: const InputDecoration(
                     labelText: 'Assessment type',
                     helperText:
                         'Only add work that directly counts for a grade.',
+                    helperMaxLines: 3,
                   ),
                   items: const [
                     DropdownMenuItem(value: 'Test', child: Text('Test')),
@@ -2480,19 +2683,31 @@ class _EvaluationSection extends ConsumerWidget {
                   },
                 ),
                 const SizedBox(height: 12),
-                DropdownButtonFormField<AcademicSubject>(
-                  initialValue: selectedSubject,
-                  decoration: const InputDecoration(labelText: 'Subject'),
-                  items: subjects
-                      .map(
-                        (item) => DropdownMenuItem(
-                          value: item,
-                          child: Text(item.name),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: (value) => selectedSubject = value,
-                ),
+                if (localOnly)
+                  TextField(
+                    controller: subjectText,
+                    decoration: const InputDecoration(
+                      labelText: 'Subject',
+                      helperText: 'Your own subject name · stays local',
+                      helperMaxLines: 2,
+                    ),
+                  )
+                else
+                  DropdownButtonFormField<AcademicSubject>(
+                    isExpanded: true,
+                    itemHeight: null,
+                    initialValue: selectedSubject,
+                    decoration: const InputDecoration(labelText: 'Subject'),
+                    items: subjects
+                        .map(
+                          (item) => DropdownMenuItem(
+                            value: item,
+                            child: Text(item.name),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (value) => selectedSubject = value,
+                  ),
                 const SizedBox(height: 12),
                 Row(
                   children: [
@@ -2539,7 +2754,10 @@ class _EvaluationSection extends ConsumerWidget {
             ),
             FilledButton(
               onPressed: () async {
-                if (title.text.trim().isEmpty || selectedSubject == null) {
+                final subjectName = localOnly
+                    ? subjectText.text.trim()
+                    : selectedSubject?.name ?? '';
+                if (title.text.trim().isEmpty || subjectName.isEmpty) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(content: Text('Enter a title and subject.')),
                   );
@@ -2560,8 +2778,8 @@ class _EvaluationSection extends ConsumerWidget {
                         externalId: id,
                         title: title.text.trim(),
                         type: type,
-                        subjectId: selectedSubject!.notionId,
-                        subjectName: selectedSubject!.name,
+                        subjectId: localOnly ? null : selectedSubject?.notionId,
+                        subjectName: subjectName,
                         start: start,
                         provenance: [
                           AcademicProvenance(
@@ -2580,6 +2798,7 @@ class _EvaluationSection extends ConsumerWidget {
       ),
     );
     title.dispose();
+    subjectText.dispose();
   }
 }
 
@@ -2676,20 +2895,35 @@ class _EvaluationTile extends StatelessWidget {
         .map((p) => p.source.name)
         .toSet()
         .join(' + ');
+    final textTheme = Theme.of(context).textTheme;
+    final scaler = MediaQuery.textScalerOf(context);
+    final monthSize = textTheme.bodyMedium?.fontSize ?? 14;
+    final daySize = textTheme.titleLarge?.fontSize ?? 22;
+    final fullDate = DateFormat.yMMMd().format(event.start);
+    // Material ListTile constrains leading to 56 px. At enlarged type
+    // (including nonlinear OS scaling), a month+day column no longer fits.
+    // Keep the entire date in the flexible subtitle instead of scaling down,
+    // truncating or hiding important academic information.
+    final dateInSubtitle =
+        scaler.scale(monthSize) >= monthSize * 1.2 ||
+        scaler.scale(daySize) >= daySize * 1.2;
     return ListTile(
-      leading: SizedBox(
-        width: 54,
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Text(DateFormat.MMM().format(event.start).toUpperCase()),
-            Text(
-              '${event.start.day}',
-              style: Theme.of(context).textTheme.titleLarge,
+      leading: dateInSubtitle
+          ? null
+          : Semantics(
+              label: fullDate,
+              excludeSemantics: true,
+              child: SizedBox(
+                width: 54,
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(DateFormat.MMM().format(event.start).toUpperCase()),
+                    Text('${event.start.day}', style: textTheme.titleLarge),
+                  ],
+                ),
+              ),
             ),
-          ],
-        ),
-      ),
       title: Row(
         children: [
           Expanded(
@@ -2708,6 +2942,7 @@ class _EvaluationTile extends StatelessWidget {
       ),
       subtitle: Text(
         [
+          if (dateInSubtitle) fullDate,
           DateFormat.Hm().format(event.start),
           if (exam) season,
           if (rooms.isNotEmpty)
@@ -2798,7 +3033,12 @@ class _GradesSection extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final manualPreview = ref.watch(manualAcademicSyncPreviewProvider);
+    final manualPreview = ref.watch(manualAcademicWorkspaceEnabledProvider);
+    final localOnly = ref.watch(
+      settingsProvider.select(
+        (value) => value.valueOrNull?.isLocalAcademicOnly == true,
+      ),
+    );
     final rawGrades = records
         .where(
           (item) =>
@@ -2965,7 +3205,7 @@ class _GradesSection extends ConsumerWidget {
                 style: Theme.of(context).textTheme.titleMedium,
               ),
             ),
-            if ((!manualPreview && subjects.isNotEmpty) ||
+            if ((!manualPreview && !localOnly && subjects.isNotEmpty) ||
                 history.isNotEmpty ||
                 changes.isNotEmpty)
               PopupMenuButton<String>(
@@ -3062,7 +3302,7 @@ class _GradesSection extends ConsumerWidget {
                       value: 'changes',
                       child: Text('Official grade changes'),
                     ),
-                  if (!manualPreview && subjects.isNotEmpty)
+                  if (!manualPreview && !localOnly && subjects.isNotEmpty)
                     const PopupMenuItem(
                       value: 'manual',
                       child: Text('Add assessment weight'),
@@ -3071,6 +3311,15 @@ class _GradesSection extends ConsumerWidget {
               ),
           ],
         ),
+        if (localOnly)
+          Align(
+            alignment: Alignment.centerRight,
+            child: OutlinedButton.icon(
+              onPressed: () => _addGrade(context, ref),
+              icon: const Icon(Icons.add_rounded),
+              label: const Text('Add assessment weight'),
+            ),
+          ),
         if (manualCount > 0) Text('$manualCount manual values · not official'),
         if (subjectKeys.isEmpty)
           const EmptyState(
@@ -3096,14 +3345,17 @@ class _GradesSection extends ConsumerWidget {
   }
 
   Future<void> _addGrade(BuildContext context, WidgetRef ref) async {
-    var subject = subjects.first;
+    final localOnly =
+        ref.read(settingsProvider).valueOrNull?.isLocalAcademicOnly == true;
+    var subject = subjects.firstOrNull;
+    final subjectText = TextEditingController();
     final name = TextEditingController();
     final value = TextEditingController();
     final weight = TextEditingController();
     final minimum = TextEditingController();
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
+    await _showManualAcademicInputDialog(
+      context,
+      (dialogContext) => AlertDialog(
         title: const Text('Add assessment weight'),
         content: SizedBox(
           width: 430,
@@ -3111,21 +3363,33 @@ class _GradesSection extends ConsumerWidget {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                DropdownButtonFormField<AcademicSubject>(
-                  initialValue: subject,
-                  decoration: const InputDecoration(labelText: 'Subject'),
-                  items: subjects
-                      .map(
-                        (item) => DropdownMenuItem(
-                          value: item,
-                          child: Text(item.name),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: (item) {
-                    if (item != null) subject = item;
-                  },
-                ),
+                if (localOnly)
+                  TextField(
+                    controller: subjectText,
+                    decoration: const InputDecoration(
+                      labelText: 'Subject',
+                      helperText: 'Your own subject name · stays local',
+                      helperMaxLines: 2,
+                    ),
+                  )
+                else
+                  DropdownButtonFormField<AcademicSubject>(
+                    isExpanded: true,
+                    itemHeight: null,
+                    initialValue: subject,
+                    decoration: const InputDecoration(labelText: 'Subject'),
+                    items: subjects
+                        .map(
+                          (item) => DropdownMenuItem(
+                            value: item,
+                            child: Text(item.name),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (item) {
+                      if (item != null) subject = item;
+                    },
+                  ),
                 const SizedBox(height: 10),
                 TextField(
                   controller: name,
@@ -3173,11 +3437,15 @@ class _GradesSection extends ConsumerWidget {
           ),
           FilledButton(
             onPressed: () async {
+              final subjectName = localOnly
+                  ? subjectText.text.trim()
+                  : subject?.name ?? '';
               final parsedWeight = _parseNumber(weight.text);
               final parsedValue = value.text.trim().isEmpty
                   ? null
                   : _parseNumber(value.text);
-              if (name.text.trim().isEmpty ||
+              if (subjectName.isEmpty ||
+                  name.text.trim().isEmpty ||
                   parsedWeight == null ||
                   parsedWeight <= 0 ||
                   parsedWeight > 100 ||
@@ -3186,7 +3454,7 @@ class _GradesSection extends ConsumerWidget {
                 ScaffoldMessenger.of(context).showSnackBar(
                   const SnackBar(
                     content: Text(
-                      'Enter a component, weight 1–100, and grade 0–20.',
+                      'Enter a subject, component, weight 1–100, and grade 0–20.',
                     ),
                   ),
                 );
@@ -3197,8 +3465,8 @@ class _GradesSection extends ConsumerWidget {
                   .addManualGrade(
                     GradeComponent(
                       externalId: 'manual-${const Uuid().v4()}',
-                      subjectName: subject.name,
-                      subjectId: subject.notionId,
+                      subjectName: subjectName,
+                      subjectId: localOnly ? null : subject?.notionId,
                       name: name.text.trim(),
                       value: parsedValue,
                       weight: parsedWeight / 100,
@@ -3213,6 +3481,7 @@ class _GradesSection extends ConsumerWidget {
         ],
       ),
     );
+    subjectText.dispose();
     name.dispose();
     value.dispose();
     weight.dispose();

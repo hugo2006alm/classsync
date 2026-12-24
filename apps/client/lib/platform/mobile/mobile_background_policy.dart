@@ -1,4 +1,14 @@
+import '../../domain/settings/app_settings.dart';
+
 const mobilePushTaskName = 'classsync.pushSync';
+
+/// Periodic and push-triggered lecture jobs share this admission gate.
+/// Local academic refresh remains a foreground capability.
+bool allowsMobileLectureWork(AppSettings settings) =>
+    settings.setupComplete &&
+    !settings.isLocalAcademicOnly &&
+    settings.automaticSync &&
+    settings.backgroundMobileSync;
 
 bool needsMobilePushToken({
   required bool automaticSync,

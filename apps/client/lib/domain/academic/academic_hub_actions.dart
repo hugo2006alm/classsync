@@ -19,6 +19,12 @@ abstract interface class AcademicHubActions {
   });
   Future<void> addManualEvaluation(EvaluationEvent event);
   Future<void> addManualGrade(GradeComponent component);
+  Future<void> addLocalTask({
+    required String title,
+    String? subjectName,
+    String? description,
+    DateTime? dueAt,
+  });
   Future<void> setEvaluationReminder(AcademicRecord record, int? minutes);
   Future<void> setTuitionReminder(
     AcademicRecord record,
