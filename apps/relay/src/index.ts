@@ -20,7 +20,8 @@ import type {
 const allowedEvents = new Set(["meeting.transcribed"]);
 const maxWebhookBytes = 64 * 1024;
 const webhookSkewMs = 5 * 60 * 1000;
-const snapshotScopes = new Set(["config", "jobs"]);
+// Separate academic state from jobs so older clients cannot erase it by replacing their jobs snapshot.
+const snapshotScopes = new Set(["config", "jobs", "academic"]);
 const maxSnapshotBytes = 700 * 1024;
 
 function validPayload(value: unknown): value is FirefliesWebhookPayload {
@@ -415,7 +416,11 @@ async function accountSnapshot(
       `SELECT revision, ciphertext, nonce, schema_version, updated_at, device_id
        FROM account_sync_snapshots WHERE account_id = ? AND scope = ?`,
     ).bind(accountId, scope).first<AccountSnapshotRow>();
-    return row ? json(row) : json({ revision: 0 });
+    const response = row ? json(row) : json({ revision: 0 });
+    // Preserve the v1 JSON shape (including absent revision=0). A v2 client
+    // must verify this transport capability before publishing new overlays.
+    if (scope === "academic") response.headers.set("x-classsync-academic-max-schema", "2");
+    return response;
   }
   let body: unknown;
   try {
@@ -433,12 +438,28 @@ async function accountSnapshot(
     value.ciphertext.length > maxSnapshotBytes ||
     value.nonce.length > 64
   ) return json({ error: "invalid_payload" }, 400);
-  const current = await env.DB.prepare(
-    "SELECT revision FROM account_sync_snapshots WHERE account_id = ? AND scope = ?",
-  ).bind(accountId, scope).first<{ revision: number }>();
   const baseRevision = value.baseRevision as number;
+  const schemaVersion = value.schemaVersion as number;
+  if (scope === "academic" && (
+    !Number.isSafeInteger(baseRevision) || baseRevision < 0 ||
+    baseRevision >= Number.MAX_SAFE_INTEGER ||
+    (schemaVersion !== 1 && schemaVersion !== 2)
+  )) return json({ error: "invalid_payload" }, 400);
+  const current = await env.DB.prepare(
+    "SELECT revision, schema_version FROM account_sync_snapshots WHERE account_id = ? AND scope = ?",
+  ).bind(accountId, scope).first<{ revision: number; schema_version: number }>();
   if ((current?.revision ?? 0) !== baseRevision) {
     return json({ error: "revision_conflict", revision: current?.revision ?? 0 }, 409);
+  }
+  // Legacy clients may still support only the earlier opaque academic
+  // protocol. A correct revision is not permission to erase a newer schema.
+  // Keep the original encrypted bytes, and fail without retrying as v1.
+  if (scope === "academic" && current && current.schema_version > schemaVersion) {
+    return json({
+      error: "academic_schema_downgrade",
+      revision: current.revision,
+      schema_version: current.schema_version,
+    }, 412);
   }
   const nextRevision = baseRevision + 1;
   const now = new Date().toISOString();
@@ -447,7 +468,8 @@ async function accountSnapshot(
       `UPDATE account_sync_snapshots
        SET revision = ?, ciphertext = ?, nonce = ?, schema_version = ?,
            updated_at = ?, device_id = ?
-       WHERE account_id = ? AND scope = ? AND revision = ?`,
+       WHERE account_id = ? AND scope = ? AND revision = ?
+         AND (scope <> 'academic' OR schema_version <= ?)`,
     ).bind(
       nextRevision,
       value.ciphertext,
@@ -458,6 +480,7 @@ async function accountSnapshot(
       accountId,
       scope,
       baseRevision,
+      schemaVersion,
     ).run();
     if ((changed.meta.changes ?? 0) !== 1) {
       return json({ error: "revision_conflict" }, 409);

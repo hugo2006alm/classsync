@@ -10,7 +10,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../app/theme/appearance.dart';
-import '../../core/logging/redactor.dart';
+import '../../core/logging/diagnostics_export.dart';
 import '../../core/providers.dart';
 import '../../core/security/secure_credential_store.dart';
 import '../../core/updates/release_update_service.dart';
@@ -1390,7 +1390,8 @@ class _Diagnostics extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final jobs = ref.watch(syncJobsProvider).valueOrNull ?? const [];
+    final jobsValue = ref.watch(syncJobsProvider);
+    final jobs = jobsValue.asData?.value;
     return _SettingsSection(
       title: 'Diagnostics',
       child: Card(
@@ -1401,11 +1402,15 @@ class _Diagnostics extends ConsumerWidget {
               _DiagnosticRow('Database', 'Ready'),
               _DiagnosticRow(
                 'Queue size',
-                '${jobs.where((job) => !job.status.isTerminal).length}',
+                jobs == null
+                    ? 'Unavailable'
+                    : '${jobs.where((job) => !job.status.isTerminal).length}',
               ),
               _DiagnosticRow(
                 'Failed jobs',
-                '${jobs.where((job) => job.lastErrorType != null).length}',
+                jobs == null
+                    ? 'Unavailable'
+                    : '${jobs.where((job) => job.lastErrorType != null).length}',
               ),
               _DiagnosticRow(
                 'Relay',
@@ -2045,38 +2050,17 @@ Future<void> _exportDiagnostics(
   BuildContext context,
   WidgetRef ref,
   AppSettings settings,
-  List<SyncJob> jobs,
+  List<SyncJob>? jobs,
 ) async {
+  final database = ref.read(databaseProvider);
   final info = await PackageInfo.fromPlatform();
-  final output = {
-    'application': 'ClassSync',
-    'version': info.version,
-    'platform': Platform.operatingSystem,
-    'generatedAt': DateTime.now().toUtc().toIso8601String(),
-    'database': {'status': 'ready', 'schemaVersion': 8},
-    'queueEntries': jobs.length,
-    'pollingMinutes': settings.pollingMinutes,
-    'overlapHours': settings.overlapHours,
-    'relayConfigured': settings.relayBaseUrl != null,
-    'notionSubjectsMapped': settings.notionSubjectsDataSourceId != null,
-    'notionSummariesMapped': settings.notionSummariesDataSourceId != null,
-    'jobs': jobs
-        .take(100)
-        .map(
-          (job) => {
-            'id': job.id,
-            'status': job.status.wireName,
-            'sourceType': job.sourceType,
-            'attemptCount': job.attemptCount,
-            'lastErrorType': job.lastErrorType,
-            'lastErrorMessage': job.lastErrorMessage,
-            'updatedAt': job.updatedAt.toUtc().toIso8601String(),
-          },
-        )
-        .toList(),
-  };
-  final redacted = SecretRedactor.redact(
-    const JsonEncoder.withIndent('  ').convert(output),
+  final redacted = await buildDiagnosticsExport(
+    database: database,
+    settings: settings,
+    jobs: jobs,
+    version: info.version,
+    platform: Platform.operatingSystem,
+    generatedAt: DateTime.now(),
   );
   final savedUri = await FilePicker.saveFile(
     dialogTitle: 'Export ClassSync diagnostics',

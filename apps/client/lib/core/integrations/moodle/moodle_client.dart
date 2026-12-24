@@ -1,9 +1,11 @@
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
+import 'package:crypto/crypto.dart';
 import 'package:html/parser.dart' as html_parser;
 
 import '../../../domain/academic/academic_hub_models.dart';
+import '../../../domain/academic/academic_user_intent.dart';
 import '../bounded_response.dart';
 import '../integration_exception.dart';
 
@@ -76,6 +78,75 @@ class MoodleAssignmentMark {
   }
 }
 
+/// Process-local source evidence obtained from the authenticated site-info
+/// and complete enrolled-course response, never from a cached course title,
+/// username or display name. No provider identity or token is serialized.
+class MoodleVerifiedEnrollment {
+  MoodleVerifiedEnrollment._({
+    required String token,
+    required String userId,
+    required Iterable<MoodleCourse> courses,
+    required Iterable<MoodleAssignment> assignments,
+  }) : _tokenFingerprint = sha256.convert(utf8.encode(token)).toString(),
+       _userId = userId,
+       _courses = Set.unmodifiable(courses.map((course) => course.externalId)),
+       _assignments = Map.unmodifiable({
+         for (final assignment in assignments)
+           (assignment.courseId, assignment.externalId): assignment.moduleId,
+       });
+  final String _tokenFingerprint, _userId;
+  final Set<String> _courses;
+  final Map<(String, String), String?> _assignments;
+  static final _site = Uri.parse('https://moodle.isep.ipp.pt');
+
+  bool matchesToken(String? currentToken) =>
+      currentToken != null &&
+      currentToken.isNotEmpty &&
+      sha256.convert(utf8.encode(currentToken)).toString() == _tokenFingerprint;
+
+  AcademicScopedTarget? courseTarget({
+    required AcademicOverlayIdentity account,
+    required String? currentToken,
+    required String courseId,
+  }) {
+    if (!matchesToken(currentToken) || !_courses.contains(courseId)) {
+      return null;
+    }
+    return account.moodleCourse(
+      site: _site,
+      verifiedUserId: _userId,
+      courseId: courseId,
+    );
+  }
+
+  AcademicScopedTarget? assignmentTarget({
+    required AcademicOverlayIdentity account,
+    required String? currentToken,
+    required String courseId,
+    required String assignmentId,
+    String? moduleId,
+  }) {
+    final pair = (courseId, assignmentId);
+    if (!matchesToken(currentToken) ||
+        !_courses.contains(courseId) ||
+        !_assignments.containsKey(pair)) {
+      return null;
+    }
+    final verifiedModule = _assignments[pair];
+    if (verifiedModule != null &&
+        moduleId != null &&
+        verifiedModule != moduleId) {
+      return null;
+    }
+    return account.moodleAssignment(
+      site: _site,
+      verifiedUserId: _userId,
+      courseId: courseId,
+      assignmentId: assignmentId,
+    );
+  }
+}
+
 class MoodleSyncBundle {
   const MoodleSyncBundle({
     required this.courses,
@@ -85,6 +156,7 @@ class MoodleSyncBundle {
     this.assignmentsVerified = true,
     this.assignmentSnapshotComplete = false,
     this.authenticationFailure,
+    this.verifiedEnrollment,
   });
 
   final List<MoodleCourse> courses;
@@ -97,6 +169,10 @@ class MoodleSyncBundle {
   /// Optional grade/submission evidence may be unavailable.
   final bool assignmentSnapshotComplete;
   final IntegrationException? authenticationFailure;
+
+  /// Optional in synthetic/legacy adapters. Never accept a cache-only bundle
+  /// as evidence of a scoped user choice.
+  final MoodleVerifiedEnrollment? verifiedEnrollment;
 }
 
 class MoodleClient {
@@ -251,11 +327,17 @@ class MoodleClient {
     final courses = decodeCourses(coursesJson, baseUrl: _dio.options.baseUrl);
     await onCourses?.call(courses);
     if (courses.isEmpty) {
-      return const MoodleSyncBundle(
-        courses: [],
-        assignments: [],
-        announcements: [],
+      return MoodleSyncBundle(
+        courses: const [],
+        assignments: const [],
+        announcements: const [],
         assignmentSnapshotComplete: true,
+        verifiedEnrollment: MoodleVerifiedEnrollment._(
+          token: token,
+          userId: userId.toString(),
+          courses: courses,
+          assignments: const [],
+        ),
       );
     }
     final ids = courses.map((course) => int.parse(course.externalId)).toList();
@@ -456,6 +538,16 @@ class MoodleClient {
       assignmentsVerified: assignmentsVerified,
       assignmentSnapshotComplete: assignmentsVerified,
       authenticationFailure: authenticationFailure,
+      verifiedEnrollment: authenticationFailure == null
+          ? MoodleVerifiedEnrollment._(
+              token: token,
+              userId: userId.toString(),
+              courses: courses,
+              assignments: assignmentsVerified
+                  ? assignmentsWithStatus
+                  : const [],
+            )
+          : null,
     );
 
     const modern = 'mod_forum_get_forum_discussions';

@@ -8,6 +8,8 @@ import '../../domain/academic/academic_models.dart';
 import '../../domain/academic/portal_record_validation.dart';
 import '../database/classsync_database.dart';
 import 'academic_account_guard.dart';
+import 'moodle_intent_scope.dart';
+import 'portal_intent_scope.dart';
 import '../integrations/integration_exception.dart';
 import '../integrations/moodle/moodle_client.dart';
 import '../integrations/portal/isep_portal_client.dart';
@@ -60,6 +62,27 @@ class AcademicSyncService implements AcademicHubActions {
   final Future<void> Function(Duration) _delay;
   String? _sessionOwner;
   DateTime? _sessionEpoch;
+  MoodleIntentScope? _moodleIntentScope;
+  PortalIntentScope? _portalIntentScope;
+  PortalIntentScope? get portalIntentScope => _portalIntentScope;
+
+  void _invalidatePortalIntentScope() {
+    _portalIntentScope?.invalidate();
+    _portalIntentScope = null;
+    if (_portal case final IsepPortalClient client) {
+      client.invalidateExamProof();
+    }
+  }
+
+  /// The scope is absent until a complete authenticated feed was saved.
+  /// Preview code can use it for an exact local source binding; no upload or
+  /// provider cache effect is performed by collecting this proof.
+  MoodleIntentScope? get moodleIntentScope => _moodleIntentScope;
+  void _invalidateMoodleIntentScope() {
+    _moodleIntentScope?.invalidate();
+    _moodleIntentScope = null;
+  }
+
   bool _portalRefused = false;
   DateTime? _lastRecovery;
   DateTime? focusedWeek;
@@ -97,7 +120,10 @@ class AcademicSyncService implements AcademicHubActions {
               'portal_guest_session',
               'portal_login_incomplete',
             }.contains(error.code);
-        if (portal && auth) _portalRefused = true;
+        if (portal && auth) {
+          _portalRefused = true;
+          _invalidatePortalIntentScope();
+        }
         final wait = error.retryAfter ?? const Duration(milliseconds: 450);
         if (auth ||
             !error.retryable ||
@@ -139,6 +165,7 @@ class AcademicSyncService implements AcademicHubActions {
   @override
   Future<void> connectPortal({required String username, String? password}) =>
       AcademicAccountGuard.exclusive(() async {
+        _invalidatePortalIntentScope();
         _sessionOwner = null;
         final cleanUsername = username.trim();
         final previous = await readPortalUsername();
@@ -180,6 +207,7 @@ class AcademicSyncService implements AcademicHubActions {
     required String username,
     required String password,
   }) => AcademicAccountGuard.exclusive(() async {
+    _invalidateMoodleIntentScope();
     if (password.isEmpty && username.trim() != await readPortalUsername()) {
       throw const AcademicActionFailure(
         'Enter the password for this Moodle account.',
@@ -223,7 +251,11 @@ class AcademicSyncService implements AcademicHubActions {
   final _updates = StreamController<AcademicRefreshState>.broadcast();
   AcademicRefreshState refreshState = const AcademicRefreshState();
   Stream<AcademicRefreshState> get refreshUpdates => _updates.stream;
-  void dispose() => _updates.close();
+  void dispose() {
+    _invalidatePortalIntentScope();
+    _invalidateMoodleIntentScope();
+    _updates.close();
+  }
 
   void _report({
     bool running = true,
@@ -339,6 +371,8 @@ class AcademicSyncService implements AcademicHubActions {
     required bool reconnect,
   }) async {
     if (!(await _database.readSettings()).academicIntegrationsEnabled) {
+      _invalidatePortalIntentScope();
+      _invalidateMoodleIntentScope();
       await cancelImportedReminders();
       _report(running: false, errors: const []);
       return const AcademicSyncResult(saved: 0, sources: {}, errors: []);
@@ -663,6 +697,8 @@ class AcademicSyncService implements AcademicHubActions {
         }
       },
       'exams': () async {
+        _invalidatePortalIntentScope();
+        final evalEpoch = await _database.readCursor('account_epoch_academic');
         final evaluations = <EvaluationEvent>[];
         final registrations = <ExamRegistration>[];
         var evaluationsVerified = false;
@@ -748,6 +784,26 @@ class AcademicSyncService implements AcademicHubActions {
             );
           }
           saved += records.length;
+          // Individual verified edition receipts are safe even when the
+          // overall calendar is partial. All unidentified rows stay local.
+          if (!_portalRefused && _portal is IsepPortalClient) {
+            final feed = _portal.verifiedExamFeed;
+            if (feed != null &&
+                feed.matchesCredentials(credentials) &&
+                await _credentials.read(CredentialKey.portalUsername) ==
+                    credentials.username &&
+                await _credentials.read(CredentialKey.portalPassword) ==
+                    credentials.password &&
+                await _database.readCursor('account_epoch_academic') ==
+                    evalEpoch) {
+              _portalIntentScope = PortalIntentScope(
+                database: _database,
+                credentials: _credentials,
+                feed: feed,
+                accountEpoch: evalEpoch,
+              );
+            }
+          }
         }
         if (registrationsVerified || registrationsPartial) {
           final previousRegistrations = await _database.readAcademicRecords(
@@ -1473,6 +1529,7 @@ class AcademicSyncService implements AcademicHubActions {
       }
     }
     _report(stage: 'Connecting to Portal', errors: errors);
+    _invalidatePortalIntentScope();
     _portalRefused = false;
     final epoch = await _database.readCursor('account_epoch_academic');
     try {
@@ -1561,6 +1618,8 @@ class AcademicSyncService implements AcademicHubActions {
   }
 
   Future<int> _syncMoodle(String token, List<AcademicSubject> subjects) async {
+    _invalidateMoodleIntentScope();
+    final scopeEpoch = await _database.readCursor('account_epoch_academic');
     final syncStarted = DateTime.now().toUtc();
     final since = await _database.readCursor('moodle_academic');
     final lastAnnouncementCheck = await _database.readCursor(
@@ -1785,33 +1844,54 @@ class AcademicSyncService implements AcademicHubActions {
     }
     if (bundle.authenticationFailure case final auth?) throw auth;
     await _database.saveCursor('moodle_academic', syncStarted);
+    final verified = bundle.verifiedEnrollment;
+    if (verified != null &&
+        await _database.readCursor('account_epoch_academic') == scopeEpoch &&
+        verified.matchesToken(
+          await _credentials.read(CredentialKey.moodleToken),
+        )) {
+      _moodleIntentScope = MoodleIntentScope(
+        database: _database,
+        credentials: _credentials,
+        enrollment: verified,
+        accountEpoch: scopeEpoch,
+      );
+    }
     return courseRecords.length +
         evaluationRecords.length +
         announcementRecords.length;
   }
 
   @override
-  Future<void> addManualEvaluation(EvaluationEvent event) => _database
-      .upsertAcademicRecord(_evaluationRecord(event, AcademicSource.manual));
+  Future<void> addManualEvaluation(EvaluationEvent event) =>
+      _database.transaction(() async {
+        await _database.guardLegacyManualAcademicWrite();
+        await _database.upsertAcademicRecord(
+          _evaluationRecord(event, AcademicSource.manual),
+        );
+      });
 
   @override
   Future<void> addManualGrade(GradeComponent component) =>
-      _database.upsertAcademicRecord(
-        AcademicRecord(
-          key: AcademicRecord.keyFor(
-            AcademicSource.manual,
-            AcademicRecordKind.grade,
-            component.externalId,
+      _database.transaction(() async {
+        await _database.guardLegacyManualAcademicWrite();
+        await _database.upsertAcademicRecord(
+          AcademicRecord(
+            key: AcademicRecord.keyFor(
+              AcademicSource.manual,
+              AcademicRecordKind.grade,
+              component.externalId,
+            ),
+            source: AcademicSource.manual,
+            kind: AcademicRecordKind.grade,
+            externalId: component.externalId,
+            title: '${component.subjectName} · ${component.name}',
+            subjectId: component.subjectId,
+            payload: component.toJson(),
+            syncedAt: DateTime.now().toUtc(),
           ),
-          source: AcademicSource.manual,
-          kind: AcademicRecordKind.grade,
-          externalId: component.externalId,
-          title: '${component.subjectName} · ${component.name}',
-          subjectId: component.subjectId,
-          payload: component.toJson(),
-          syncedAt: DateTime.now().toUtc(),
-        ),
-      );
+        );
+      });
 
   @override
   Future<void> confirmFormula(AcademicRecord record) async {
@@ -1881,21 +1961,24 @@ class AcademicSyncService implements AcademicHubActions {
 
   @override
   Future<void> setAcademicUpdateNotifications(String source, bool enabled) =>
-      _database.upsertAcademicRecord(
-        AcademicRecord(
-          key: AcademicRecord.keyFor(
-            AcademicSource.manual,
-            AcademicRecordKind.reminderPreference,
-            'updates:$source',
+      _database.transaction(() async {
+        await _database.guardLegacyManualAcademicWrite();
+        await _database.upsertAcademicRecord(
+          AcademicRecord(
+            key: AcademicRecord.keyFor(
+              AcademicSource.manual,
+              AcademicRecordKind.reminderPreference,
+              'updates:$source',
+            ),
+            source: AcademicSource.manual,
+            kind: AcademicRecordKind.reminderPreference,
+            externalId: 'updates:$source',
+            title: '$source update notifications',
+            payload: {'source': source, 'enabled': enabled},
+            syncedAt: DateTime.now().toUtc(),
           ),
-          source: AcademicSource.manual,
-          kind: AcademicRecordKind.reminderPreference,
-          externalId: 'updates:$source',
-          title: '$source update notifications',
-          payload: {'source': source, 'enabled': enabled},
-          syncedAt: DateTime.now().toUtc(),
-        ),
-      );
+        );
+      });
 
   Future<bool> _academicNotificationEnabled(String source) async {
     final record = await _database.readAcademicRecord(
@@ -1916,21 +1999,24 @@ class AcademicSyncService implements AcademicHubActions {
       AcademicRecordKind.reminderPreference,
       normalized,
     );
-    if (minutes == null) {
-      await _database.deleteAcademicRecord(key);
-    } else {
-      await _database.upsertAcademicRecord(
-        AcademicRecord(
-          key: key,
-          source: AcademicSource.manual,
-          kind: AcademicRecordKind.reminderPreference,
-          externalId: normalized,
-          title: type,
-          payload: {'type': type, 'minutes': minutes},
-          syncedAt: DateTime.now().toUtc(),
-        ),
-      );
-    }
+    await _database.transaction(() async {
+      await _database.guardLegacyManualAcademicWrite();
+      if (minutes == null) {
+        await _database.deleteAcademicRecord(key);
+      } else {
+        await _database.upsertAcademicRecord(
+          AcademicRecord(
+            key: key,
+            source: AcademicSource.manual,
+            kind: AcademicRecordKind.reminderPreference,
+            externalId: normalized,
+            title: type,
+            payload: {'type': type, 'minutes': minutes},
+            syncedAt: DateTime.now().toUtc(),
+          ),
+        );
+      }
+    });
     final records = await _database.readAcademicRecords(
       kind: AcademicRecordKind.evaluation,
     );
@@ -1986,20 +2072,25 @@ class AcademicSyncService implements AcademicHubActions {
       reminderMinutes: minutes,
       clearReminder: minutes == null,
     );
-    await _database.upsertAcademicRecord(
-      AcademicRecord(
-        key: record.key,
-        source: record.source,
-        kind: record.kind,
-        externalId: record.externalId,
-        title: record.title,
-        subjectId: record.subjectId,
-        startsAt: record.startsAt,
-        endsAt: record.endsAt,
-        payload: {...record.payload, ...updated.toJson()},
-        syncedAt: DateTime.now().toUtc(),
-      ),
-    );
+    await _database.transaction(() async {
+      if (record.source == AcademicSource.manual) {
+        await _database.guardLegacyManualAcademicWrite();
+      }
+      await _database.upsertAcademicRecord(
+        AcademicRecord(
+          key: record.key,
+          source: record.source,
+          kind: record.kind,
+          externalId: record.externalId,
+          title: record.title,
+          subjectId: record.subjectId,
+          startsAt: record.startsAt,
+          endsAt: record.endsAt,
+          payload: {...record.payload, ...updated.toJson()},
+          syncedAt: DateTime.now().toUtc(),
+        ),
+      );
+    });
     if (minutes != null) await _notifications.requestPermissions();
     await _scheduleReminder(record.key, updated);
   }

@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:collection/collection.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../core/providers.dart';
 import '../../domain/academic/academic_hub_actions.dart';
@@ -18,6 +19,8 @@ import '../../core/academic/academic_sync_service.dart';
 import '../../core/integrations/portal/portal_edition_exam_calendar.dart';
 import '../shared/page_frame.dart';
 import 'academic_connections_dialog.dart';
+
+import 'manual_academic_workspace_panel.dart';
 
 part 'academic_reading.dart';
 
@@ -105,6 +108,7 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final manualPreview = ref.watch(manualAcademicSyncPreviewProvider);
     final settingsValue = ref.watch(settingsProvider);
     final integrationsEnabled =
         settingsValue.valueOrNull?.academicIntegrationsEnabled ?? false;
@@ -184,6 +188,18 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
                     'Connect ISEP to see your timetable and grades. Local tasks still work offline.',
               ),
               const SizedBox(height: 12),
+            ],
+            if (manualPreview) ...[
+              ManualAcademicWorkspacePanel(
+                controller: ref.watch(
+                  manualAcademicWorkspaceControllerProvider,
+                ),
+                subjects:
+                    ref.watch(activeSubjectsProvider).valueOrNull ?? const [],
+                notificationsEnabled:
+                    settingsValue.valueOrNull?.notificationsEnabled,
+              ),
+              const SizedBox(height: 8),
             ],
             _AcademicSectionNavigation(
               selected: _section,
@@ -1336,6 +1352,7 @@ class _UpdatesSection extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final preview = ref.watch(manualAcademicSyncPreviewProvider);
     final notices =
         records
             .where((item) => item.kind == AcademicRecordKind.portalNotification)
@@ -1364,24 +1381,28 @@ class _UpdatesSection extends ConsumerWidget {
             children: [
               SwitchListTile.adaptive(
                 value: updateEnabled('portalNotification'),
-                onChanged: (value) => ref
-                    .read(academicHubActionsProvider)
-                    .setAcademicUpdateNotifications(
-                      'portalNotification',
-                      value,
-                    ),
+                onChanged: preview
+                    ? null
+                    : (value) => ref
+                          .read(academicHubActionsProvider)
+                          .setAcademicUpdateNotifications(
+                            'portalNotification',
+                            value,
+                          ),
                 title: const Text('Portal notice alerts'),
                 subtitle: const Text('New official electronic notices'),
               ),
               const Divider(height: 1),
               SwitchListTile.adaptive(
                 value: updateEnabled('moodleAnnouncement'),
-                onChanged: (value) => ref
-                    .read(academicHubActionsProvider)
-                    .setAcademicUpdateNotifications(
-                      'moodleAnnouncement',
-                      value,
-                    ),
+                onChanged: preview
+                    ? null
+                    : (value) => ref
+                          .read(academicHubActionsProvider)
+                          .setAcademicUpdateNotifications(
+                            'moodleAnnouncement',
+                            value,
+                          ),
                 title: const Text('Moodle announcement alerts'),
                 subtitle: const Text('Stored independently from Portal alerts'),
               ),
@@ -2190,6 +2211,7 @@ class _EvaluationSection extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final manualPreview = ref.watch(manualAcademicSyncPreviewProvider);
     final eventRecords = coalescePortalExamCopies(records, records)
         .where(
           (item) =>
@@ -2221,18 +2243,20 @@ class _EvaluationSection extends ConsumerWidget {
             spacing: 8,
             runSpacing: 8,
             children: [
-              OutlinedButton.icon(
-                onPressed: events.isEmpty
-                    ? null
-                    : () => _setTypeReminder(context, ref, events),
-                icon: const Icon(Icons.notifications_active_outlined),
-                label: const Text('Reminder defaults'),
-              ),
-              OutlinedButton.icon(
-                onPressed: () => _addEvaluation(context, ref),
-                icon: const Icon(Icons.add_rounded),
-                label: const Text('Manual evaluation'),
-              ),
+              if (!manualPreview)
+                OutlinedButton.icon(
+                  onPressed: events.isEmpty
+                      ? null
+                      : () => _setTypeReminder(context, ref, events),
+                  icon: const Icon(Icons.notifications_active_outlined),
+                  label: const Text('Reminder defaults'),
+                ),
+              if (!manualPreview)
+                OutlinedButton.icon(
+                  onPressed: () => _addEvaluation(context, ref),
+                  icon: const Icon(Icons.add_rounded),
+                  label: const Text('Manual evaluation'),
+                ),
             ],
           ),
         ),
@@ -2263,50 +2287,68 @@ class _EvaluationSection extends ConsumerWidget {
                     onOpen: (url) => unawaited(
                       ref.read(academicHubActionsProvider).openSource(url),
                     ),
-                    onReminder: (minutes) {
-                      final source = events[index].provenance.first;
-                      final record =
-                          eventRecords
-                              .where(
-                                (item) =>
-                                    item.externalId ==
-                                        events[index].externalId &&
-                                    item.source == source.source,
-                              )
-                              .firstOrNull ??
-                          eventRecords
-                              .where(
-                                (item) =>
-                                    item.source == source.source &&
-                                    item.externalId == source.externalId,
-                              )
-                              .firstOrNull;
-                      if (record != null) {
-                        final actions = ref.read(academicHubActionsProvider);
-                        final ids = events[index].provenance
-                            .where((p) => p.source == AcademicSource.portal)
-                            .map((p) => p.externalId)
-                            .toSet();
-                        // A pre-upgrade cache may still hold both physical rows. Keep
-                        // only the canonical reminder active, including when switching it off.
-                        unawaited(() async {
-                          if (record.source == AcademicSource.portal &&
-                              ids.length > 1) {
-                            for (final old in records.where(
-                              (item) =>
-                                  item.source == AcademicSource.portal &&
-                                  item.kind == AcademicRecordKind.evaluation &&
-                                  item.key != record.key &&
-                                  ids.contains(item.externalId) &&
-                                  item.payload['reminderMinutes'] != null,
-                            )) {
-                              await actions.setEvaluationReminder(old, null);
+                    onReminder:
+                        events[index].provenance.isEmpty ||
+                            (manualPreview &&
+                                events[index].provenance.any(
+                                  (p) => p.source == AcademicSource.manual,
+                                ))
+                        ? null
+                        : (minutes) {
+                            final source = events[index].provenance.first;
+                            final record =
+                                eventRecords
+                                    .where(
+                                      (item) =>
+                                          item.externalId ==
+                                              events[index].externalId &&
+                                          item.source == source.source,
+                                    )
+                                    .firstOrNull ??
+                                eventRecords
+                                    .where(
+                                      (item) =>
+                                          item.source == source.source &&
+                                          item.externalId == source.externalId,
+                                    )
+                                    .firstOrNull;
+                            if (record != null) {
+                              final actions = ref.read(
+                                academicHubActionsProvider,
+                              );
+                              final ids = events[index].provenance
+                                  .where(
+                                    (p) => p.source == AcademicSource.portal,
+                                  )
+                                  .map((p) => p.externalId)
+                                  .toSet();
+                              // A pre-upgrade cache may still hold both physical rows. Keep
+                              // only the canonical reminder active, including when switching it off.
+                              unawaited(() async {
+                                if (record.source == AcademicSource.portal &&
+                                    ids.length > 1) {
+                                  for (final old in records.where(
+                                    (item) =>
+                                        item.source == AcademicSource.portal &&
+                                        item.kind ==
+                                            AcademicRecordKind.evaluation &&
+                                        item.key != record.key &&
+                                        ids.contains(item.externalId) &&
+                                        item.payload['reminderMinutes'] != null,
+                                  )) {
+                                    await actions.setEvaluationReminder(
+                                      old,
+                                      null,
+                                    );
+                                  }
+                                }
+                                await actions.setEvaluationReminder(
+                                  record,
+                                  minutes,
+                                );
+                              }());
                             }
-                          }
-                          await actions.setEvaluationReminder(record, minutes);
-                        }());
-                      }
-                    },
+                          },
                   ),
                   if (index < events.length - 1) const Divider(),
                 ],
@@ -2510,7 +2552,7 @@ class _EvaluationSection extends ConsumerWidget {
                   time.hour,
                   time.minute,
                 );
-                final id = 'manual-${DateTime.now().microsecondsSinceEpoch}';
+                final id = 'manual-${const Uuid().v4()}';
                 await ref
                     .read(academicHubActionsProvider)
                     .addManualEvaluation(
@@ -2611,7 +2653,7 @@ class _EvaluationTile extends StatelessWidget {
     required this.onOpen,
   });
   final EvaluationEvent event;
-  final ValueChanged<int?> onReminder;
+  final ValueChanged<int?>? onReminder;
   final ValueChanged<String> onOpen;
 
   @override
@@ -2728,21 +2770,23 @@ class _EvaluationTile extends StatelessWidget {
           onOpen(url);
         }
       },
-      trailing: PopupMenuButton<int>(
-        tooltip: 'Reminder',
-        icon: Icon(
-          event.reminderMinutes == null
-              ? Icons.notifications_none_rounded
-              : Icons.notifications_active_rounded,
-        ),
-        onSelected: (value) => onReminder(value < 0 ? null : value),
-        itemBuilder: (context) => const [
-          PopupMenuItem(value: 60, child: Text('1 hour before')),
-          PopupMenuItem(value: 1440, child: Text('1 day before')),
-          PopupMenuItem(value: 10080, child: Text('1 week before')),
-          PopupMenuItem(value: -1, child: Text('Off')),
-        ],
-      ),
+      trailing: onReminder == null
+          ? null
+          : PopupMenuButton<int>(
+              tooltip: 'Reminder',
+              icon: Icon(
+                event.reminderMinutes == null
+                    ? Icons.notifications_none_rounded
+                    : Icons.notifications_active_rounded,
+              ),
+              onSelected: (value) => onReminder!(value < 0 ? null : value),
+              itemBuilder: (context) => const [
+                PopupMenuItem(value: 60, child: Text('1 hour before')),
+                PopupMenuItem(value: 1440, child: Text('1 day before')),
+                PopupMenuItem(value: 10080, child: Text('1 week before')),
+                PopupMenuItem(value: -1, child: Text('Off')),
+              ],
+            ),
     );
   }
 }
@@ -2754,6 +2798,7 @@ class _GradesSection extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final manualPreview = ref.watch(manualAcademicSyncPreviewProvider);
     final rawGrades = records
         .where(
           (item) =>
@@ -2920,7 +2965,9 @@ class _GradesSection extends ConsumerWidget {
                 style: Theme.of(context).textTheme.titleMedium,
               ),
             ),
-            if (subjects.isNotEmpty || history.isNotEmpty || changes.isNotEmpty)
+            if ((!manualPreview && subjects.isNotEmpty) ||
+                history.isNotEmpty ||
+                changes.isNotEmpty)
               PopupMenuButton<String>(
                 tooltip: 'Grade options',
                 onSelected: (choice) {
@@ -3015,7 +3062,7 @@ class _GradesSection extends ConsumerWidget {
                       value: 'changes',
                       child: Text('Official grade changes'),
                     ),
-                  if (subjects.isNotEmpty)
+                  if (!manualPreview && subjects.isNotEmpty)
                     const PopupMenuItem(
                       value: 'manual',
                       child: Text('Add assessment weight'),
@@ -3149,8 +3196,7 @@ class _GradesSection extends ConsumerWidget {
                   .read(academicHubActionsProvider)
                   .addManualGrade(
                     GradeComponent(
-                      externalId:
-                          'manual-${DateTime.now().microsecondsSinceEpoch}',
+                      externalId: 'manual-${const Uuid().v4()}',
                       subjectName: subject.name,
                       subjectId: subject.notionId,
                       name: name.text.trim(),

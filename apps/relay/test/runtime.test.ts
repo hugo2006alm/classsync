@@ -89,6 +89,92 @@ describe("real Worker and D1", () => {
     expect(await db.prepare("SELECT account_id FROM relay_devices WHERE push_token = ?").bind("account-owned-push-token-00000000000000").first("account_id")).toBe(first["x-classsync-account-id"]);
   });
 
+  it("isolates academic snapshots from legacy configuration and jobs", async () => {
+    const create = async () => {
+      const response = await request("/accounts", {
+        method: "POST", headers: { authorization: `Bearer ${bootstrap}` },
+      });
+      expect(response.status).toBe(201);
+      const account = await response.json() as { accountId: string; authSecret: string };
+      return { authorization: `Bearer ${account.authSecret}`, "x-classsync-account-id": account.accountId,
+        "x-classsync-device-id": "academic-device-one", "content-type": "application/json" };
+    };
+    const first = await create();
+    const otherDevice = { ...first, "x-classsync-device-id": "academic-device-two" };
+    const second = await create();
+    const read = (scope: string, accountHeaders = first) => request(`/account/sync/${scope}`, { headers: accountHeaders });
+    const write = (scope: string, baseRevision: number, ciphertext: string, accountHeaders = first) => request(`/account/sync/${scope}`, {
+      method: "PUT", headers: accountHeaders,
+      body: JSON.stringify({ baseRevision, ciphertext, nonce: "test", schemaVersion: 1 }),
+    });
+    expect(await (await read("academic")).json()).toEqual({ revision: 0 });
+    // Existing clients keep writing their own legacy scopes; this cannot replace the academic record.
+    expect((await write("config", 0, "config-v1")).status).toBe(200);
+    expect((await write("jobs", 0, "jobs-v1")).status).toBe(200);
+    const outcomes = await Promise.all([
+      write("academic", 0, "academic-one"),
+      write("academic", 0, "academic-two", otherDevice),
+    ]);
+    expect(outcomes.map((item) => item.status).sort()).toEqual([200, 409]);
+    const initial = await (await read("academic", otherDevice)).json() as { revision: number; ciphertext: string };
+    expect(initial.revision).toBe(1);
+    expect(["academic-one", "academic-two"]).toContain(initial.ciphertext);
+    expect((await write("jobs", 1, "jobs-v2")).status).toBe(200);
+    expect((await write("config", 1, "config-v2")).status).toBe(200);
+    expect((await read("academic")).status).toBe(200);
+    expect(await (await read("academic")).json()).toMatchObject(initial);
+    expect((await write("academic", 0, "stale")).status).toBe(409);
+    expect((await write("academic", 1, "academic-merged", otherDevice)).status).toBe(200);
+    expect(await (await read("academic")).json()).toMatchObject({ revision: 2, ciphertext: "academic-merged" });
+    expect(await (await read("jobs")).json()).toMatchObject({ revision: 2, ciphertext: "jobs-v2" });
+    expect(await (await read("config")).json()).toMatchObject({ revision: 2, ciphertext: "config-v2" });
+    expect(await (await read("academic", second)).json()).toEqual({ revision: 0 });
+    const impersonation = { ...second, "x-classsync-account-id": first["x-classsync-account-id"] };
+    expect((await read("academic", impersonation)).status).toBe(401);
+    expect((await write("academic", 2, "cross-account-write", impersonation)).status).toBe(401);
+    expect((await write("academic", 2, "x".repeat(700 * 1024 + 1))).status).toBe(400);
+    expect((await read("unknown-scope")).status).toBe(400);
+    expect(await (await read("academic")).json()).toMatchObject({ revision: 2, ciphertext: "academic-merged" });
+  });
+
+  it("keeps academic schema version monotonic while legacy scope semantics are unchanged", async () => {
+    const response = await request("/accounts", {
+      method: "POST", headers: { authorization: `Bearer ${bootstrap}` },
+    });
+    expect(response.status).toBe(201);
+    const account = await response.json() as { accountId: string; authSecret: string };
+    const headers = { authorization: `Bearer ${account.authSecret}`,
+      "x-classsync-account-id": account.accountId, "x-classsync-device-id": "schema-test-a",
+      "content-type": "application/json" };
+    const write = (scope: string, revision: number, version: number, ciphertext: string) => request(`/account/sync/${scope}`, {
+      method: "PUT", headers,
+      body: JSON.stringify({ baseRevision: revision, schemaVersion: version, ciphertext, nonce: "opaque" }),
+    });
+    const read = () => request("/account/sync/academic", { headers });
+    const empty = await read();
+    expect(empty.headers.get("x-classsync-academic-max-schema")).toBe("2");
+    expect(await empty.json()).toEqual({revision:0});
+    expect((await request("/account/sync/config", {headers})).headers.get("x-classsync-academic-max-schema")).toBeNull();
+    expect((await write("academic",0,1,"opaque-v1")).status).toBe(200);
+    expect((await write("academic",1,2,"opaque-v2")).status).toBe(200);
+    expect(await (await read()).json()).toMatchObject({revision:2,schema_version:2,ciphertext:"opaque-v2"});
+    const rejected = await write("academic",2,1,"downgrade-at-valid-revision");
+    expect(rejected.status).toBe(412);
+    expect(await rejected.json()).toMatchObject({error:"academic_schema_downgrade",revision:2,schema_version:2});
+    expect((await write("academic",1,1,"stale-v1")).status).toBe(409);
+    expect(await (await read()).json()).toMatchObject({revision:2,schema_version:2,ciphertext:"opaque-v2"});
+    expect((await write("academic",2,2,"next-v2")).status).toBe(200);
+    expect((await write("config",0,4,"legacy-config")).status).toBe(200);
+    expect((await write("config",1,3,"legacy-client")).status).toBe(200);
+    expect((await write("jobs",0,2,"legacy-jobs")).status).toBe(200);
+    expect((await write("jobs",1,1,"legacy-client")).status).toBe(200);
+    expect(await (await read()).json()).toMatchObject({revision:3,schema_version:2,ciphertext:"next-v2"});
+    expect((await write("academic",3,0,"invalid")).status).toBe(400);
+    expect((await write("academic",3,3,"future-unsupported")).status).toBe(400);
+    expect((await write("academic",Number.MAX_SAFE_INTEGER,2,"invalid-revision")).status).toBe(400);
+    expect(await (await read()).json()).toMatchObject({revision:3,schema_version:2,ciphertext:"next-v2"});
+  });
+
   it("records signed account webhook tests for source status", async () => {
     const created = await request("/accounts", {
       method: "POST",

@@ -53,7 +53,7 @@ void main() {
           title: 'Saved lecture',
           meetingDate: DateTime.utc(2026),
         );
-        // Recreate the complete previous schema by removing the v9/v10/v11 columns.
+        // Recreate the complete v8 schema by removing later columns and table.
         await upgraded.customStatement(
           'ALTER TABLE sync_jobs DROP COLUMN publication_attempt_source',
         );
@@ -62,6 +62,9 @@ void main() {
         );
         await upgraded.customStatement(
           'ALTER TABLE settings_records DROP COLUMN start_minimized',
+        );
+        await upgraded.customStatement(
+          'DROP TABLE academic_snapshot_checkpoints',
         );
         await upgraded.customStatement('PRAGMA user_version = 8');
         await upgraded.close();
@@ -118,6 +121,7 @@ void main() {
         await db.customStatement(
           'ALTER TABLE sync_jobs DROP COLUMN summary_replacement_json',
         );
+        await db.customStatement('DROP TABLE academic_snapshot_checkpoints');
         await db.customStatement('PRAGMA user_version=9');
         await db.close();
         db = ClassSyncDatabase(NativeDatabase(file));
@@ -169,6 +173,7 @@ void main() {
         await db.customStatement(
           'ALTER TABLE sync_jobs DROP COLUMN publication_attempt_source',
         );
+        await db.customStatement('DROP TABLE academic_snapshot_checkpoints');
         await db.customStatement('PRAGMA user_version=10');
         await db.close();
         db = ClassSyncDatabase(NativeDatabase(file));
