@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import worker from "../src/entrypoint";
 import { boundedBody } from "../src/http";
 import type { Env } from "../src/types";
+import { incompleteChunkedRequest } from "./support/incomplete_chunked_request";
 
 const limit = 4096;
 const bootstrap = "synthetic-registration-bootstrap-0000000000";
@@ -202,6 +203,7 @@ describe("registration boundaries with bundled Worker and real isolated D1", () 
         }
         const beforeAccounts = await count("sync_accounts");
         const beforeInvites = await count("registration_invites");
+        const url = await runtime.ready;
         for (const path of paths) {
           const headers = credentials(mode, path, invite);
           const declared = await request(path, {
@@ -209,12 +211,19 @@ describe("registration boundaries with bundled Worker and real isolated D1", () 
           });
           expect(declared.status).toBe(413);
           expect(await declared.json()).toEqual({ error: "payload_too_large" });
-          const stream = chunks();
-          const streamed = await request(path, {
-            method: "POST", headers, body: stream.body, duplex: "half",
-          } as Parameters<Miniflare["dispatchFetch"]>[1]);
+          // The genuine HTTP client sees a complete rejection while its
+          // chunked upload is still open; do not make Undici's continued
+          // upload after cancellation part of this Worker/D1 assertion.
+          const streamed = await incompleteChunkedRequest(url, path, headers);
+          expect(streamed.ended).toBe(false);
+          expect(streamed.complete).toBe(true);
           expect(streamed.status).toBe(413);
-          expect(await streamed.json()).toEqual({ error: "payload_too_large" });
+          expect(JSON.parse(streamed.body)).toEqual({ error: "payload_too_large" });
+          expect(await count("sync_accounts")).toBe(beforeAccounts);
+          expect(await count("registration_invites")).toBe(beforeInvites);
+          if (inviteId) {
+            expect(await db.prepare("SELECT used_at FROM registration_invites WHERE id = ?").bind(inviteId).first("used_at")).toBeNull();
+          }
         }
         expect(await count("sync_accounts")).toBe(beforeAccounts);
         expect(await count("registration_invites")).toBe(beforeInvites);

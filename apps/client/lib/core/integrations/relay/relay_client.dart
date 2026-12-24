@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:dio/dio.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../academic/academic_account_guard.dart';
 import '../../security/secure_credential_store.dart';
 import '../integration_exception.dart';
 
@@ -50,18 +51,17 @@ class RelayClient {
     required String bootstrapToken,
     required SecureCredentialStore credentials,
   }) async {
-    final accountValues = await Future.wait([
-      credentials.read(CredentialKey.syncAccountId),
-      credentials.read(CredentialKey.syncAccountAuthSecret),
-      credentials.read(CredentialKey.syncDeviceId),
-    ]);
-    if (accountValues.every((value) => value?.isNotEmpty == true)) {
-      return 'account:${accountValues[0]}.${accountValues[1]}.${accountValues[2]}';
-    }
-    final existing = await credentials.read(
-      CredentialKey.relayDeviceCredential,
+    if (baseUrl.trim().isEmpty) throw _relayAccessUnavailable;
+    final admission = await AcademicAccountGuard.exclusive(
+      () => _readRelayAdmission(credentials),
     );
-    if (existing?.isNotEmpty == true) return existing!;
+    final session = admission.session;
+    if (session != null) return session;
+    // The caller read this token before entering the shared guard. Do not
+    // use a stale bootstrap credential removed or replaced in the meantime.
+    if (bootstrapToken.isEmpty || admission.bootstrap != bootstrapToken) {
+      throw _relayAccessUnavailable;
+    }
     const uuid = Uuid();
     final deviceId = uuid.v4();
     final random = Random.secure();
@@ -74,12 +74,74 @@ class RelayClient {
         data: {'deviceId': deviceId, 'credential': secret},
         options: Options(headers: {'authorization': 'Bearer $bootstrapToken'}),
       );
-      final session = '$deviceId.$secret';
-      await credentials.write(CredentialKey.relayDeviceCredential, session);
-      return session;
+      final enrolled = '$deviceId.$secret';
+      // Do not retain the pairing guard over HTTP. A late response from a
+      // legacy enrollment must never restore access after a modern pairing
+      // commit, local disconnect, or replacement of its bootstrap.
+      return await AcademicAccountGuard.exclusive(() async {
+        if (await _readRelayAdmission(credentials) != admission) {
+          throw _relayAccessUnavailable;
+        }
+        await credentials.write(CredentialKey.relayDeviceCredential, enrolled);
+        if (await credentials.read(CredentialKey.relayDeviceCredential) !=
+            enrolled) {
+          throw _relayAccessUnavailable;
+        }
+        return enrolled;
+      });
     } on DioException catch (error) {
       throw IntegrationException.fromDio('ClassSync Relay', error);
     }
+  }
+
+  static const _relayAccessUnavailable = IntegrationException(
+    integration: 'ClassSync Relay',
+    code: 'account_not_connected',
+    userMessage: 'Reconnect this device to your ClassSync account.',
+    retryable: false,
+  );
+
+  /// Called only under the same-isolate pairing guard. Only genuinely
+  /// never-paired profiles may use the old v2 device credentials. A generation
+  /// by itself records a previous pairing transition (possibly interrupted).
+  /// Pre-generation, ownerless v3 profiles still work if entirely paired.
+  Future<({String? session, String? bootstrap})> _readRelayAdmission(
+    SecureCredentialStore credentials,
+  ) async {
+    final values = await Future.wait(
+      const [
+        CredentialKey.syncLocalOwnerId,
+        CredentialKey.syncAccountId,
+        CredentialKey.syncAccountAuthSecret,
+        CredentialKey.syncEncryptionKey,
+        CredentialKey.syncDeviceId,
+        CredentialKey.syncPairingGeneration,
+      ].map(credentials.read),
+    );
+    final owner = values[0];
+    final id = values[1];
+    final auth = values[2];
+    final encryption = values[3];
+    final device = values[4];
+    bool present(String? value) => value?.isNotEmpty == true;
+    if (present(id) &&
+        present(auth) &&
+        present(encryption) &&
+        present(device) &&
+        (!present(owner) || owner == id)) {
+      return (session: 'account:$id.$auth.$device', bootstrap: null);
+    }
+    // Never downgrade a modern, retained-owner or interrupted pairing to v2.
+    if (values.any(present)) throw _relayAccessUnavailable;
+
+    final existing = await credentials.read(
+      CredentialKey.relayDeviceCredential,
+    );
+    if (present(existing)) return (session: existing, bootstrap: null);
+    return (
+      session: null,
+      bootstrap: await credentials.read(CredentialKey.relayDeviceToken),
+    );
   }
 
   Future<List<RelayEvent>> pendingEvents({

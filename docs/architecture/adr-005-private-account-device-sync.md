@@ -228,3 +228,33 @@ publish it last after readback. Disconnect retains the local owner and
 advances the generation. This does not revoke a remote device or provide an
 atomic secure-store/SQLite transaction across native processes/isolate
 boundaries. Those remain explicit pre-activation and recovery gates.
+
+
+### User-visible local disconnect
+
+Settings explicitly confirms the removal of local account access and the
+decryption key. It keeps local academic records, source credentials, the
+local owner binding, encrypted cloud snapshots, and all other devices intact.
+Users should preserve the recovery code in a password manager before
+disconnecting; there is no email recovery. This action is **not** account
+deletion, remote revocation, or local-profile erasure. Confirmation is bound
+in memory to the displayed pairing and its generation under the same process
+guard. For a legacy profile without a durable owner, this confirmed action
+pins the validated active owner and verifies readback before deleting account
+access. A failed owner write stops deletion. If cleanup fails after removing
+the active account marker, Settings
+refreshes account state and allows explicit remaining-key cleanup for the
+same owner only while unpaired. A changed pairing invalidates the approval
+before credential deletion. Cross-isolate/native storage atomicity and
+remote access revocation remain distinct gates and are not provided here.
+An already-started remote operation can still finish; disconnect does not
+retroactively revoke its credentials.
+Explicit local disconnect also removes and verifies both obsolete legacy relay
+credential fields. While any modern pairing marker is retained, relay session
+admission must refuse incomplete or owner-mismatched state rather than
+falling back to v2. Complete old v3 pairings without an owner/generation
+marker remain supported; only genuinely never-paired profiles can select
+legacy v2 access. Legacy enrollment revalidates the initial admission after
+HTTP under the same guard before persisting its response. This prevents a
+delayed local legacy credential from being written after a newer account
+pairing, but is not a guarantee of remote revocation or cross-isolate safety.
