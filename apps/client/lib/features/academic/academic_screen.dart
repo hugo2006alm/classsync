@@ -2676,20 +2676,35 @@ class _EvaluationTile extends StatelessWidget {
         .map((p) => p.source.name)
         .toSet()
         .join(' + ');
+    final textTheme = Theme.of(context).textTheme;
+    final scaler = MediaQuery.textScalerOf(context);
+    final monthSize = textTheme.bodyMedium?.fontSize ?? 14;
+    final daySize = textTheme.titleLarge?.fontSize ?? 22;
+    final fullDate = DateFormat.yMMMd().format(event.start);
+    // Material ListTile constrains leading to 56 px. At enlarged type
+    // (including nonlinear OS scaling), a month+day column no longer fits.
+    // Keep the entire date in the flexible subtitle instead of scaling down,
+    // truncating or hiding important academic information.
+    final dateInSubtitle =
+        scaler.scale(monthSize) >= monthSize * 1.2 ||
+        scaler.scale(daySize) >= daySize * 1.2;
     return ListTile(
-      leading: SizedBox(
-        width: 54,
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Text(DateFormat.MMM().format(event.start).toUpperCase()),
-            Text(
-              '${event.start.day}',
-              style: Theme.of(context).textTheme.titleLarge,
+      leading: dateInSubtitle
+          ? null
+          : Semantics(
+              label: fullDate,
+              excludeSemantics: true,
+              child: SizedBox(
+                width: 54,
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(DateFormat.MMM().format(event.start).toUpperCase()),
+                    Text('${event.start.day}', style: textTheme.titleLarge),
+                  ],
+                ),
+              ),
             ),
-          ],
-        ),
-      ),
       title: Row(
         children: [
           Expanded(
@@ -2708,6 +2723,7 @@ class _EvaluationTile extends StatelessWidget {
       ),
       subtitle: Text(
         [
+          if (dateInSubtitle) fullDate,
           DateFormat.Hm().format(event.start),
           if (exam) season,
           if (rooms.isNotEmpty)
