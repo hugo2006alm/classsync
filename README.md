@@ -225,9 +225,12 @@ After the Windows release build, compile
 `packaging/windows/classsync.iss` with Inno Setup. CI performs checks without
 real credentials and publishes a Windows installer artifact.
 
-Pushing a `v*` tag validates both projects, requires Android and Windows signing
-secrets, builds APK/AAB plus Authenticode-signed Windows installer, generates
-checksums and provenance, then publishes every artifact in one gated job.
+A numeric pre-v1 tag runs the existing preview release workflow: Android
+signing configuration is required, Windows signing is optional only when both
+signing values are absent, and the packaged Android, Windows and SideStore iOS
+artifacts must be complete before checksums, provenance and publication.
+Formal stable publication is held pending v1.0 acceptance and reviewed
+promotion. See [release channels and integrity](docs/release-policy.md).
 
 To build and optionally publish the APK and Windows installer entirely on a
 Windows development machine, without GitHub Actions, run:
@@ -237,10 +240,12 @@ Windows development machine, without GitHub Actions, run:
 .\tool\release-local.ps1 -Publish -NotesFile .\release-notes.md
 ```
 
-The publishing mode requires GitHub CLI authentication, the existing Android
-signing configuration, and `[skip ci]` in the release commit. It refuses to
-push the version tag otherwise, preventing the tag-triggered workflow from
-starting.
+The legacy local publishing mode is limited to pre-v1 preview releases; it
+requires Python 3 for the release policy, GitHub CLI authentication, the
+existing Android signing configuration, and `[skip ci]` in the release commit.
+It builds the Android/Windows artifacts, not the complete iOS distribution or
+formal stable channel. Stable publication is refused before signing or
+creating a tag.
 
 Back up `apps/client/android/app/classsync-release.jks` in a password manager
 that supports file attachments, together with its key alias, store password,

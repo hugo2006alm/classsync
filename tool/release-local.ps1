@@ -21,6 +21,14 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $clientRoot = Join-Path $repoRoot 'apps\client'
 $pubspec = Join-Path $clientRoot 'pubspec.yaml'
 
+# Local publication is also a release path. Refuse stable promotion before
+# checking signing credentials, building, or creating/pushing any tag.
+if ($Publish) {
+    $policy = Join-Path $PSScriptRoot 'release_policy.py'
+    & python $policy assert-local-publishable
+    Assert-LastExitCode 'Release publication policy'
+}
+
 $versionLine = Select-String -Path $pubspec -Pattern '^version:\s+(.+)$'
 if (-not $versionLine) {
     throw 'Could not read the ClassSync version from pubspec.yaml.'
