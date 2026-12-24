@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:collection/collection.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../domain/academic/academic_hub_models.dart';
 import '../../domain/academic/academic_hub_actions.dart';
@@ -1892,6 +1893,55 @@ class AcademicSyncService implements AcademicHubActions {
           ),
         );
       });
+
+  @override
+  Future<void> addLocalTask({
+    required String title,
+    String? subjectName,
+    String? description,
+    DateTime? dueAt,
+  }) async {
+    final name = title.trim();
+    if (name.isEmpty) throw const AcademicActionFailure('Enter a task title.');
+    // Local creation does not create an account, Notion subject or lecture
+    // identity. Persist directly in the existing manual task collection.
+    await _database.transaction(() async {
+      if (!(await _database.readSettings()).isLocalAcademicOnly) {
+        throw const AcademicActionFailure(
+          'Choose a local academic workspace before creating a local task.',
+        );
+      }
+      final label = subjectName?.trim();
+      final task = LectureTask(
+        id: 'local-task-${const Uuid().v4()}',
+        title: name,
+        subjectName: label == null || label.isEmpty ? null : label,
+        description: description?.trim() ?? '',
+        sourceLectureId: '',
+        sourceLectureTitle: '',
+        confidence: LectureActionConfidence.certain,
+        supportingSegment: '',
+        status: LectureTaskStatus.pending,
+        dueAt: dueAt,
+      );
+      await _database.upsertAcademicRecord(
+        AcademicRecord(
+          key: AcademicRecord.keyFor(
+            AcademicSource.manual,
+            AcademicRecordKind.lectureTask,
+            task.id,
+          ),
+          source: AcademicSource.manual,
+          kind: AcademicRecordKind.lectureTask,
+          externalId: task.id,
+          title: task.title,
+          startsAt: task.dueAt,
+          payload: {...task.toJson(), 'userEdited': true},
+          syncedAt: DateTime.now().toUtc(),
+        ),
+      );
+    });
+  }
 
   @override
   Future<void> confirmFormula(AcademicRecord record) async {

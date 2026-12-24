@@ -38,6 +38,14 @@ class DeviceSyncService {
   final Future<void> Function(bool portal)? _beforeAcademicAccountChange;
 
   Future<DeviceSyncResult> synchronize({bool pushConfiguration = false}) async {
+    final settings = await _database.readSettings();
+    if (settings.isLocalAcademicOnly) {
+      return const DeviceSyncResult(
+        connected: false,
+        configurationChanged: false,
+        jobsChanged: false,
+      );
+    }
     final account = await _client.readAccount(_credentials);
     if (account == null) {
       return const DeviceSyncResult(
@@ -46,7 +54,6 @@ class DeviceSyncService {
         jobsChanged: false,
       );
     }
-    final settings = await _database.readSettings();
     final baseUrl = settings.relayBaseUrl ?? AppSettings.productionRelayBaseUrl;
     final configurationChanged = await _syncConfiguration(
       account: account,
@@ -66,6 +73,11 @@ class DeviceSyncService {
   }
 
   Future<void> restoreConfiguration({required String baseUrl}) async {
+    if ((await _database.readSettings()).isLocalAcademicOnly) {
+      throw const FormatException(
+        'Account recovery requires an explicit workspace upgrade.',
+      );
+    }
     final account = await _client.readAccount(_credentials);
     if (account == null) {
       throw const FormatException('Join your ClassSync account first.');
@@ -478,6 +490,13 @@ class DeviceSyncService {
           ? values['notionSummariesDataSourceId'] as String?
           : local.notionSummariesDataSourceId,
     );
+    if (merged.isLocalAcademicOnly) {
+      // Account configuration is not an explicit first-run local choice.
+      // Refuse rather than making a paired profile local or hiding its data.
+      throw const FormatException(
+        'Account configuration cannot select a local academic workspace.',
+      );
+    }
     await _database.saveSettings(merged);
     final credentials =
         payload['credentials'] as Map<String, dynamic>? ?? const {};

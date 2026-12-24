@@ -297,6 +297,9 @@ class ManualAcademicSnapshotRepository {
     String accountId, {
     SyncAccount? expectedSession,
   }) async {
+    if ((await _database.readSettings()).isLocalAcademicOnly) {
+      throw const FormatException('This academic workspace is local only.');
+    }
     final expected = <CredentialKey, String>{
       CredentialKey.syncAccountId: accountId,
       CredentialKey.syncLocalOwnerId: accountId,

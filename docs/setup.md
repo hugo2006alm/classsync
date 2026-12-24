@@ -32,6 +32,31 @@ Treat API keys, ClassSync recovery codes, invite/registration codes, and webhook
 signing secrets like passwords. Do not include them in screenshots or issue
 reports.
 
+## Start with a local academic workspace
+
+On a fresh installation, choose **Academic workspace only** on Welcome to use
+the timetable, manual evaluations/grades, and optional read-only ISEP Portal
+and Moodle connections without a Fireflies, Gemini, Notion or ClassSync relay
+account. Skip the academic connections if you do not want to connect them now;
+they remain available in the local Settings screen. Create your own tasks
+(with an optional subject, description and deadline), evaluations and grade
+weights without a Notion subject or Portal registration. Subject names are
+local labels rather than an external identity. Manual grades are labeled
+provisional; local tasks can be completed and reopened. Academic search is
+local and AI answers are unavailable. Academic reminders are opt-in. The
+lecture queue, Library and account synchronization are not available in this
+mode, including through old deep links.
+
+The choice is local to this device: there is no account-backed backup or
+cross-device restore for this workspace. It does not replace existing/partial
+lecture setup or a previously paired account. A retained academic synchronization
+checkpoint also blocks fresh local setup, even when its secure pairing is no
+longer available. Use the existing full setup or recovery flow rather than
+reinterpreting the preserved records. The explicit local-to-full upgrade path
+and native mobile/background acceptance are follow-up work; do not clear app
+data to switch modes. The local workspace still supports public app-update
+checks.
+
 ## Restore an existing account
 
 Choose **Use recovery code** on Welcome. Enter your own account recovery code;

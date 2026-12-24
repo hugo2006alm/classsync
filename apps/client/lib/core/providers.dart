@@ -68,16 +68,32 @@ final settingsProvider = StreamProvider<AppSettings>(
   (ref) => ref.watch(databaseProvider).watchSettings(),
 );
 
-final syncAccountProvider = FutureProvider<SyncAccount?>((ref) {
-  return ref
-      .watch(accountSyncClientProvider)
-      .readAccount(ref.watch(credentialStoreProvider));
+final syncAccountProvider = FutureProvider<SyncAccount?>((ref) async {
+  final database = ref.watch(databaseProvider);
+  final client = ref.watch(accountSyncClientProvider);
+  final credentials = ref.watch(credentialStoreProvider);
+  // Observe mode transitions, but use the persisted state before reading
+  // account material. readAccount can remove obsolete relay credentials.
+  ref.watch(
+    settingsProvider.select(
+      (value) => value.valueOrNull?.isLocalAcademicOnly ?? false,
+    ),
+  );
+  if ((await database.readSettings()).isLocalAcademicOnly) return null;
+  return client.readAccount(credentials);
 });
 
 /// Internal review only. Never enable this until reminders, migration recovery,
 /// overlays, pairing/backup transitions, and native QA have all passed.
 /// Production defaults must not start academic sync or change the legacy UI.
 final manualAcademicSyncPreviewProvider = Provider<bool>((ref) => false);
+
+/// The test-only preview must never override a local-only workspace choice.
+/// Until settings are known, keep the paired surface closed.
+final manualAcademicWorkspaceEnabledProvider = Provider<bool>((ref) {
+  return ref.watch(manualAcademicSyncPreviewProvider) &&
+      ref.watch(settingsProvider).valueOrNull?.isLocalAcademicOnly == false;
+});
 
 final manualAcademicWorkspaceControllerProvider =
     Provider<ManualAcademicWorkspaceController>((ref) {
@@ -153,8 +169,12 @@ final Provider<AcademicSyncService> academicSyncServiceProvider =
         networkAvailable: () =>
             ref.read(lectureOfflineProvider).valueOrNull != true,
         notifications: ref.watch(notificationServiceProvider),
-        synchronizeTasks: () =>
-            ref.read(deviceSyncServiceProvider).synchronize(),
+        synchronizeTasks: () async {
+          final settings = await ref.read(databaseProvider).readSettings();
+          if (!settings.isLocalAcademicOnly) {
+            await ref.read(deviceSyncServiceProvider).synchronize();
+          }
+        },
       );
       ref.onDispose(service.dispose);
       return service;
@@ -245,6 +265,9 @@ final _notionLibraryBaseProvider = FutureProvider<NotionLibraryData>((
   ref,
 ) async {
   final settings = await ref.watch(settingsProvider.future);
+  if (settings.isLocalAcademicOnly) {
+    throw StateError('Lecture Library is not configured in this workspace.');
+  }
   final token = await ref
       .watch(credentialStoreProvider)
       .read(CredentialKey.notionToken);
@@ -294,6 +317,10 @@ final hiddenNotionPagesProvider = FutureProvider<Set<String>>((ref) async {
 });
 
 final notionLibraryProvider = FutureProvider<NotionLibraryData>((ref) async {
+  final settings = await ref.watch(settingsProvider.future);
+  if (settings.isLocalAcademicOnly) {
+    throw StateError('Lecture Library is not configured in this workspace.');
+  }
   final baseFuture = ref.watch(_notionLibraryBaseProvider.future);
   final hiddenFuture = ref.watch(hiddenNotionPagesProvider.future);
   final base = await baseFuture;
@@ -316,6 +343,12 @@ final notionPageContentProvider =
       ref,
       pageId,
     ) async {
+      final settings = await ref.watch(settingsProvider.future);
+      if (settings.isLocalAcademicOnly) {
+        throw StateError(
+          'Lecture Library is not configured in this workspace.',
+        );
+      }
       final hiddenFuture = ref.watch(hiddenNotionPagesProvider.future);
       final credentialStore = ref.watch(credentialStoreProvider);
       final notion = ref.watch(notionClientProvider);
@@ -335,6 +368,7 @@ final _notionSubjectSummariesBaseProvider =
       subjectId,
     ) async {
       final settings = await ref.watch(settingsProvider.future);
+      if (settings.isLocalAcademicOnly) return const [];
       final token = await ref
           .watch(credentialStoreProvider)
           .read(CredentialKey.notionToken);
@@ -359,6 +393,8 @@ final notionSubjectSummariesProvider =
       ref,
       subjectId,
     ) async {
+      final settings = await ref.watch(settingsProvider.future);
+      if (settings.isLocalAcademicOnly) return const [];
       final pagesFuture = ref.watch(
         _notionSubjectSummariesBaseProvider(subjectId).future,
       );
@@ -408,8 +444,13 @@ final syncCoordinatorProvider = Provider(
 );
 
 class SyncController extends StateNotifier<AsyncValue<SyncRunResult?>> {
-  SyncController(this._coordinator, this._deviceSync, this._academicSync)
-    : super(const AsyncData(null));
+  SyncController(
+    this._coordinator,
+    this._deviceSync,
+    this._academicSync,
+    this._database,
+  ) : super(const AsyncData(null));
+  final ClassSyncDatabase _database;
   final SyncCoordinator _coordinator;
   final DeviceSyncService _deviceSync;
   final AcademicSyncService _academicSync;
@@ -418,6 +459,17 @@ class SyncController extends StateNotifier<AsyncValue<SyncRunResult?>> {
     if (state.isLoading) return;
     state = const AsyncLoading();
     state = await AsyncValue.guard(() async {
+      final settings = await _database.readSettings();
+      if (settings.isLocalAcademicOnly) {
+        // Academic refresh has its own source status and result. Do not
+        // construct a misleading empty lecture queue result or synchronize
+        // an account/lecture pipeline for a local workspace.
+        if (reason != SyncReason.firefliesWebhook &&
+            reason != SyncReason.mobileBackground) {
+          await _academicSync.synchronize(force: reason == SyncReason.manual);
+        }
+        return null;
+      }
       Future<void> synchronizeAccountState() async {
         try {
           await _deviceSync.synchronize();
@@ -447,6 +499,7 @@ final syncControllerProvider =
         ref.watch(syncCoordinatorProvider),
         ref.watch(deviceSyncServiceProvider),
         ref.watch(academicSyncServiceProvider),
+        ref.watch(databaseProvider),
       ),
     );
 
@@ -461,7 +514,14 @@ class SettingsController {
   final AcademicSyncService _academicSync;
 
   Future<void> save(AppSettings settings) async {
+    final current = await _database.readSettings();
+    if (settings.isLocalAcademicOnly != current.isLocalAcademicOnly) {
+      throw const FormatException(
+        'Workspace mode changes require explicit setup.',
+      );
+    }
     await _database.saveSettings(settings);
+    if (settings.isLocalAcademicOnly) return;
     if (!settings.academicIntegrationsEnabled) {
       await _academicSync.synchronize(force: true);
     }

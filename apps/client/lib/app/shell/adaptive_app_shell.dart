@@ -7,12 +7,14 @@ class AdaptiveAppShell extends StatelessWidget {
     required this.location,
     required this.child,
     this.onNavigate,
+    this.localAcademicOnly = false,
     super.key,
   });
 
   final String location;
   final Widget child;
   final ValueChanged<String>? onNavigate;
+  final bool localAcademicOnly;
 
   static const _destinations = <_Destination>[
     _Destination(
@@ -48,8 +50,18 @@ class AdaptiveAppShell extends StatelessWidget {
     ),
   ];
 
+  List<_Destination> get _visibleDestinations => localAcademicOnly
+      ? _destinations
+            .where(
+              (destination) =>
+                  destination.path == '/academic' ||
+                  destination.path == '/settings',
+            )
+            .toList()
+      : _destinations;
+
   int get _selectedIndex {
-    final index = _destinations.indexWhere(
+    final index = _visibleDestinations.indexWhere(
       (destination) => location.startsWith(destination.path),
     );
     return index < 0 ? 0 : index;
@@ -61,6 +73,9 @@ class AdaptiveAppShell extends StatelessWidget {
       final scheme = Theme.of(context).colorScheme;
       final desktop = constraints.maxWidth >= 760;
       if (!desktop) {
+        final visible = _visibleDestinations;
+        final hasMore = visible.length > 4;
+        final primaryCount = hasMore ? 4 : visible.length;
         return Scaffold(
           body: SafeArea(bottom: false, child: child),
           bottomNavigationBar: DecoratedBox(
@@ -68,34 +83,37 @@ class AdaptiveAppShell extends StatelessWidget {
               border: Border(top: BorderSide(color: scheme.outlineVariant)),
             ),
             child: NavigationBar(
-              selectedIndex: _selectedIndex < 4 ? _selectedIndex : 4,
+              selectedIndex: !hasMore || _selectedIndex < primaryCount
+                  ? _selectedIndex
+                  : primaryCount,
               onDestinationSelected: (index) {
-                if (index < 4) {
-                  _navigate(context, _destinations[index].path);
+                if (index < primaryCount) {
+                  _navigate(context, visible[index].path);
                 } else {
                   _showTools(context);
                 }
               },
               destinations: [
-                for (final destination in _destinations.take(4))
+                for (final destination in visible.take(primaryCount))
                   NavigationDestination(
                     icon: Icon(destination.icon),
                     selectedIcon: Icon(destination.selectedIcon),
                     label: destination.label,
                   ),
-                NavigationDestination(
-                  key: const ValueKey('navigation-more'),
-                  icon: const Icon(Icons.more_horiz),
-                  selectedIcon: Icon(
-                    _selectedIndex >= 4
-                        ? _destinations[_selectedIndex].selectedIcon
-                        : Icons.more_horiz,
+                if (hasMore)
+                  NavigationDestination(
+                    key: const ValueKey('navigation-more'),
+                    icon: const Icon(Icons.more_horiz),
+                    selectedIcon: Icon(
+                      _selectedIndex >= primaryCount
+                          ? visible[_selectedIndex].selectedIcon
+                          : Icons.more_horiz,
+                    ),
+                    label: _selectedIndex >= primaryCount
+                        ? visible[_selectedIndex].label
+                        : 'More',
+                    tooltip: 'More destinations',
                   ),
-                  label: _selectedIndex >= 4
-                      ? _destinations[_selectedIndex].label
-                      : 'More',
-                  tooltip: 'More destinations',
-                ),
               ],
             ),
           ),
@@ -104,12 +122,12 @@ class AdaptiveAppShell extends StatelessWidget {
       final extended = constraints.maxWidth >= 1040;
       return CallbackShortcuts(
         bindings: {
-          for (var index = 0; index < _destinations.length; index++)
+          for (var index = 0; index < _visibleDestinations.length; index++)
             SingleActivator(
               LogicalKeyboardKey(LogicalKeyboardKey.digit1.keyId + index),
               control: true,
             ): () =>
-                _navigate(context, _destinations[index].path),
+                _navigate(context, _visibleDestinations[index].path),
         },
         child: Scaffold(
           body: Row(
@@ -125,7 +143,7 @@ class AdaptiveAppShell extends StatelessWidget {
                     minExtendedWidth: 204,
                     selectedIndex: _selectedIndex,
                     onDestinationSelected: (index) =>
-                        _navigate(context, _destinations[index].path),
+                        _navigate(context, _visibleDestinations[index].path),
                     leading: Padding(
                       padding: EdgeInsets.fromLTRB(
                         extended ? 16 : 12,
@@ -135,7 +153,7 @@ class AdaptiveAppShell extends StatelessWidget {
                       ),
                       child: _BrandMark(showName: extended),
                     ),
-                    destinations: _destinations
+                    destinations: _visibleDestinations
                         .map(
                           (destination) => NavigationRailDestination(
                             icon: Icon(destination.icon),
@@ -181,9 +199,10 @@ class AdaptiveAppShell extends StatelessWidget {
                 ),
               ),
             ),
-            for (final item in _destinations.skip(4))
+            for (final item in _visibleDestinations.skip(4))
               ListTile(
-                selected: item.path == _destinations[_selectedIndex].path,
+                selected:
+                    item.path == _visibleDestinations[_selectedIndex].path,
                 leading: Icon(item.icon),
                 title: Text(item.label),
                 subtitle: Text(

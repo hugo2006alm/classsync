@@ -7,6 +7,8 @@ import '../../features/classes/class_detail_screen.dart';
 import '../../features/overview/overview_screen.dart';
 import '../../features/library/library_screen.dart';
 import '../../features/academic/academic_screen.dart';
+import '../../features/settings/academic_only_settings.dart';
+import '../../core/providers.dart';
 import '../../features/settings/settings_screen.dart';
 import '../../features/sync/job_detail_screen.dart';
 import '../../features/sync/sync_screen.dart';
@@ -15,31 +17,49 @@ import '../shell/adaptive_app_shell.dart';
 final _shellNavigatorKey = GlobalKey<NavigatorState>();
 final rootNavigatorKey = GlobalKey<NavigatorState>();
 
-final routerProvider = Provider<GoRouter>(
-  (ref) => GoRouter(
+final routerProvider = Provider<GoRouter>((ref) {
+  final router = GoRouter(
     navigatorKey: rootNavigatorKey,
     initialLocation: '/overview',
     redirect: (context, state) {
       final uri = state.uri;
-      if (uri.scheme != 'classsync') return null;
-      if (uri.host == 'timetable' &&
-          uri.userInfo.isEmpty &&
-          !uri.hasPort &&
-          uri.path == '/academic') {
-        return '/academic?section=0';
+      if (uri.scheme == 'classsync') {
+        if (uri.host == 'timetable' &&
+            uri.userInfo.isEmpty &&
+            !uri.hasPort &&
+            uri.path == '/academic') {
+          return '/academic?section=0';
+        }
+        return '/overview';
       }
-      return '/overview';
+      final localAcademicOnly =
+          ref.read(settingsProvider).valueOrNull?.isLocalAcademicOnly ?? false;
+      if (localAcademicOnly &&
+          uri.path != '/academic' &&
+          uri.path != '/settings') {
+        return '/academic';
+      }
+      return null;
     },
     routes: [
       ShellRoute(
         navigatorKey: _shellNavigatorKey,
-        builder: (context, state, child) => AdaptiveAppShell(
-          location: state.uri.path,
-          onNavigate: (path) {
-            _shellNavigatorKey.currentState?.popUntil((route) => route.isFirst);
-            context.go(path);
-          },
-          child: child,
+        builder: (context, state, child) => Consumer(
+          builder: (context, ref, _) => AdaptiveAppShell(
+            location: state.uri.path,
+            localAcademicOnly: ref.watch(
+              settingsProvider.select(
+                (value) => value.valueOrNull?.isLocalAcademicOnly ?? false,
+              ),
+            ),
+            onNavigate: (path) {
+              _shellNavigatorKey.currentState?.popUntil(
+                (route) => route.isFirst,
+              );
+              context.go(path);
+            },
+            child: child,
+          ),
         ),
         routes: [
           GoRoute(
@@ -118,11 +138,30 @@ final routerProvider = Provider<GoRouter>(
           ),
           GoRoute(
             path: '/settings',
-            pageBuilder: (context, state) =>
-                const NoTransitionPage(child: SettingsScreen()),
+            pageBuilder: (context, state) => NoTransitionPage(
+              child: Consumer(
+                builder: (context, ref, _) {
+                  final localAcademicOnly = ref.watch(
+                    settingsProvider.select(
+                      (value) =>
+                          value.valueOrNull?.isLocalAcademicOnly ?? false,
+                    ),
+                  );
+                  return localAcademicOnly
+                      ? const AcademicOnlySettingsScreen()
+                      : const SettingsScreen();
+                },
+              ),
+            ),
           ),
         ],
       ),
     ],
-  ),
-);
+  );
+  ref.listen(
+    settingsProvider.select((value) => value.valueOrNull?.isLocalAcademicOnly),
+    (_, _) => router.refresh(),
+  );
+  ref.onDispose(router.dispose);
+  return router;
+});

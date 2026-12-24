@@ -23,9 +23,7 @@ void callbackDispatcher() {
     );
     try {
       final settings = await database.readSettings();
-      if (!settings.setupComplete ||
-          !settings.automaticSync ||
-          !settings.backgroundMobileSync) {
+      if (!allowsMobileLectureWork(settings)) {
         return true;
       }
       if (settings.notificationsEnabled) {
@@ -83,7 +81,7 @@ Future<void> enqueueMobileSyncFromPush({
 Future<void> configureMobileBackgroundSync(AppSettings settings) async {
   if (!Platform.isAndroid) return;
   await Workmanager().initialize(callbackDispatcher);
-  if (!settings.automaticSync || !settings.backgroundMobileSync) {
+  if (!allowsMobileLectureWork(settings)) {
     await Workmanager().cancelByUniqueName(_taskName);
     return;
   }

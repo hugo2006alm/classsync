@@ -67,12 +67,26 @@ class SyncCoordinator {
   final SyncNotifier _notifier;
   final void Function(ModelRetryPrompt prompt)? _onModelRetrySuggested;
 
+  static const _lectureNotConfigured = IntegrationException(
+    integration: 'ClassSync',
+    code: 'lecture_not_configured',
+    userMessage: 'Lecture automation is not configured in this workspace.',
+    retryable: false,
+  );
+
+  Future<void> requireLectureWorkspace() async {
+    if ((await _database.readSettings()).isLocalAcademicOnly) {
+      throw _lectureNotConfigured;
+    }
+  }
+
   Future<SyncRunResult> run(
     SyncReason reason, {
     Future<void> Function()? onQueueCheckpoint,
   }) async {
-    await _database.saveCursor('sync_run_started', DateTime.now().toUtc());
     final settings = await _database.readSettings();
+    if (settings.isLocalAcademicOnly) throw _lectureNotConfigured;
+    await _database.saveCursor('sync_run_started', DateTime.now().toUtc());
     if (!settings.setupComplete) {
       throw const IntegrationException(
         integration: 'ClassSync',
@@ -209,6 +223,7 @@ class SyncCoordinator {
   }
 
   Future<List<AcademicSubject>> refreshActiveSubjects() async {
+    await requireLectureWorkspace();
     final settings = await _database.readSettings();
     final dataSourceId = settings.notionSubjectsDataSourceId;
     if (dataSourceId == null || dataSourceId.isEmpty) {
@@ -233,6 +248,7 @@ class SyncCoordinator {
     required String transcriptText,
     DateTime? lectureDate,
   }) async {
+    await requireLectureWorkspace();
     final trimmed = transcriptText.trim();
     if (trimmed.isEmpty) {
       throw const FormatException('Transcript cannot be empty.');
@@ -272,6 +288,7 @@ class SyncCoordinator {
   }
 
   Future<void> confirmSubject(String jobId, AcademicSubject subject) async {
+    await requireLectureWorkspace();
     if (!subject.isActive) {
       throw const IntegrationException(
         integration: 'ClassSync',
@@ -353,6 +370,7 @@ class SyncCoordinator {
   }
 
   Future<void> restorePreviousSummary(String jobId) async {
+    await requireLectureWorkspace();
     final restored = await _prepareIfIdle(jobId, () async {
       final job = await _database.readJob(jobId);
       final replacement = job?.summaryReplacement;
@@ -371,6 +389,7 @@ class SyncCoordinator {
   }
 
   Future<void> retryPreviousSummaryArchive(String jobId) async {
+    await requireLectureWorkspace();
     final job = await _database.readJob(jobId);
     final replacement = job?.summaryReplacement;
     if (job == null || replacement == null || !replacement.published) {
@@ -381,6 +400,7 @@ class SyncCoordinator {
   }
 
   Future<void> retryJob(String jobId) async {
+    await requireLectureWorkspace();
     if (!await _prepareIfIdle(
       jobId,
       () => _database.setJobStatus(
@@ -402,6 +422,7 @@ class SyncCoordinator {
   Future<void> republishJob(String jobId) => _reprocess(jobId, 'republish');
 
   Future<void> setSummaryLanguage(String jobId, String? language) async {
+    await requireLectureWorkspace();
     final job = await _database.readJob(jobId);
     if (job == null) return;
     final normalized = language?.trim();
@@ -461,6 +482,7 @@ class SyncCoordinator {
   }
 
   Future<void> discardJob(String jobId) async {
+    await requireLectureWorkspace();
     final job = await _database.readJob(jobId);
     if (job == null) return;
     if (job.publicationAttemptSource != null) throw _createUnconfirmed;
@@ -497,6 +519,7 @@ class SyncCoordinator {
   }
 
   Future<void> _reprocess(String jobId, String mode) async {
+    await requireLectureWorkspace();
     final job = await _database.readJob(jobId);
     if (job == null) return;
     if (job.sourceType == 'manual' && job.transcriptJson == null) {
@@ -1575,6 +1598,7 @@ class SyncCoordinator {
   /// Foreground playback only. Never writes a transcript back to storage or
   /// sends its contents to Gemini, Notion or the relay.
   Future<LectureTranscript> readTranscriptForDisplay(String jobId) async {
+    await requireLectureWorkspace();
     final job = await _database.readJob(jobId);
     if (job?.transcriptJson case final cached?) {
       return LectureTranscript.fromStoredJson(cached);
