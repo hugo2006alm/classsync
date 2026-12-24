@@ -391,4 +391,284 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get noGradesCachedHelp =>
       'Portal values stay official. Manual provisional values are always labeled.';
+
+  @override
+  String get setupWelcomeEyebrow => 'WELCOME TO YOUR STUDY DESK';
+
+  @override
+  String get setupWelcomeTitle => 'From lecture to study notes, quietly.';
+
+  @override
+  String get setupWelcomeDescription =>
+      'Use your academic workspace on its own, or connect lecture automation to turn completed Fireflies lectures into Notion study notes.';
+
+  @override
+  String get setupLocalOnly => 'Academic workspace only';
+
+  @override
+  String get setupLocalOnlyHelp =>
+      'Timetable, grades and tasks. No AI or relay account needed.';
+
+  @override
+  String get setupRecovery => 'Use recovery code';
+
+  @override
+  String get setupRecoveryHelp =>
+      'Already have an account? Restore your saved setup.';
+
+  @override
+  String get setupLectureGuide => 'For lecture automation, have these ready';
+
+  @override
+  String get setupGuideFireflies => 'A Fireflies API key';
+
+  @override
+  String get setupGuideGemini => 'A Gemini API key';
+
+  @override
+  String get setupGuideNotion =>
+      'A Notion integration token and the ISEP page shared with it';
+
+  @override
+  String get setupLectureDataNotice =>
+      'Lecture automation sends transcript content and related context to Gemini and publishes generated summaries to Notion. Only process recordings you are authorized to use, and check provider eligibility and terms.';
+
+  @override
+  String get setupRelayRegistration =>
+      'Registration depends on the selected relay. It may allow open registration or require an invite or setup token. If unavailable, account creation cannot continue.';
+
+  @override
+  String get setupRelayPolicyCheck =>
+      'Registration policy is checked before account creation.';
+
+  @override
+  String get setupPrivacyDisclosure =>
+      'Keys are stored in the device\'s secure storage. If you pair devices, provider credentials and selected job/task data, including titles and task descriptions, also travel in encrypted account snapshots. The relay handles webhook and sync metadata.';
+
+  @override
+  String get setupAcademicEyebrow => 'ACADEMIC SOURCES · OPTIONAL';
+
+  @override
+  String get setupAcademicTitle => 'Connect your academic sources.';
+
+  @override
+  String get setupAcademicLocalDescription =>
+      'Connect either read-only source now or do it later from Settings. Tasks and manual assessments work without ISEP.';
+
+  @override
+  String get setupAcademicFullDescription =>
+      'Optional: import your timetable and grades. Tasks and manual assessments work without ISEP.';
+
+  @override
+  String get setupAcademicToggle => 'Use ISEP Portal and Moodle';
+
+  @override
+  String get setupAcademicToggleHelp =>
+      'See your timetable and grades from Portal, and assignments from Moodle. You can connect later.';
+
+  @override
+  String get setupAcademicLocalPrivacy =>
+      'Read-only. Credentials are stored securely on this device only.';
+
+  @override
+  String get setupAcademicPairedPrivacy =>
+      'Read-only. Credentials stay in secure storage and sync only in your encrypted account snapshot.';
+
+  @override
+  String get setupPortalSubtitle => 'Recommended · username and password';
+
+  @override
+  String get setupPortalUsername => 'Portal username or ISEP email';
+
+  @override
+  String get setupPortalUsernameHelp =>
+      'Username and password are both required on the first connection.';
+
+  @override
+  String get setupPortalPassword => 'Portal password';
+
+  @override
+  String get setupPortalPasswordHint =>
+      'Same password used at portal.isep.ipp.pt';
+
+  @override
+  String get setupMoodleSubtitle => 'Optional · ISEP username and password';
+
+  @override
+  String get setupUsePortalCredentials => 'Use Portal credentials';
+
+  @override
+  String get setupMoodleUsername => 'Moodle username or ISEP email';
+
+  @override
+  String get setupMoodleUsernameHint =>
+      'Usually the same username as the Portal';
+
+  @override
+  String get setupMoodlePassword => 'Moodle password';
+
+  @override
+  String get setupMoodlePasswordHint => 'Leave blank to connect later';
+
+  @override
+  String get setupMoodleTokenHelp =>
+      'ClassSync exchanges these credentials for a Moodle app token. It stores only the token and clears the password from the form.';
+
+  @override
+  String get setupConnectLater =>
+      'You can connect or replace either source later from Academic → Connections.';
+
+  @override
+  String get setupAccountEyebrow => 'YOUR ACCOUNT';
+
+  @override
+  String get setupAccountRestoreTitle => 'Restore your study desk.';
+
+  @override
+  String get setupAccountNewTitle => 'Keep each person separate.';
+
+  @override
+  String get setupAccountDescription =>
+      'One private account connects your own PCs and phone. Other people create their own account, keys, Notion workspace, and queue.';
+
+  @override
+  String get setupAccountName => 'Your name';
+
+  @override
+  String get setupAccountNameHint => 'Name shown across your ClassSync devices';
+
+  @override
+  String get setupAccountNew => 'New account';
+
+  @override
+  String get setupAccountJoin => 'Join mine';
+
+  @override
+  String get setupAccountRecoveryHelp =>
+      'Use your recovery code to restore saved API keys and Notion mappings. No registration token needed.';
+
+  @override
+  String get setupAccountCode => 'Recovery code from your first device';
+
+  @override
+  String get setupCustomRelay => 'Custom relay (optional)';
+
+  @override
+  String get setupRelayUrl => 'Relay URL';
+
+  @override
+  String get setupJoinAccount => 'Join account';
+
+  @override
+  String get setupCreateAccount => 'Create private account';
+
+  @override
+  String get setupAccountRecoveryTitle => 'Account recovery';
+
+  @override
+  String get setupAccountSaveCodeHelp =>
+      'Save this recovery code before continuing. It restores account identity and decrypts account configuration on another device.';
+
+  @override
+  String get setupCopyRecoveryCode => 'Copy recovery code';
+
+  @override
+  String get setupRecoveryCodeSecurity =>
+      'Save the recovery code in a password manager. The relay cannot decrypt your synced API keys or settings.';
+
+  @override
+  String get setupReadyEyebrow => 'READY';
+
+  @override
+  String get setupLocalReadyTitle => 'Your academic workspace is ready.';
+
+  @override
+  String get setupLocalReadyDescription =>
+      'Your records stay on this device. No lecture services, account or relay are connected. If you skipped ISEP sources, connect them later in Settings.';
+
+  @override
+  String get setupLocalReadyPrivacy =>
+      'Local workspace only. Automatic lecture processing and cross-device account sync are not configured.';
+
+  @override
+  String get setupStart => 'Start setup';
+
+  @override
+  String get setupTestContinue => 'Test & continue';
+
+  @override
+  String get setupSaveSkip => 'Save or skip';
+
+  @override
+  String get setupCheckRelayContinue => 'Check relay & continue';
+
+  @override
+  String get setupContinue => 'Continue';
+
+  @override
+  String get setupFinish => 'Finish setup';
+
+  @override
+  String get setupBack => 'Back';
+
+  @override
+  String get setupProgress => 'Setup progress';
+
+  @override
+  String get setupRailTitle => 'Setup syllabus';
+
+  @override
+  String get setupRailPrivacyTitle => 'Private by design';
+
+  @override
+  String get setupRailPrivacy =>
+      'Device keys are stored securely. Pairing syncs encrypted setup, including provider credentials.';
+
+  @override
+  String get setupStepWelcome => 'Welcome';
+
+  @override
+  String get setupStepAcademic => 'Academic';
+
+  @override
+  String get setupStepRelay => 'Relay';
+
+  @override
+  String get setupStepAccount => 'Account';
+
+  @override
+  String get setupStepAutomation => 'Automation';
+
+  @override
+  String get setupStepReady => 'Ready';
+
+  @override
+  String get setupStepCompleted => 'completed';
+
+  @override
+  String get setupStepCurrent => 'current';
+
+  @override
+  String get setupStepUpcoming => 'upcoming';
+
+  @override
+  String setupStepSemantics(int index, String label, String status) {
+    return 'Step $index, $label, $status';
+  }
+
+  @override
+  String get setupLocalIncompatible =>
+      'This workspace already has lecture or account setup. Continue the existing setup or use recovery instead.';
+
+  @override
+  String get setupLocalOwnershipFailed =>
+      'Could not verify local workspace ownership. Try again.';
+
+  @override
+  String get setupPortalBothFields =>
+      'Enter both Portal fields, or leave both blank to skip.';
+
+  @override
+  String get setupMoodleBothFields =>
+      'Enter both Moodle fields, or leave both blank to skip.';
 }

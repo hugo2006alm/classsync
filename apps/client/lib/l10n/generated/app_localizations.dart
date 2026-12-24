@@ -791,6 +791,504 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Portal values stay official. Manual provisional values are always labeled.'**
   String get noGradesCachedHelp;
+
+  /// No description provided for @setupWelcomeEyebrow.
+  ///
+  /// In en, this message translates to:
+  /// **'WELCOME TO YOUR STUDY DESK'**
+  String get setupWelcomeEyebrow;
+
+  /// No description provided for @setupWelcomeTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'From lecture to study notes, quietly.'**
+  String get setupWelcomeTitle;
+
+  /// No description provided for @setupWelcomeDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Use your academic workspace on its own, or connect lecture automation to turn completed Fireflies lectures into Notion study notes.'**
+  String get setupWelcomeDescription;
+
+  /// No description provided for @setupLocalOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Academic workspace only'**
+  String get setupLocalOnly;
+
+  /// No description provided for @setupLocalOnlyHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Timetable, grades and tasks. No AI or relay account needed.'**
+  String get setupLocalOnlyHelp;
+
+  /// No description provided for @setupRecovery.
+  ///
+  /// In en, this message translates to:
+  /// **'Use recovery code'**
+  String get setupRecovery;
+
+  /// No description provided for @setupRecoveryHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Already have an account? Restore your saved setup.'**
+  String get setupRecoveryHelp;
+
+  /// No description provided for @setupLectureGuide.
+  ///
+  /// In en, this message translates to:
+  /// **'For lecture automation, have these ready'**
+  String get setupLectureGuide;
+
+  /// No description provided for @setupGuideFireflies.
+  ///
+  /// In en, this message translates to:
+  /// **'A Fireflies API key'**
+  String get setupGuideFireflies;
+
+  /// No description provided for @setupGuideGemini.
+  ///
+  /// In en, this message translates to:
+  /// **'A Gemini API key'**
+  String get setupGuideGemini;
+
+  /// No description provided for @setupGuideNotion.
+  ///
+  /// In en, this message translates to:
+  /// **'A Notion integration token and the ISEP page shared with it'**
+  String get setupGuideNotion;
+
+  /// No description provided for @setupLectureDataNotice.
+  ///
+  /// In en, this message translates to:
+  /// **'Lecture automation sends transcript content and related context to Gemini and publishes generated summaries to Notion. Only process recordings you are authorized to use, and check provider eligibility and terms.'**
+  String get setupLectureDataNotice;
+
+  /// No description provided for @setupRelayRegistration.
+  ///
+  /// In en, this message translates to:
+  /// **'Registration depends on the selected relay. It may allow open registration or require an invite or setup token. If unavailable, account creation cannot continue.'**
+  String get setupRelayRegistration;
+
+  /// No description provided for @setupRelayPolicyCheck.
+  ///
+  /// In en, this message translates to:
+  /// **'Registration policy is checked before account creation.'**
+  String get setupRelayPolicyCheck;
+
+  /// No description provided for @setupPrivacyDisclosure.
+  ///
+  /// In en, this message translates to:
+  /// **'Keys are stored in the device\'s secure storage. If you pair devices, provider credentials and selected job/task data, including titles and task descriptions, also travel in encrypted account snapshots. The relay handles webhook and sync metadata.'**
+  String get setupPrivacyDisclosure;
+
+  /// No description provided for @setupAcademicEyebrow.
+  ///
+  /// In en, this message translates to:
+  /// **'ACADEMIC SOURCES · OPTIONAL'**
+  String get setupAcademicEyebrow;
+
+  /// No description provided for @setupAcademicTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect your academic sources.'**
+  String get setupAcademicTitle;
+
+  /// No description provided for @setupAcademicLocalDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect either read-only source now or do it later from Settings. Tasks and manual assessments work without ISEP.'**
+  String get setupAcademicLocalDescription;
+
+  /// No description provided for @setupAcademicFullDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Optional: import your timetable and grades. Tasks and manual assessments work without ISEP.'**
+  String get setupAcademicFullDescription;
+
+  /// No description provided for @setupAcademicToggle.
+  ///
+  /// In en, this message translates to:
+  /// **'Use ISEP Portal and Moodle'**
+  String get setupAcademicToggle;
+
+  /// No description provided for @setupAcademicToggleHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'See your timetable and grades from Portal, and assignments from Moodle. You can connect later.'**
+  String get setupAcademicToggleHelp;
+
+  /// No description provided for @setupAcademicLocalPrivacy.
+  ///
+  /// In en, this message translates to:
+  /// **'Read-only. Credentials are stored securely on this device only.'**
+  String get setupAcademicLocalPrivacy;
+
+  /// No description provided for @setupAcademicPairedPrivacy.
+  ///
+  /// In en, this message translates to:
+  /// **'Read-only. Credentials stay in secure storage and sync only in your encrypted account snapshot.'**
+  String get setupAcademicPairedPrivacy;
+
+  /// No description provided for @setupPortalSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Recommended · username and password'**
+  String get setupPortalSubtitle;
+
+  /// No description provided for @setupPortalUsername.
+  ///
+  /// In en, this message translates to:
+  /// **'Portal username or ISEP email'**
+  String get setupPortalUsername;
+
+  /// No description provided for @setupPortalUsernameHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Username and password are both required on the first connection.'**
+  String get setupPortalUsernameHelp;
+
+  /// No description provided for @setupPortalPassword.
+  ///
+  /// In en, this message translates to:
+  /// **'Portal password'**
+  String get setupPortalPassword;
+
+  /// No description provided for @setupPortalPasswordHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Same password used at portal.isep.ipp.pt'**
+  String get setupPortalPasswordHint;
+
+  /// No description provided for @setupMoodleSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Optional · ISEP username and password'**
+  String get setupMoodleSubtitle;
+
+  /// No description provided for @setupUsePortalCredentials.
+  ///
+  /// In en, this message translates to:
+  /// **'Use Portal credentials'**
+  String get setupUsePortalCredentials;
+
+  /// No description provided for @setupMoodleUsername.
+  ///
+  /// In en, this message translates to:
+  /// **'Moodle username or ISEP email'**
+  String get setupMoodleUsername;
+
+  /// No description provided for @setupMoodleUsernameHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Usually the same username as the Portal'**
+  String get setupMoodleUsernameHint;
+
+  /// No description provided for @setupMoodlePassword.
+  ///
+  /// In en, this message translates to:
+  /// **'Moodle password'**
+  String get setupMoodlePassword;
+
+  /// No description provided for @setupMoodlePasswordHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Leave blank to connect later'**
+  String get setupMoodlePasswordHint;
+
+  /// No description provided for @setupMoodleTokenHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'ClassSync exchanges these credentials for a Moodle app token. It stores only the token and clears the password from the form.'**
+  String get setupMoodleTokenHelp;
+
+  /// No description provided for @setupConnectLater.
+  ///
+  /// In en, this message translates to:
+  /// **'You can connect or replace either source later from Academic → Connections.'**
+  String get setupConnectLater;
+
+  /// No description provided for @setupAccountEyebrow.
+  ///
+  /// In en, this message translates to:
+  /// **'YOUR ACCOUNT'**
+  String get setupAccountEyebrow;
+
+  /// No description provided for @setupAccountRestoreTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Restore your study desk.'**
+  String get setupAccountRestoreTitle;
+
+  /// No description provided for @setupAccountNewTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep each person separate.'**
+  String get setupAccountNewTitle;
+
+  /// No description provided for @setupAccountDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'One private account connects your own PCs and phone. Other people create their own account, keys, Notion workspace, and queue.'**
+  String get setupAccountDescription;
+
+  /// No description provided for @setupAccountName.
+  ///
+  /// In en, this message translates to:
+  /// **'Your name'**
+  String get setupAccountName;
+
+  /// No description provided for @setupAccountNameHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Name shown across your ClassSync devices'**
+  String get setupAccountNameHint;
+
+  /// No description provided for @setupAccountNew.
+  ///
+  /// In en, this message translates to:
+  /// **'New account'**
+  String get setupAccountNew;
+
+  /// No description provided for @setupAccountJoin.
+  ///
+  /// In en, this message translates to:
+  /// **'Join mine'**
+  String get setupAccountJoin;
+
+  /// No description provided for @setupAccountRecoveryHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Use your recovery code to restore saved API keys and Notion mappings. No registration token needed.'**
+  String get setupAccountRecoveryHelp;
+
+  /// No description provided for @setupAccountCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Recovery code from your first device'**
+  String get setupAccountCode;
+
+  /// No description provided for @setupCustomRelay.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom relay (optional)'**
+  String get setupCustomRelay;
+
+  /// No description provided for @setupRelayUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'Relay URL'**
+  String get setupRelayUrl;
+
+  /// No description provided for @setupJoinAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Join account'**
+  String get setupJoinAccount;
+
+  /// No description provided for @setupCreateAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Create private account'**
+  String get setupCreateAccount;
+
+  /// No description provided for @setupAccountRecoveryTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Account recovery'**
+  String get setupAccountRecoveryTitle;
+
+  /// No description provided for @setupAccountSaveCodeHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Save this recovery code before continuing. It restores account identity and decrypts account configuration on another device.'**
+  String get setupAccountSaveCodeHelp;
+
+  /// No description provided for @setupCopyRecoveryCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy recovery code'**
+  String get setupCopyRecoveryCode;
+
+  /// No description provided for @setupRecoveryCodeSecurity.
+  ///
+  /// In en, this message translates to:
+  /// **'Save the recovery code in a password manager. The relay cannot decrypt your synced API keys or settings.'**
+  String get setupRecoveryCodeSecurity;
+
+  /// No description provided for @setupReadyEyebrow.
+  ///
+  /// In en, this message translates to:
+  /// **'READY'**
+  String get setupReadyEyebrow;
+
+  /// No description provided for @setupLocalReadyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Your academic workspace is ready.'**
+  String get setupLocalReadyTitle;
+
+  /// No description provided for @setupLocalReadyDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Your records stay on this device. No lecture services, account or relay are connected. If you skipped ISEP sources, connect them later in Settings.'**
+  String get setupLocalReadyDescription;
+
+  /// No description provided for @setupLocalReadyPrivacy.
+  ///
+  /// In en, this message translates to:
+  /// **'Local workspace only. Automatic lecture processing and cross-device account sync are not configured.'**
+  String get setupLocalReadyPrivacy;
+
+  /// No description provided for @setupStart.
+  ///
+  /// In en, this message translates to:
+  /// **'Start setup'**
+  String get setupStart;
+
+  /// No description provided for @setupTestContinue.
+  ///
+  /// In en, this message translates to:
+  /// **'Test & continue'**
+  String get setupTestContinue;
+
+  /// No description provided for @setupSaveSkip.
+  ///
+  /// In en, this message translates to:
+  /// **'Save or skip'**
+  String get setupSaveSkip;
+
+  /// No description provided for @setupCheckRelayContinue.
+  ///
+  /// In en, this message translates to:
+  /// **'Check relay & continue'**
+  String get setupCheckRelayContinue;
+
+  /// No description provided for @setupContinue.
+  ///
+  /// In en, this message translates to:
+  /// **'Continue'**
+  String get setupContinue;
+
+  /// No description provided for @setupFinish.
+  ///
+  /// In en, this message translates to:
+  /// **'Finish setup'**
+  String get setupFinish;
+
+  /// No description provided for @setupBack.
+  ///
+  /// In en, this message translates to:
+  /// **'Back'**
+  String get setupBack;
+
+  /// No description provided for @setupProgress.
+  ///
+  /// In en, this message translates to:
+  /// **'Setup progress'**
+  String get setupProgress;
+
+  /// No description provided for @setupRailTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Setup syllabus'**
+  String get setupRailTitle;
+
+  /// No description provided for @setupRailPrivacyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Private by design'**
+  String get setupRailPrivacyTitle;
+
+  /// No description provided for @setupRailPrivacy.
+  ///
+  /// In en, this message translates to:
+  /// **'Device keys are stored securely. Pairing syncs encrypted setup, including provider credentials.'**
+  String get setupRailPrivacy;
+
+  /// No description provided for @setupStepWelcome.
+  ///
+  /// In en, this message translates to:
+  /// **'Welcome'**
+  String get setupStepWelcome;
+
+  /// No description provided for @setupStepAcademic.
+  ///
+  /// In en, this message translates to:
+  /// **'Academic'**
+  String get setupStepAcademic;
+
+  /// No description provided for @setupStepRelay.
+  ///
+  /// In en, this message translates to:
+  /// **'Relay'**
+  String get setupStepRelay;
+
+  /// No description provided for @setupStepAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Account'**
+  String get setupStepAccount;
+
+  /// No description provided for @setupStepAutomation.
+  ///
+  /// In en, this message translates to:
+  /// **'Automation'**
+  String get setupStepAutomation;
+
+  /// No description provided for @setupStepReady.
+  ///
+  /// In en, this message translates to:
+  /// **'Ready'**
+  String get setupStepReady;
+
+  /// No description provided for @setupStepCompleted.
+  ///
+  /// In en, this message translates to:
+  /// **'completed'**
+  String get setupStepCompleted;
+
+  /// No description provided for @setupStepCurrent.
+  ///
+  /// In en, this message translates to:
+  /// **'current'**
+  String get setupStepCurrent;
+
+  /// No description provided for @setupStepUpcoming.
+  ///
+  /// In en, this message translates to:
+  /// **'upcoming'**
+  String get setupStepUpcoming;
+
+  /// Accessible setup progress step label.
+  ///
+  /// In en, this message translates to:
+  /// **'Step {index}, {label}, {status}'**
+  String setupStepSemantics(int index, String label, String status);
+
+  /// No description provided for @setupLocalIncompatible.
+  ///
+  /// In en, this message translates to:
+  /// **'This workspace already has lecture or account setup. Continue the existing setup or use recovery instead.'**
+  String get setupLocalIncompatible;
+
+  /// No description provided for @setupLocalOwnershipFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not verify local workspace ownership. Try again.'**
+  String get setupLocalOwnershipFailed;
+
+  /// No description provided for @setupPortalBothFields.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter both Portal fields, or leave both blank to skip.'**
+  String get setupPortalBothFields;
+
+  /// No description provided for @setupMoodleBothFields.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter both Moodle fields, or leave both blank to skip.'**
+  String get setupMoodleBothFields;
 }
 
 class _AppLocalizationsDelegate
