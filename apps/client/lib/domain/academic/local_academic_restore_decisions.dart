@@ -104,6 +104,27 @@ final class LocalAcademicRestoreReviewedChoices {
   int count(LocalAcademicRestoreChoiceKind choice) =>
       choices.where((item) => item.choice == choice).length;
 
+  /// Reuse the same pure reviewed/current check before showing choices or
+  /// continuing a review. It does not validate any choices, acquire a lock,
+  /// establish ownership or authorize a write; the caller must still inspect
+  /// the real context independently before any later restore operation.
+  static void requireCurrentReview({
+    required LocalAcademicBackupPayload reviewedTarget,
+    required LocalAcademicBackupPayload reviewedIncoming,
+    required LocalAcademicRestoreBoundary reviewedBoundary,
+    required LocalAcademicBackupPayload recheckedTarget,
+    required LocalAcademicBackupPayload recheckedIncoming,
+    required LocalAcademicRestoreBoundary recheckedBoundary,
+  }) {
+    _requireSameBoundary(reviewedBoundary, recheckedBoundary);
+    // Compare actual typed values, not just the classification: two different
+    // targets could have the very same conflict status.
+    if (!_samePayload(reviewedTarget, recheckedTarget) ||
+        !_samePayload(reviewedIncoming, recheckedIncoming)) {
+      throw const FormatException('Local restore review is stale.');
+    }
+  }
+
   factory LocalAcademicRestoreReviewedChoices.validate({
     required LocalAcademicBackupPayload reviewedTarget,
     required LocalAcademicBackupPayload reviewedIncoming,
@@ -113,13 +134,14 @@ final class LocalAcademicRestoreReviewedChoices {
     required LocalAcademicRestoreBoundary recheckedBoundary,
     required Iterable<LocalAcademicRestoreChoice> proposedChoices,
   }) {
-    _requireSameBoundary(reviewedBoundary, recheckedBoundary);
-    // Compare the actual typed values, not just the classification: two
-    // different targets could have the very same conflict status.
-    if (!_samePayload(reviewedTarget, recheckedTarget) ||
-        !_samePayload(reviewedIncoming, recheckedIncoming)) {
-      throw const FormatException('Local restore review is stale.');
-    }
+    requireCurrentReview(
+      reviewedTarget: reviewedTarget,
+      reviewedIncoming: reviewedIncoming,
+      reviewedBoundary: reviewedBoundary,
+      recheckedTarget: recheckedTarget,
+      recheckedIncoming: recheckedIncoming,
+      recheckedBoundary: recheckedBoundary,
+    );
 
     final comparison = LocalAcademicRestoreComparison.compare(
       target: recheckedTarget,

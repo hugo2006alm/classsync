@@ -1289,6 +1289,354 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Enter both Moodle fields, or leave both blank to skip.'**
   String get setupMoodleBothFields;
+
+  /// No description provided for @restoreReviewTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Backup preview'**
+  String get restoreReviewTitle;
+
+  /// No description provided for @restoreReviewOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Review your choices. Nothing is changed on this screen.'**
+  String get restoreReviewOnly;
+
+  /// No description provided for @restoreReviewScope.
+  ///
+  /// In en, this message translates to:
+  /// **'Manual evaluations, provisional grades and local tasks only. No account settings, credentials or imported records.'**
+  String get restoreReviewScope;
+
+  /// Dormant local backup review count; no data is applied.
+  ///
+  /// In en, this message translates to:
+  /// **'{resolved} of {total} choices'**
+  String restoreReviewProgress(int resolved, int total);
+
+  /// No description provided for @restoreNeedsChoice.
+  ///
+  /// In en, this message translates to:
+  /// **'Needs a choice'**
+  String get restoreNeedsChoice;
+
+  /// No description provided for @restoreAllRecords.
+  ///
+  /// In en, this message translates to:
+  /// **'All records'**
+  String get restoreAllRecords;
+
+  /// Dormant local backup review count; no data is applied.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{1 conflict} other{{count} conflicts}}'**
+  String restoreConflictCount(int count);
+
+  /// Dormant local backup review count; no data is applied.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{1 new record} other{{count} new records}}'**
+  String restoreIncomingCount(int count);
+
+  /// Dormant local backup review count; no data is applied.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{1 unchanged record} other{{count} unchanged records}}'**
+  String restoreUnchangedCount(int count);
+
+  /// Dormant local backup review count; no data is applied.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{1 existing record preserved} other{{count} existing records preserved}}'**
+  String restoreTargetOnlyCount(int count);
+
+  /// No description provided for @restoreConflictLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Conflict'**
+  String get restoreConflictLabel;
+
+  /// No description provided for @restoreIncomingLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'New record'**
+  String get restoreIncomingLabel;
+
+  /// No description provided for @restoreUnchangedLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Unchanged'**
+  String get restoreUnchangedLabel;
+
+  /// No description provided for @restoreTargetOnlyLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Existing record preserved'**
+  String get restoreTargetOnlyLabel;
+
+  /// No description provided for @restoreCurrent.
+  ///
+  /// In en, this message translates to:
+  /// **'Current record'**
+  String get restoreCurrent;
+
+  /// No description provided for @restoreBackup.
+  ///
+  /// In en, this message translates to:
+  /// **'Backup record'**
+  String get restoreBackup;
+
+  /// No description provided for @restoreAllFields.
+  ///
+  /// In en, this message translates to:
+  /// **'View all fields'**
+  String get restoreAllFields;
+
+  /// No description provided for @restoreKeepCurrent.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep current'**
+  String get restoreKeepCurrent;
+
+  /// No description provided for @restoreUseBackup.
+  ///
+  /// In en, this message translates to:
+  /// **'Use backup version'**
+  String get restoreUseBackup;
+
+  /// No description provided for @restoreSkip.
+  ///
+  /// In en, this message translates to:
+  /// **'Skip'**
+  String get restoreSkip;
+
+  /// No description provided for @restoreChooseSubject.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose the subject association'**
+  String get restoreChooseSubject;
+
+  /// No description provided for @restoreUnlinked.
+  ///
+  /// In en, this message translates to:
+  /// **'Leave unlinked'**
+  String get restoreUnlinked;
+
+  /// No description provided for @restoreHintWarning.
+  ///
+  /// In en, this message translates to:
+  /// **'A backup reference is not a verified association.'**
+  String get restoreHintWarning;
+
+  /// No description provided for @restoreNoVerifiedSubjects.
+  ///
+  /// In en, this message translates to:
+  /// **'There are no verified subjects to link.'**
+  String get restoreNoVerifiedSubjects;
+
+  /// No description provided for @restoreBlockedRecord.
+  ///
+  /// In en, this message translates to:
+  /// **'This record cannot be used in this review.'**
+  String get restoreBlockedRecord;
+
+  /// Dormant local backup review count; no data is applied.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{1 choice remains.} other{{count} choices remain.}}'**
+  String restoreMissingChoices(int count);
+
+  /// Dormant local backup review count; no data is applied.
+  ///
+  /// In en, this message translates to:
+  /// **'New records selected: {count} / {slots}'**
+  String restoreCapacityCount(int count, int slots);
+
+  /// No description provided for @restoreCapacityError.
+  ///
+  /// In en, this message translates to:
+  /// **'Too many additions for the supplied limit. Change a choice.'**
+  String get restoreCapacityError;
+
+  /// No description provided for @restoreStale.
+  ///
+  /// In en, this message translates to:
+  /// **'The data for this review changed. Compare again.'**
+  String get restoreStale;
+
+  /// No description provided for @restoreUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'This review is unavailable for the supplied workspace or subject list.'**
+  String get restoreUnavailable;
+
+  /// No description provided for @restoreReviewInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'These choices cannot be reviewed. Check the records.'**
+  String get restoreReviewInvalid;
+
+  /// No description provided for @restoreCompareAgain.
+  ///
+  /// In en, this message translates to:
+  /// **'Compare again'**
+  String get restoreCompareAgain;
+
+  /// No description provided for @restoreReviewAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Review choices'**
+  String get restoreReviewAction;
+
+  /// No description provided for @restoreReviewedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Choices reviewed'**
+  String get restoreReviewedTitle;
+
+  /// No description provided for @restoreNothingChanged.
+  ///
+  /// In en, this message translates to:
+  /// **'Nothing was changed.'**
+  String get restoreNothingChanged;
+
+  /// No description provided for @restoreBackToChoices.
+  ///
+  /// In en, this message translates to:
+  /// **'Back to choices'**
+  String get restoreBackToChoices;
+
+  /// No description provided for @restoreClose.
+  ///
+  /// In en, this message translates to:
+  /// **'Close'**
+  String get restoreClose;
+
+  /// No description provided for @restoreClosedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Review closed'**
+  String get restoreClosedTitle;
+
+  /// No description provided for @restoreNoActionable.
+  ///
+  /// In en, this message translates to:
+  /// **'No choices are needed. Existing records stay preserved.'**
+  String get restoreNoActionable;
+
+  /// No description provided for @restoreNoValue.
+  ///
+  /// In en, this message translates to:
+  /// **'Not set'**
+  String get restoreNoValue;
+
+  /// No description provided for @restoreEmptyText.
+  ///
+  /// In en, this message translates to:
+  /// **'Empty'**
+  String get restoreEmptyText;
+
+  /// No description provided for @restoreReference.
+  ///
+  /// In en, this message translates to:
+  /// **'Unverified subject reference'**
+  String get restoreReference;
+
+  /// No description provided for @restoreStart.
+  ///
+  /// In en, this message translates to:
+  /// **'Start'**
+  String get restoreStart;
+
+  /// No description provided for @restoreEnd.
+  ///
+  /// In en, this message translates to:
+  /// **'End'**
+  String get restoreEnd;
+
+  /// No description provided for @restoreDue.
+  ///
+  /// In en, this message translates to:
+  /// **'Deadline'**
+  String get restoreDue;
+
+  /// No description provided for @restoreLocation.
+  ///
+  /// In en, this message translates to:
+  /// **'Location'**
+  String get restoreLocation;
+
+  /// No description provided for @restoreReminder.
+  ///
+  /// In en, this message translates to:
+  /// **'Reminder (minutes)'**
+  String get restoreReminder;
+
+  /// No description provided for @restoreAcademicYear.
+  ///
+  /// In en, this message translates to:
+  /// **'Academic year'**
+  String get restoreAcademicYear;
+
+  /// No description provided for @restoreGrade.
+  ///
+  /// In en, this message translates to:
+  /// **'Provisional grade'**
+  String get restoreGrade;
+
+  /// No description provided for @restoreWeightFraction.
+  ///
+  /// In en, this message translates to:
+  /// **'Stored weight fraction'**
+  String get restoreWeightFraction;
+
+  /// No description provided for @restoreMinimum.
+  ///
+  /// In en, this message translates to:
+  /// **'Minimum grade'**
+  String get restoreMinimum;
+
+  /// No description provided for @restoreTaskStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Task status'**
+  String get restoreTaskStatus;
+
+  /// No description provided for @restoreTaskPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Pending'**
+  String get restoreTaskPending;
+
+  /// No description provided for @restoreTaskCompleted.
+  ///
+  /// In en, this message translates to:
+  /// **'Completed'**
+  String get restoreTaskCompleted;
+
+  /// No description provided for @restoreTaskDismissed.
+  ///
+  /// In en, this message translates to:
+  /// **'Dismissed'**
+  String get restoreTaskDismissed;
+
+  /// No description provided for @restoreFieldRecordId.
+  ///
+  /// In en, this message translates to:
+  /// **'Record identity'**
+  String get restoreFieldRecordId;
+
+  /// No description provided for @restoreAssessmentComponent.
+  ///
+  /// In en, this message translates to:
+  /// **'Assessment component'**
+  String get restoreAssessmentComponent;
+
+  /// Explicit linking action referring to a supplied verified subject display label, distinct from leave unlinked.
+  ///
+  /// In en, this message translates to:
+  /// **'Link to “{label}”'**
+  String restoreLinkVerifiedSubject(String label);
 }
 
 class _AppLocalizationsDelegate
