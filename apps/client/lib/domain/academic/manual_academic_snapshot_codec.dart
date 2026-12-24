@@ -37,6 +37,26 @@ abstract final class ManualAcademicSnapshotCodec {
       (row.kind == AcademicRecordKind.evaluation ||
           row.kind == AcademicRecordKind.grade);
 
+  /// Structural identity/evidence allowlist for a supplied manual row. The
+  /// semantic values remain candidates: callers must validate their own typed
+  /// schema and bounds (account wire and local portable payload are distinct).
+  /// Return isolated scalar containers, never a reference to unknown nested
+  /// content. No account, DB or provider operation is performed.
+  static Map<String, Map<String, Object?>> ownedFieldCandidates(
+    AcademicRecord row,
+  ) {
+    final groups = _groupsFor(row);
+    if (groups.values
+        .expand((group) => group.values)
+        .any((value) => value != null && value is! String && value is! num)) {
+      throw const FormatException('Unsupported manual academic field value.');
+    }
+    return Map.unmodifiable({
+      for (final entry in groups.entries)
+        entry.key: Map<String, Object?>.unmodifiable(entry.value),
+    });
+  }
+
   static AcademicSnapshotKind _kind(AcademicRecordKind kind) => switch (kind) {
     AcademicRecordKind.evaluation => AcademicSnapshotKind.manualEvaluation,
     AcademicRecordKind.grade => AcademicSnapshotKind.manualGrade,
