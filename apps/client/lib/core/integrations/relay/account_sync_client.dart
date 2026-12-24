@@ -221,25 +221,40 @@ class AccountSyncClient {
     );
   }
 
-  Future<void> disconnect(SecureCredentialStore store) =>
-      AcademicAccountGuard.exclusive(() async {
-        // Deactivate before changing any other pairing field. Rotate even for
-        // an already unpaired profile, so an earlier HTTP join cannot undo it.
-        await store.delete(CredentialKey.syncAccountId);
-        await store.write(
-          CredentialKey.syncPairingGeneration,
-          const Uuid().v4(),
-        );
-        for (final key in const [
-          CredentialKey.syncAccountAuthSecret,
-          CredentialKey.syncEncryptionKey,
-          CredentialKey.syncDeviceId,
-          CredentialKey.syncConfigRevision,
-          CredentialKey.syncJobsRevision,
-        ]) {
-          await store.delete(key);
-        }
-      });
+  Future<void> disconnect(
+    SecureCredentialStore store,
+  ) => AcademicAccountGuard.exclusive(() async {
+    // Deactivate before changing any other pairing field. Rotate even for
+    // an already unpaired profile, so an earlier HTTP join cannot undo it.
+    const failure = FormatException(
+      'Pairing could not be disconnected completely. Retry from the current workspace.',
+    );
+    await store.delete(CredentialKey.syncAccountId);
+    if (await store.read(CredentialKey.syncAccountId) != null) {
+      throw failure;
+    }
+    final generation = const Uuid().v4();
+    await store.write(CredentialKey.syncPairingGeneration, generation);
+    if (await store.read(CredentialKey.syncPairingGeneration) != generation) {
+      throw failure;
+    }
+    const keys = [
+      CredentialKey.syncAccountAuthSecret,
+      CredentialKey.syncEncryptionKey,
+      CredentialKey.syncDeviceId,
+      CredentialKey.syncConfigRevision,
+      CredentialKey.syncJobsRevision,
+    ];
+    for (final key in keys) {
+      await store.delete(key);
+    }
+    // Native secure storage may acknowledge an operation that did not
+    // persist. Never report a complete disconnect with pairing material
+    // left behind; the active ID remains absent and retry is safe.
+    for (final key in keys) {
+      if (await store.read(key) != null) throw failure;
+    }
+  });
 
   Future<AccountWebhookConfig> webhookConfig({
     required String baseUrl,
@@ -680,6 +695,12 @@ class AccountSyncClient {
     // Keep an incomplete transition unpaired even if native secure storage
     // fails between sequential writes. Publish the active account ID last.
     await store.delete(CredentialKey.syncAccountId);
+    if (await store.read(CredentialKey.syncAccountId) != null) {
+      // Do not rotate any field while the old active marker is still present.
+      throw const FormatException(
+        'Pairing could not be saved completely. Join the same account again.',
+      );
+    }
     final values = {
       CredentialKey.syncPairingGeneration: const Uuid().v4(),
       CredentialKey.syncLocalOwnerId: account.id,
