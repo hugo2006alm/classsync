@@ -127,6 +127,60 @@ void main() {
     },
   );
 
+  test(
+    'partial pairing write stays unpaired and preserves the same local owner',
+    () async {
+      final dio = Dio();
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            handler.resolve(
+              Response<void>(requestOptions: options, statusCode: 200),
+            );
+          },
+        ),
+      );
+      final client = AccountSyncClient(dio: dio);
+      final store = _SerializedCredentialStore();
+      const source = SyncAccount(
+        id: '12345678-1234-1234-1234-123456789012',
+        authSecret: 'abcdefghijklmnopqrstuvwxyz1234567890ABCDEFG',
+        encryptionKey: 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=',
+        deviceId: 'original',
+      );
+      await client.joinAccount(
+        baseUrl: 'https://relay.test',
+        recoveryCode: source.recoveryCode,
+        store: store,
+      );
+      final generation = await store.read(CredentialKey.syncPairingGeneration);
+      expect(generation, isNotNull);
+      store.failWrite = CredentialKey.syncDeviceId;
+      await expectLater(
+        client.joinAccount(
+          baseUrl: 'https://relay.test',
+          recoveryCode: source.recoveryCode,
+          store: store,
+        ),
+        throwsStateError,
+      );
+      expect(await client.readAccount(store), isNull);
+      expect(await store.read(CredentialKey.syncLocalOwnerId), source.id);
+      expect(
+        await store.read(CredentialKey.syncPairingGeneration),
+        isNot(generation),
+      );
+      store.failWrite = null;
+      final restored = await client.joinAccount(
+        baseUrl: 'https://relay.test',
+        recoveryCode: source.recoveryCode,
+        store: store,
+      );
+      expect((await client.readAccount(store))!.deviceId, restored.deviceId);
+      expect(store.lastWrite, CredentialKey.syncAccountId);
+    },
+  );
+
   test('setup credential batch serializes every secure write', () async {
     final store = _SerializedCredentialStore();
 
@@ -213,16 +267,19 @@ void main() {
 class _SerializedCredentialStore extends SecureCredentialStore {
   final _values = <CredentialKey, String>{};
   var _writeInProgress = false;
+  CredentialKey? failWrite, lastWrite;
 
   @override
   Future<String?> read(CredentialKey key) async => _values[key];
 
   @override
   Future<void> write(CredentialKey key, String value) async {
+    if (key == failWrite) throw StateError('synthetic secure write error');
     if (_writeInProgress) return;
     _writeInProgress = true;
     await Future<void>.delayed(Duration.zero);
     _values[key] = value;
+    lastWrite = key;
     _writeInProgress = false;
   }
 

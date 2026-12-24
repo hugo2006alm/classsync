@@ -1,11 +1,14 @@
 import 'dart:convert';
 import 'dart:async';
 
+import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart';
 import 'package:drift_flutter/drift_flutter.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../domain/academic/academic_models.dart';
 import '../../domain/academic/academic_hub_models.dart';
+import '../../domain/academic/academic_snapshot.dart';
 import '../../domain/settings/app_settings.dart';
 import '../../domain/sync/sync_models.dart';
 
@@ -166,6 +169,46 @@ class AcademicChangeRecords extends Table {
   DateTimeColumn get changedAt => dateTime()();
 }
 
+/// Only account-owned typed academic state, not provider caches, credentials,
+/// transcripts or notification schedules. A profile has at most one owner.
+@DataClassName('AcademicSnapshotCheckpointRow')
+class AcademicSnapshotCheckpoints extends Table {
+  IntColumn get id => integer().withDefault(const Constant(1))();
+  TextColumn get ownerAccountId => text()();
+  TextColumn get writerId => text()();
+  TextColumn get snapshotJson => text()();
+  IntColumn get confirmedRevision => integer().withDefault(const Constant(0))();
+  TextColumn get remoteFingerprint => text().nullable()();
+  IntColumn get generation => integer().withDefault(const Constant(0))();
+
+  @override
+  Set<Column<Object>> get primaryKey => {id};
+
+  @override
+  List<String> get customConstraints => const ['CHECK (id = 1)'];
+}
+
+class AcademicSyncCheckpoint {
+  const AcademicSyncCheckpoint({
+    required this.writerId,
+    required this.snapshot,
+    required this.confirmedRevision,
+    required this.generation,
+    this.remoteFingerprint,
+  });
+
+  final String writerId;
+  final AcademicSnapshot snapshot;
+  final int confirmedRevision;
+  final int generation;
+  final String? remoteFingerprint;
+
+  bool get pending => confirmedRevision == 0
+      ? snapshot.records.isNotEmpty
+      : sha256.convert(utf8.encode(snapshot.encode())).toString() !=
+            remoteFingerprint;
+}
+
 @DriftDatabase(
   tables: [
     CachedSubjects,
@@ -176,6 +219,7 @@ class AcademicChangeRecords extends Table {
     ClassificationCorrections,
     AcademicCacheRecords,
     AcademicChangeRecords,
+    AcademicSnapshotCheckpoints,
   ],
 )
 class ClassSyncDatabase extends _$ClassSyncDatabase {
@@ -183,7 +227,7 @@ class ClassSyncDatabase extends _$ClassSyncDatabase {
     : super(executor ?? driftDatabase(name: 'classsync'));
 
   @override
-  int get schemaVersion => 11;
+  int get schemaVersion => 12;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -269,8 +313,295 @@ class ClassSyncDatabase extends _$ClassSyncDatabase {
           );
         }
       }
+      if (from < 12) {
+        // Additive and empty: never infer a paired owner or seed from imported
+        // cache on migration. An explicitly verified owner initializes later.
+        await migrator.createTable(academicSnapshotCheckpoints);
+      }
     },
   );
+
+  static const _maxAcademicSequence = 9007199254740991;
+
+  Future<AcademicSnapshotCheckpointRow?> _ownedAcademicCheckpoint(
+    String accountId,
+  ) async {
+    // Validate identity before reading the checkpoint. The pairing owner still
+    // must be checked against the secure store by the calling service.
+    AcademicSnapshot.empty(accountId);
+    final row = await (select(
+      academicSnapshotCheckpoints,
+    )..where((row) => row.id.equals(1))).getSingleOrNull();
+    if (row != null && row.ownerAccountId != accountId) {
+      throw const FormatException(
+        'The local academic checkpoint belongs to another account.',
+      );
+    }
+    return row;
+  }
+
+  AcademicSyncCheckpoint _decodeAcademicCheckpoint(
+    AcademicSnapshotCheckpointRow row,
+  ) {
+    if (row.generation < 0 ||
+        row.generation > _maxAcademicSequence ||
+        row.confirmedRevision < 0 ||
+        row.confirmedRevision > _maxAcademicSequence ||
+        (row.confirmedRevision == 0 && row.remoteFingerprint != null) ||
+        (row.confirmedRevision > 0 &&
+            (row.remoteFingerprint?.length != 64 ||
+                !RegExp(
+                  r'^[0-9a-f]{64}$',
+                ).hasMatch(row.remoteFingerprint ?? '')))) {
+      throw const FormatException(
+        'Invalid saved academic checkpoint metadata.',
+      );
+    }
+    if (row.writerId.length != 36 ||
+        !RegExp(
+          r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+        ).hasMatch(row.writerId)) {
+      throw const FormatException('Invalid saved academic writer identity.');
+    }
+    return AcademicSyncCheckpoint(
+      writerId: row.writerId,
+      snapshot: AcademicSnapshot.decode(
+        row.snapshotJson,
+        expectedAccountId: row.ownerAccountId,
+      ),
+      confirmedRevision: row.confirmedRevision,
+      generation: row.generation,
+      remoteFingerprint: row.remoteFingerprint,
+    );
+  }
+
+  /// Block legacy manual writers once a durable causal checkpoint exists.
+  /// Must be used in the same transaction as the legacy write.
+  Future<void> guardLegacyManualAcademicWrite() async {
+    final row = await (select(
+      academicSnapshotCheckpoints,
+    )..where((row) => row.id.equals(1))).getSingleOrNull();
+    if (row != null) {
+      throw const FormatException(
+        'Manage manual records in the academic workspace.',
+      );
+    }
+  }
+
+  Future<AcademicSyncCheckpoint?> readAcademicCheckpoint(
+    String accountId,
+  ) async {
+    final row = await _ownedAcademicCheckpoint(accountId);
+    return row == null ? null : _decodeAcademicCheckpoint(row);
+  }
+
+  /// Explicit initialization after the caller has verified the secure pairing
+  /// owner. A fresh writer is generated and the optional local-only migration
+  /// seed is committed in the same transaction. On retry never reseed/reset.
+  Future<AcademicSyncCheckpoint> initializeAcademicCheckpoint({
+    required String accountId,
+    required AcademicSnapshot Function(String writerId) seed,
+  }) => transaction(() async {
+    final existing = await _ownedAcademicCheckpoint(accountId);
+    if (existing != null) return _decodeAcademicCheckpoint(existing);
+    final writer = const Uuid().v4();
+    final snapshot = seed(writer);
+    if (snapshot.accountId != accountId ||
+        snapshot.clock.keys.any((key) => key != writer)) {
+      throw const FormatException('Invalid local academic migration seed.');
+    }
+    final encoded = snapshot.encode();
+    await into(academicSnapshotCheckpoints).insert(
+      AcademicSnapshotCheckpointsCompanion.insert(
+        ownerAccountId: accountId,
+        writerId: writer,
+        snapshotJson: encoded,
+      ),
+    );
+    return AcademicSyncCheckpoint(
+      writerId: writer,
+      snapshot: snapshot,
+      confirmedRevision: 0,
+      generation: 0,
+    );
+  });
+
+  /// Build a local mutation inside the transaction, from the latest persisted
+  /// causal clock and identity. The generation guards stale UI actions. Actual
+  /// UI materialization must share this transaction when the service is wired.
+  Future<AcademicSyncCheckpoint> mutateAcademicCheckpoint({
+    required String accountId,
+    required int expectedGeneration,
+    required AcademicSnapshot Function(
+      AcademicSnapshot current,
+      String writerId,
+    )
+    mutate,
+  }) => transaction(() async {
+    final row = await _ownedAcademicCheckpoint(accountId);
+    if (row == null) {
+      throw const FormatException('Academic checkpoint is not initialized.');
+    }
+    final current = _decodeAcademicCheckpoint(row);
+    if (current.generation != expectedGeneration) {
+      throw const FormatException(
+        'The academic record changed. Reopen it before editing.',
+      );
+    }
+    final next = mutate(current.snapshot, current.writerId);
+    final encoded = next.encode();
+    if (encoded == current.snapshot.encode()) return current;
+    final before = current.snapshot.clock;
+    final after = next.clock;
+    final writer = current.writerId;
+    if (next.accountId != accountId ||
+        after[writer] != (before[writer] ?? 0) + 1 ||
+        {...before.keys, ...after.keys}
+            .where((key) => key != writer)
+            .any((key) => before[key] != after[key]) ||
+        next.merge(current.snapshot).encode() != encoded) {
+      throw const FormatException(
+        'Academic mutation would discard data or reuse a sequence.',
+      );
+    }
+    return _persistAcademicCheckpoint(
+      row,
+      next,
+      row.confirmedRevision,
+      row.remoteFingerprint,
+    );
+  });
+
+  /// A validated remote read or confirmed upload receipt never replaces local
+  /// pending edits. Older revisions and different contents at a previously
+  /// confirmed revision are rejected. A future remote counter for this local
+  /// writer implies an older restored DB or reused identity; fail closed until
+  /// explicit recovery allocates a fresh writer instead of reusing it.
+  Future<AcademicSyncCheckpoint> mergeObservedAcademicCheckpoint({
+    required String accountId,
+    required int revision,
+    required AcademicSnapshot remote,
+  }) => transaction(() async {
+    final row = await _ownedAcademicCheckpoint(accountId);
+    if (row == null) {
+      throw const FormatException('Academic checkpoint is not initialized.');
+    }
+    final current = _decodeAcademicCheckpoint(row);
+    if (remote.accountId != accountId ||
+        revision < row.confirmedRevision ||
+        revision > _maxAcademicSequence ||
+        (revision == 0 &&
+            (remote.records.isNotEmpty || remote.clock.isNotEmpty))) {
+      throw const FormatException(
+        'Remote academic revision is invalid or older than the saved checkpoint.',
+      );
+    }
+    final digest = revision == 0
+        ? null
+        : sha256.convert(utf8.encode(remote.encode())).toString();
+    if (revision == row.confirmedRevision && digest != row.remoteFingerprint) {
+      throw const FormatException(
+        'Conflicting data for the same academic revision.',
+      );
+    }
+    if ((remote.clock[current.writerId] ?? 0) >
+        (current.snapshot.clock[current.writerId] ?? 0)) {
+      throw const FormatException(
+        'Academic writer sequence is ahead of this restored device. Recovery is required.',
+      );
+    }
+    final merged = current.snapshot.merge(remote);
+    if (merged.encode() == current.snapshot.encode() &&
+        revision == row.confirmedRevision) {
+      return current;
+    }
+    return _persistAcademicCheckpoint(row, merged, revision, digest);
+  });
+
+  /// A validated restore must adopt a fresh writer before edits. Keep the
+  /// saved causal history and relay watermark; only the local writer/CAS
+  /// identity changes. Not a way to forget data or recover across key changes.
+  Future<AcademicSyncCheckpoint> renewAcademicWriterForRecovery({
+    required String accountId,
+    required AcademicSyncCheckpoint expected,
+  }) => transaction(() async {
+    final row = await _ownedAcademicCheckpoint(accountId);
+    if (row == null) {
+      throw const FormatException('Academic checkpoint is not initialized.');
+    }
+    final current = _decodeAcademicCheckpoint(row);
+    if (expected.snapshot.accountId != accountId ||
+        current.writerId != expected.writerId ||
+        current.generation != expected.generation ||
+        current.confirmedRevision != expected.confirmedRevision ||
+        current.remoteFingerprint != expected.remoteFingerprint ||
+        current.snapshot.encode() != expected.snapshot.encode()) {
+      throw const FormatException(
+        'The restored academic workspace changed. Review it again.',
+      );
+    }
+    if (current.snapshot.clock.length >= AcademicSnapshot.maxWriters) {
+      throw const FormatException(
+        'Academic history reached its writer limit. Local records were kept.',
+      );
+    }
+    final writer = const Uuid().v4();
+    if (writer == current.writerId ||
+        current.snapshot.clock.containsKey(writer)) {
+      throw const FormatException('Could not allocate a new academic writer.');
+    }
+    return _persistAcademicCheckpoint(
+      row,
+      current.snapshot,
+      current.confirmedRevision,
+      current.remoteFingerprint,
+      replacementWriterId: writer,
+    );
+  });
+
+  Future<AcademicSyncCheckpoint> _persistAcademicCheckpoint(
+    AcademicSnapshotCheckpointRow previous,
+    AcademicSnapshot snapshot,
+    int revision,
+    String? remoteFingerprint, {
+    String? replacementWriterId,
+  }) async {
+    final nextGeneration = previous.generation + 1;
+    if (nextGeneration > _maxAcademicSequence) {
+      throw const FormatException('Academic checkpoint generation exhausted.');
+    }
+    final updated =
+        await (update(academicSnapshotCheckpoints)..where(
+              (row) =>
+                  row.id.equals(1) &
+                  row.ownerAccountId.equals(previous.ownerAccountId) &
+                  row.writerId.equals(previous.writerId) &
+                  row.generation.equals(previous.generation),
+            ))
+            .write(
+              AcademicSnapshotCheckpointsCompanion(
+                writerId: replacementWriterId == null
+                    ? const Value.absent()
+                    : Value(replacementWriterId),
+                snapshotJson: Value(snapshot.encode()),
+                confirmedRevision: Value(revision),
+                remoteFingerprint: Value(remoteFingerprint),
+                generation: Value(nextGeneration),
+              ),
+            );
+    if (updated != 1) {
+      throw const FormatException(
+        'Academic checkpoint changed. Retry from the saved state.',
+      );
+    }
+    return AcademicSyncCheckpoint(
+      writerId: replacementWriterId ?? previous.writerId,
+      snapshot: snapshot,
+      confirmedRevision: revision,
+      generation: nextGeneration,
+      remoteFingerprint: remoteFingerprint,
+    );
+  }
 
   Future<void> initialize() async {
     final existing = await (select(

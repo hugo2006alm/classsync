@@ -13,6 +13,7 @@ import 'app/classsync_app.dart';
 import 'app/router/app_router.dart';
 import 'core/database/classsync_database.dart';
 import 'core/integrations/portal/isep_portal_client.dart';
+import 'core/notifications/classsync_notification_service.dart';
 import 'core/providers.dart';
 import 'domain/sync/sync_models.dart';
 import 'platform/desktop/desktop_automation_service.dart';
@@ -117,7 +118,7 @@ Future<void> main(List<String> arguments) async {
             ? parts.skip(2).join(':')
             : parts.skip(1).join(':');
         router.go(
-          '/academic?section=${Uri.encodeQueryComponent(section)}&record=${Uri.encodeQueryComponent(record)}',
+          '/academic?section=${Uri.encodeQueryComponent(section)}&record=${Uri.encodeQueryComponent(ClassSyncNotificationService.academicNavigationRecord(record))}',
         );
       } else {
         router.go('/sync/${Uri.encodeComponent(payload)}');

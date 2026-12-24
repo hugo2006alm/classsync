@@ -6335,6 +6335,492 @@ class AcademicChangeRecordsCompanion
   }
 }
 
+class $AcademicSnapshotCheckpointsTable extends AcademicSnapshotCheckpoints
+    with
+        TableInfo<
+          $AcademicSnapshotCheckpointsTable,
+          AcademicSnapshotCheckpointRow
+        > {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $AcademicSnapshotCheckpointsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<int> id = GeneratedColumn<int>(
+    'id',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(1),
+  );
+  static const VerificationMeta _ownerAccountIdMeta = const VerificationMeta(
+    'ownerAccountId',
+  );
+  @override
+  late final GeneratedColumn<String> ownerAccountId = GeneratedColumn<String>(
+    'owner_account_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _writerIdMeta = const VerificationMeta(
+    'writerId',
+  );
+  @override
+  late final GeneratedColumn<String> writerId = GeneratedColumn<String>(
+    'writer_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _snapshotJsonMeta = const VerificationMeta(
+    'snapshotJson',
+  );
+  @override
+  late final GeneratedColumn<String> snapshotJson = GeneratedColumn<String>(
+    'snapshot_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _confirmedRevisionMeta = const VerificationMeta(
+    'confirmedRevision',
+  );
+  @override
+  late final GeneratedColumn<int> confirmedRevision = GeneratedColumn<int>(
+    'confirmed_revision',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _remoteFingerprintMeta = const VerificationMeta(
+    'remoteFingerprint',
+  );
+  @override
+  late final GeneratedColumn<String> remoteFingerprint =
+      GeneratedColumn<String>(
+        'remote_fingerprint',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _generationMeta = const VerificationMeta(
+    'generation',
+  );
+  @override
+  late final GeneratedColumn<int> generation = GeneratedColumn<int>(
+    'generation',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    id,
+    ownerAccountId,
+    writerId,
+    snapshotJson,
+    confirmedRevision,
+    remoteFingerprint,
+    generation,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'academic_snapshot_checkpoints';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<AcademicSnapshotCheckpointRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    }
+    if (data.containsKey('owner_account_id')) {
+      context.handle(
+        _ownerAccountIdMeta,
+        ownerAccountId.isAcceptableOrUnknown(
+          data['owner_account_id']!,
+          _ownerAccountIdMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_ownerAccountIdMeta);
+    }
+    if (data.containsKey('writer_id')) {
+      context.handle(
+        _writerIdMeta,
+        writerId.isAcceptableOrUnknown(data['writer_id']!, _writerIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_writerIdMeta);
+    }
+    if (data.containsKey('snapshot_json')) {
+      context.handle(
+        _snapshotJsonMeta,
+        snapshotJson.isAcceptableOrUnknown(
+          data['snapshot_json']!,
+          _snapshotJsonMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_snapshotJsonMeta);
+    }
+    if (data.containsKey('confirmed_revision')) {
+      context.handle(
+        _confirmedRevisionMeta,
+        confirmedRevision.isAcceptableOrUnknown(
+          data['confirmed_revision']!,
+          _confirmedRevisionMeta,
+        ),
+      );
+    }
+    if (data.containsKey('remote_fingerprint')) {
+      context.handle(
+        _remoteFingerprintMeta,
+        remoteFingerprint.isAcceptableOrUnknown(
+          data['remote_fingerprint']!,
+          _remoteFingerprintMeta,
+        ),
+      );
+    }
+    if (data.containsKey('generation')) {
+      context.handle(
+        _generationMeta,
+        generation.isAcceptableOrUnknown(data['generation']!, _generationMeta),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  AcademicSnapshotCheckpointRow map(
+    Map<String, dynamic> data, {
+    String? tablePrefix,
+  }) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return AcademicSnapshotCheckpointRow(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}id'],
+      )!,
+      ownerAccountId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}owner_account_id'],
+      )!,
+      writerId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}writer_id'],
+      )!,
+      snapshotJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}snapshot_json'],
+      )!,
+      confirmedRevision: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}confirmed_revision'],
+      )!,
+      remoteFingerprint: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}remote_fingerprint'],
+      ),
+      generation: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}generation'],
+      )!,
+    );
+  }
+
+  @override
+  $AcademicSnapshotCheckpointsTable createAlias(String alias) {
+    return $AcademicSnapshotCheckpointsTable(attachedDatabase, alias);
+  }
+}
+
+class AcademicSnapshotCheckpointRow extends DataClass
+    implements Insertable<AcademicSnapshotCheckpointRow> {
+  final int id;
+  final String ownerAccountId;
+  final String writerId;
+  final String snapshotJson;
+  final int confirmedRevision;
+  final String? remoteFingerprint;
+  final int generation;
+  const AcademicSnapshotCheckpointRow({
+    required this.id,
+    required this.ownerAccountId,
+    required this.writerId,
+    required this.snapshotJson,
+    required this.confirmedRevision,
+    this.remoteFingerprint,
+    required this.generation,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<int>(id);
+    map['owner_account_id'] = Variable<String>(ownerAccountId);
+    map['writer_id'] = Variable<String>(writerId);
+    map['snapshot_json'] = Variable<String>(snapshotJson);
+    map['confirmed_revision'] = Variable<int>(confirmedRevision);
+    if (!nullToAbsent || remoteFingerprint != null) {
+      map['remote_fingerprint'] = Variable<String>(remoteFingerprint);
+    }
+    map['generation'] = Variable<int>(generation);
+    return map;
+  }
+
+  AcademicSnapshotCheckpointsCompanion toCompanion(bool nullToAbsent) {
+    return AcademicSnapshotCheckpointsCompanion(
+      id: Value(id),
+      ownerAccountId: Value(ownerAccountId),
+      writerId: Value(writerId),
+      snapshotJson: Value(snapshotJson),
+      confirmedRevision: Value(confirmedRevision),
+      remoteFingerprint: remoteFingerprint == null && nullToAbsent
+          ? const Value.absent()
+          : Value(remoteFingerprint),
+      generation: Value(generation),
+    );
+  }
+
+  factory AcademicSnapshotCheckpointRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return AcademicSnapshotCheckpointRow(
+      id: serializer.fromJson<int>(json['id']),
+      ownerAccountId: serializer.fromJson<String>(json['ownerAccountId']),
+      writerId: serializer.fromJson<String>(json['writerId']),
+      snapshotJson: serializer.fromJson<String>(json['snapshotJson']),
+      confirmedRevision: serializer.fromJson<int>(json['confirmedRevision']),
+      remoteFingerprint: serializer.fromJson<String?>(
+        json['remoteFingerprint'],
+      ),
+      generation: serializer.fromJson<int>(json['generation']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<int>(id),
+      'ownerAccountId': serializer.toJson<String>(ownerAccountId),
+      'writerId': serializer.toJson<String>(writerId),
+      'snapshotJson': serializer.toJson<String>(snapshotJson),
+      'confirmedRevision': serializer.toJson<int>(confirmedRevision),
+      'remoteFingerprint': serializer.toJson<String?>(remoteFingerprint),
+      'generation': serializer.toJson<int>(generation),
+    };
+  }
+
+  AcademicSnapshotCheckpointRow copyWith({
+    int? id,
+    String? ownerAccountId,
+    String? writerId,
+    String? snapshotJson,
+    int? confirmedRevision,
+    Value<String?> remoteFingerprint = const Value.absent(),
+    int? generation,
+  }) => AcademicSnapshotCheckpointRow(
+    id: id ?? this.id,
+    ownerAccountId: ownerAccountId ?? this.ownerAccountId,
+    writerId: writerId ?? this.writerId,
+    snapshotJson: snapshotJson ?? this.snapshotJson,
+    confirmedRevision: confirmedRevision ?? this.confirmedRevision,
+    remoteFingerprint: remoteFingerprint.present
+        ? remoteFingerprint.value
+        : this.remoteFingerprint,
+    generation: generation ?? this.generation,
+  );
+  AcademicSnapshotCheckpointRow copyWithCompanion(
+    AcademicSnapshotCheckpointsCompanion data,
+  ) {
+    return AcademicSnapshotCheckpointRow(
+      id: data.id.present ? data.id.value : this.id,
+      ownerAccountId: data.ownerAccountId.present
+          ? data.ownerAccountId.value
+          : this.ownerAccountId,
+      writerId: data.writerId.present ? data.writerId.value : this.writerId,
+      snapshotJson: data.snapshotJson.present
+          ? data.snapshotJson.value
+          : this.snapshotJson,
+      confirmedRevision: data.confirmedRevision.present
+          ? data.confirmedRevision.value
+          : this.confirmedRevision,
+      remoteFingerprint: data.remoteFingerprint.present
+          ? data.remoteFingerprint.value
+          : this.remoteFingerprint,
+      generation: data.generation.present
+          ? data.generation.value
+          : this.generation,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('AcademicSnapshotCheckpointRow(')
+          ..write('id: $id, ')
+          ..write('ownerAccountId: $ownerAccountId, ')
+          ..write('writerId: $writerId, ')
+          ..write('snapshotJson: $snapshotJson, ')
+          ..write('confirmedRevision: $confirmedRevision, ')
+          ..write('remoteFingerprint: $remoteFingerprint, ')
+          ..write('generation: $generation')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    ownerAccountId,
+    writerId,
+    snapshotJson,
+    confirmedRevision,
+    remoteFingerprint,
+    generation,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is AcademicSnapshotCheckpointRow &&
+          other.id == this.id &&
+          other.ownerAccountId == this.ownerAccountId &&
+          other.writerId == this.writerId &&
+          other.snapshotJson == this.snapshotJson &&
+          other.confirmedRevision == this.confirmedRevision &&
+          other.remoteFingerprint == this.remoteFingerprint &&
+          other.generation == this.generation);
+}
+
+class AcademicSnapshotCheckpointsCompanion
+    extends UpdateCompanion<AcademicSnapshotCheckpointRow> {
+  final Value<int> id;
+  final Value<String> ownerAccountId;
+  final Value<String> writerId;
+  final Value<String> snapshotJson;
+  final Value<int> confirmedRevision;
+  final Value<String?> remoteFingerprint;
+  final Value<int> generation;
+  const AcademicSnapshotCheckpointsCompanion({
+    this.id = const Value.absent(),
+    this.ownerAccountId = const Value.absent(),
+    this.writerId = const Value.absent(),
+    this.snapshotJson = const Value.absent(),
+    this.confirmedRevision = const Value.absent(),
+    this.remoteFingerprint = const Value.absent(),
+    this.generation = const Value.absent(),
+  });
+  AcademicSnapshotCheckpointsCompanion.insert({
+    this.id = const Value.absent(),
+    required String ownerAccountId,
+    required String writerId,
+    required String snapshotJson,
+    this.confirmedRevision = const Value.absent(),
+    this.remoteFingerprint = const Value.absent(),
+    this.generation = const Value.absent(),
+  }) : ownerAccountId = Value(ownerAccountId),
+       writerId = Value(writerId),
+       snapshotJson = Value(snapshotJson);
+  static Insertable<AcademicSnapshotCheckpointRow> custom({
+    Expression<int>? id,
+    Expression<String>? ownerAccountId,
+    Expression<String>? writerId,
+    Expression<String>? snapshotJson,
+    Expression<int>? confirmedRevision,
+    Expression<String>? remoteFingerprint,
+    Expression<int>? generation,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (ownerAccountId != null) 'owner_account_id': ownerAccountId,
+      if (writerId != null) 'writer_id': writerId,
+      if (snapshotJson != null) 'snapshot_json': snapshotJson,
+      if (confirmedRevision != null) 'confirmed_revision': confirmedRevision,
+      if (remoteFingerprint != null) 'remote_fingerprint': remoteFingerprint,
+      if (generation != null) 'generation': generation,
+    });
+  }
+
+  AcademicSnapshotCheckpointsCompanion copyWith({
+    Value<int>? id,
+    Value<String>? ownerAccountId,
+    Value<String>? writerId,
+    Value<String>? snapshotJson,
+    Value<int>? confirmedRevision,
+    Value<String?>? remoteFingerprint,
+    Value<int>? generation,
+  }) {
+    return AcademicSnapshotCheckpointsCompanion(
+      id: id ?? this.id,
+      ownerAccountId: ownerAccountId ?? this.ownerAccountId,
+      writerId: writerId ?? this.writerId,
+      snapshotJson: snapshotJson ?? this.snapshotJson,
+      confirmedRevision: confirmedRevision ?? this.confirmedRevision,
+      remoteFingerprint: remoteFingerprint ?? this.remoteFingerprint,
+      generation: generation ?? this.generation,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<int>(id.value);
+    }
+    if (ownerAccountId.present) {
+      map['owner_account_id'] = Variable<String>(ownerAccountId.value);
+    }
+    if (writerId.present) {
+      map['writer_id'] = Variable<String>(writerId.value);
+    }
+    if (snapshotJson.present) {
+      map['snapshot_json'] = Variable<String>(snapshotJson.value);
+    }
+    if (confirmedRevision.present) {
+      map['confirmed_revision'] = Variable<int>(confirmedRevision.value);
+    }
+    if (remoteFingerprint.present) {
+      map['remote_fingerprint'] = Variable<String>(remoteFingerprint.value);
+    }
+    if (generation.present) {
+      map['generation'] = Variable<int>(generation.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('AcademicSnapshotCheckpointsCompanion(')
+          ..write('id: $id, ')
+          ..write('ownerAccountId: $ownerAccountId, ')
+          ..write('writerId: $writerId, ')
+          ..write('snapshotJson: $snapshotJson, ')
+          ..write('confirmedRevision: $confirmedRevision, ')
+          ..write('remoteFingerprint: $remoteFingerprint, ')
+          ..write('generation: $generation')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$ClassSyncDatabase extends GeneratedDatabase {
   _$ClassSyncDatabase(QueryExecutor e) : super(e);
   $ClassSyncDatabaseManager get managers => $ClassSyncDatabaseManager(this);
@@ -6351,6 +6837,8 @@ abstract class _$ClassSyncDatabase extends GeneratedDatabase {
       $AcademicCacheRecordsTable(this);
   late final $AcademicChangeRecordsTable academicChangeRecords =
       $AcademicChangeRecordsTable(this);
+  late final $AcademicSnapshotCheckpointsTable academicSnapshotCheckpoints =
+      $AcademicSnapshotCheckpointsTable(this);
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -6364,6 +6852,7 @@ abstract class _$ClassSyncDatabase extends GeneratedDatabase {
     classificationCorrections,
     academicCacheRecords,
     academicChangeRecords,
+    academicSnapshotCheckpoints,
   ];
 }
 
@@ -9593,6 +10082,279 @@ typedef $$AcademicChangeRecordsTableProcessedTableManager =
       AcademicChangeRow,
       PrefetchHooks Function()
     >;
+typedef $$AcademicSnapshotCheckpointsTableCreateCompanionBuilder =
+    AcademicSnapshotCheckpointsCompanion Function({
+      Value<int> id,
+      required String ownerAccountId,
+      required String writerId,
+      required String snapshotJson,
+      Value<int> confirmedRevision,
+      Value<String?> remoteFingerprint,
+      Value<int> generation,
+    });
+typedef $$AcademicSnapshotCheckpointsTableUpdateCompanionBuilder =
+    AcademicSnapshotCheckpointsCompanion Function({
+      Value<int> id,
+      Value<String> ownerAccountId,
+      Value<String> writerId,
+      Value<String> snapshotJson,
+      Value<int> confirmedRevision,
+      Value<String?> remoteFingerprint,
+      Value<int> generation,
+    });
+
+class $$AcademicSnapshotCheckpointsTableFilterComposer
+    extends Composer<_$ClassSyncDatabase, $AcademicSnapshotCheckpointsTable> {
+  $$AcademicSnapshotCheckpointsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get ownerAccountId => $composableBuilder(
+    column: $table.ownerAccountId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get writerId => $composableBuilder(
+    column: $table.writerId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get snapshotJson => $composableBuilder(
+    column: $table.snapshotJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get confirmedRevision => $composableBuilder(
+    column: $table.confirmedRevision,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get remoteFingerprint => $composableBuilder(
+    column: $table.remoteFingerprint,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get generation => $composableBuilder(
+    column: $table.generation,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$AcademicSnapshotCheckpointsTableOrderingComposer
+    extends Composer<_$ClassSyncDatabase, $AcademicSnapshotCheckpointsTable> {
+  $$AcademicSnapshotCheckpointsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get ownerAccountId => $composableBuilder(
+    column: $table.ownerAccountId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get writerId => $composableBuilder(
+    column: $table.writerId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get snapshotJson => $composableBuilder(
+    column: $table.snapshotJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get confirmedRevision => $composableBuilder(
+    column: $table.confirmedRevision,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get remoteFingerprint => $composableBuilder(
+    column: $table.remoteFingerprint,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get generation => $composableBuilder(
+    column: $table.generation,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$AcademicSnapshotCheckpointsTableAnnotationComposer
+    extends Composer<_$ClassSyncDatabase, $AcademicSnapshotCheckpointsTable> {
+  $$AcademicSnapshotCheckpointsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get ownerAccountId => $composableBuilder(
+    column: $table.ownerAccountId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get writerId =>
+      $composableBuilder(column: $table.writerId, builder: (column) => column);
+
+  GeneratedColumn<String> get snapshotJson => $composableBuilder(
+    column: $table.snapshotJson,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get confirmedRevision => $composableBuilder(
+    column: $table.confirmedRevision,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get remoteFingerprint => $composableBuilder(
+    column: $table.remoteFingerprint,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get generation => $composableBuilder(
+    column: $table.generation,
+    builder: (column) => column,
+  );
+}
+
+class $$AcademicSnapshotCheckpointsTableTableManager
+    extends
+        RootTableManager<
+          _$ClassSyncDatabase,
+          $AcademicSnapshotCheckpointsTable,
+          AcademicSnapshotCheckpointRow,
+          $$AcademicSnapshotCheckpointsTableFilterComposer,
+          $$AcademicSnapshotCheckpointsTableOrderingComposer,
+          $$AcademicSnapshotCheckpointsTableAnnotationComposer,
+          $$AcademicSnapshotCheckpointsTableCreateCompanionBuilder,
+          $$AcademicSnapshotCheckpointsTableUpdateCompanionBuilder,
+          (
+            AcademicSnapshotCheckpointRow,
+            BaseReferences<
+              _$ClassSyncDatabase,
+              $AcademicSnapshotCheckpointsTable,
+              AcademicSnapshotCheckpointRow
+            >,
+          ),
+          AcademicSnapshotCheckpointRow,
+          PrefetchHooks Function()
+        > {
+  $$AcademicSnapshotCheckpointsTableTableManager(
+    _$ClassSyncDatabase db,
+    $AcademicSnapshotCheckpointsTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$AcademicSnapshotCheckpointsTableFilterComposer(
+                $db: db,
+                $table: table,
+              ),
+          createOrderingComposer: () =>
+              $$AcademicSnapshotCheckpointsTableOrderingComposer(
+                $db: db,
+                $table: table,
+              ),
+          createComputedFieldComposer: () =>
+              $$AcademicSnapshotCheckpointsTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                Value<String> ownerAccountId = const Value.absent(),
+                Value<String> writerId = const Value.absent(),
+                Value<String> snapshotJson = const Value.absent(),
+                Value<int> confirmedRevision = const Value.absent(),
+                Value<String?> remoteFingerprint = const Value.absent(),
+                Value<int> generation = const Value.absent(),
+              }) => AcademicSnapshotCheckpointsCompanion(
+                id: id,
+                ownerAccountId: ownerAccountId,
+                writerId: writerId,
+                snapshotJson: snapshotJson,
+                confirmedRevision: confirmedRevision,
+                remoteFingerprint: remoteFingerprint,
+                generation: generation,
+              ),
+          createCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                required String ownerAccountId,
+                required String writerId,
+                required String snapshotJson,
+                Value<int> confirmedRevision = const Value.absent(),
+                Value<String?> remoteFingerprint = const Value.absent(),
+                Value<int> generation = const Value.absent(),
+              }) => AcademicSnapshotCheckpointsCompanion.insert(
+                id: id,
+                ownerAccountId: ownerAccountId,
+                writerId: writerId,
+                snapshotJson: snapshotJson,
+                confirmedRevision: confirmedRevision,
+                remoteFingerprint: remoteFingerprint,
+                generation: generation,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<
+                    $AcademicSnapshotCheckpointsTable,
+                    AcademicSnapshotCheckpointRow
+                  >(table),
+                  BaseReferences<
+                    _$ClassSyncDatabase,
+                    $AcademicSnapshotCheckpointsTable,
+                    AcademicSnapshotCheckpointRow
+                  >(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$AcademicSnapshotCheckpointsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$ClassSyncDatabase,
+      $AcademicSnapshotCheckpointsTable,
+      AcademicSnapshotCheckpointRow,
+      $$AcademicSnapshotCheckpointsTableFilterComposer,
+      $$AcademicSnapshotCheckpointsTableOrderingComposer,
+      $$AcademicSnapshotCheckpointsTableAnnotationComposer,
+      $$AcademicSnapshotCheckpointsTableCreateCompanionBuilder,
+      $$AcademicSnapshotCheckpointsTableUpdateCompanionBuilder,
+      (
+        AcademicSnapshotCheckpointRow,
+        BaseReferences<
+          _$ClassSyncDatabase,
+          $AcademicSnapshotCheckpointsTable,
+          AcademicSnapshotCheckpointRow
+        >,
+      ),
+      AcademicSnapshotCheckpointRow,
+      PrefetchHooks Function()
+    >;
 
 class $ClassSyncDatabaseManager {
   final _$ClassSyncDatabase _db;
@@ -9616,4 +10378,10 @@ class $ClassSyncDatabaseManager {
       $$AcademicCacheRecordsTableTableManager(_db, _db.academicCacheRecords);
   $$AcademicChangeRecordsTableTableManager get academicChangeRecords =>
       $$AcademicChangeRecordsTableTableManager(_db, _db.academicChangeRecords);
+  $$AcademicSnapshotCheckpointsTableTableManager
+  get academicSnapshotCheckpoints =>
+      $$AcademicSnapshotCheckpointsTableTableManager(
+        _db,
+        _db.academicSnapshotCheckpoints,
+      );
 }

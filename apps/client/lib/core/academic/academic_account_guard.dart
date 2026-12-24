@@ -1,6 +1,7 @@
-/// A connection test, synced credential replacement, and an academic refresh
-/// share one ordering boundary. A request using the old login cannot repopulate
-/// the local cache after the new login has been accepted in this process.
+/// Pairing credential commits, provider credential replacement, academic
+/// checkpoint transactions, and local effect reconciliation share an ordering
+/// boundary within this isolate. Do not retain it across pairing HTTP requests.
+/// Cross-isolate native lifecycle acceptance is a separate release gate.
 abstract final class AcademicAccountGuard {
   static Future<void> _tail = Future<void>.value();
 
