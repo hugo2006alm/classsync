@@ -47,4 +47,6 @@ Enable Windows Developer Mode, reopen the terminal, run `flutter clean`, then `f
 
 ## Safe diagnostics
 
-Exported diagnostics redact bearer tokens, API keys, webhook secrets, full transcripts, and generated summaries.
+The Settings diagnostic export includes the actual SQLite schema version and expected application schema, bounded queue counts and job status, recognized error categories, and configuration-presence booleans. If the schema cannot be checked or the queue is unavailable, the report says so rather than assuming it is ready or empty.
+
+Format v2 includes at most 100 jobs with export-local entry numbers, coarse source categories, status, attempts, and update times. It excludes credentials, URLs, persistent job/provider/source identifiers, titles, free-form error messages, transcripts, and summaries. Unrecognized error codes are reported as `unclassified`. More detailed errors remain in the local app; verify the export before sharing it with support. This report is not a data backup.
