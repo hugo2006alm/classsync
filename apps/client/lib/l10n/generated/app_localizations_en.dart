@@ -187,4 +187,194 @@ class AppLocalizationsEn extends AppLocalizations {
   String retryFailed(String error) {
     return 'Retry failed: $error';
   }
+
+  @override
+  String get localAcademicWorkspace => 'Local academic workspace';
+
+  @override
+  String get localAcademicPreferencesUnavailable =>
+      'Academic preferences are unavailable.';
+
+  @override
+  String get localAcademicScope =>
+      'Your records stay on this device. Lecture automation and account sync are not configured.';
+
+  @override
+  String get localAcademicConnections => 'ISEP Portal and Moodle';
+
+  @override
+  String get localAcademicOptionalSources =>
+      'Read-only academic sources · optional';
+
+  @override
+  String get localAcademicAutoRefresh =>
+      'Refresh academic sources automatically';
+
+  @override
+  String get localAcademicAutoRefreshHelp =>
+      'Keep connected sources up to date.';
+
+  @override
+  String get localAcademicReminders => 'Academic reminders';
+
+  @override
+  String get localAcademicRemindersHelp => 'Optional local notifications.';
+
+  @override
+  String get checkForUpdates => 'Check for updates';
+
+  @override
+  String get preferenceSaveFailed => 'Could not save this preference.';
+
+  @override
+  String get upcomingTasks => 'Upcoming tasks';
+
+  @override
+  String get addLocalTask => 'Add local task';
+
+  @override
+  String get localTasksMoodleEmpty =>
+      'No local tasks or upcoming assignments in the saved Moodle copy.';
+
+  @override
+  String get localTasksConnectMoodle =>
+      'Add a local task or connect Moodle to see official deadlines.';
+
+  @override
+  String get taskLabel => 'Task';
+
+  @override
+  String get optionalSubject => 'Subject (optional)';
+
+  @override
+  String get optionalDetails => 'Details (optional)';
+
+  @override
+  String get noDeadline => 'No deadline';
+
+  @override
+  String get noConfirmedDeadline => 'No confirmed deadline';
+
+  @override
+  String get clearDeadline => 'Clear deadline';
+
+  @override
+  String get cancelAction => 'Cancel';
+
+  @override
+  String get addAction => 'Add';
+
+  @override
+  String get saveAction => 'Save';
+
+  @override
+  String get editAction => 'Edit';
+
+  @override
+  String get completeAction => 'Complete';
+
+  @override
+  String get reopenAction => 'Reopen';
+
+  @override
+  String get restoreAction => 'Restore';
+
+  @override
+  String get dismissAction => 'Dismiss';
+
+  @override
+  String get enterTaskTitle => 'Enter a task title.';
+
+  @override
+  String get taskSaveFailed => 'Could not save this task.';
+
+  @override
+  String get editLocalTask => 'Edit local task';
+
+  @override
+  String get reviewLectureTask => 'Review lecture task';
+
+  @override
+  String get detailsLabel => 'Details';
+
+  @override
+  String get manualEvaluation => 'Manual evaluation';
+
+  @override
+  String get noUpcomingEvaluations => 'No upcoming evaluations';
+
+  @override
+  String get noUpcomingEvaluationsHelp =>
+      'Tests, exams, presentations and other graded assessments appear here. Task deadlines stay under Tasks.';
+
+  @override
+  String get titleLabel => 'Title';
+
+  @override
+  String get assessmentType => 'Assessment type';
+
+  @override
+  String get assessmentTypeHelp =>
+      'Only add work that directly counts for a grade.';
+
+  @override
+  String get assessmentTest => 'Test';
+
+  @override
+  String get assessmentExam => 'Exam';
+
+  @override
+  String get assessmentPresentation => 'Presentation';
+
+  @override
+  String get assessmentOral => 'Oral assessment';
+
+  @override
+  String get assessmentDefence => 'Project defence';
+
+  @override
+  String get subjectLabel => 'Subject';
+
+  @override
+  String get ownLocalSubject => 'Your own subject name · stays local';
+
+  @override
+  String get enterTitleAndSubject => 'Enter a title and subject.';
+
+  @override
+  String get addAssessmentWeight => 'Add assessment weight';
+
+  @override
+  String get assessmentLabel => 'Assessment';
+
+  @override
+  String get assessmentExample => 'Example: Test 1';
+
+  @override
+  String get optionalGrade => 'Grade (optional, 0–20)';
+
+  @override
+  String get gradeWeight => 'Weight (%)';
+
+  @override
+  String get optionalMinimumGrade => 'Minimum grade (optional)';
+
+  @override
+  String get manualGradeInputError =>
+      'Enter a subject, component, weight 1–100, and grade 0–20.';
+
+  @override
+  String manualGradeNotOfficial(int count) {
+    return '$count manual values · not official';
+  }
+
+  @override
+  String get manualProvisionalValue => 'Manual provisional value';
+
+  @override
+  String get noGradesCached => 'No grades cached';
+
+  @override
+  String get noGradesCachedHelp =>
+      'Portal values stay official. Manual provisional values are always labeled.';
 }

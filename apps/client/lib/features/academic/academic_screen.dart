@@ -4,6 +4,7 @@ import '../../core/integrations/moodle/moodle_client.dart'
     show MoodleAssignmentMark;
 
 import 'dart:async';
+
 import '../../l10n/classsync_localization.dart';
 
 import 'package:material_ui/material_ui.dart';
@@ -688,22 +689,22 @@ class _TasksSection extends ConsumerWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SectionHeader('Upcoming tasks'),
+        SectionHeader(context.l10n.upcomingTasks),
         if (localOnly)
           Align(
             alignment: Alignment.centerRight,
             child: OutlinedButton.icon(
               onPressed: () => _addLocalTask(context, ref),
               icon: const Icon(Icons.add_rounded),
-              label: const Text('Add local task'),
+              label: Text(context.l10n.addLocalTask),
             ),
           ),
         if (upcoming.isEmpty && kept.isEmpty)
           Text(
             localOnly
                 ? config?.moodleConfigured == true
-                      ? 'No local tasks or upcoming assignments in the saved Moodle copy.'
-                      : 'Add a local task or connect Moodle to see official deadlines.'
+                      ? context.l10n.localTasksMoodleEmpty
+                      : context.l10n.localTasksConnectMoodle
                 : config?.moodleConfigured == true
                 ? 'No upcoming assignments in the saved Moodle copy.'
                 : 'Connect Moodle to see official deadlines. Lecture suggestions stay separate.',
@@ -771,9 +772,11 @@ class _TaskTile extends ConsumerWidget {
       subtitle: Text(
         [
           if (task.dueAt != null)
-            DateFormat.yMMMd().add_Hm().format(task.dueAt!),
+            DateFormat.yMMMd(
+              _academicDateLocale(context),
+            ).add_Hm().format(task.dueAt!),
           if (task.dueAt == null)
-            manual ? 'No deadline' : 'No confirmed deadline',
+            manual ? context.l10n.noDeadline : context.l10n.noConfirmedDeadline,
           if (manual && task.subjectName?.isNotEmpty == true) task.subjectName!,
           if (suggestion && task.needsReview) 'Needs review',
         ].join(' · '),
@@ -814,7 +817,7 @@ class _TaskTile extends ConsumerWidget {
             TextButton.icon(
               onPressed: () => _editTask(context, ref, record, task),
               icon: const Icon(Icons.edit_outlined),
-              label: const Text('Edit'),
+              label: Text(context.l10n.editAction),
             ),
             TextButton.icon(
               onPressed: () => ref
@@ -826,7 +829,11 @@ class _TaskTile extends ConsumerWidget {
                         : LectureTaskStatus.completed,
                   ),
               icon: Icon(completed ? Icons.undo_rounded : Icons.check_rounded),
-              label: Text(completed ? 'Reopen' : 'Complete'),
+              label: Text(
+                completed
+                    ? context.l10n.reopenAction
+                    : context.l10n.completeAction,
+              ),
             ),
             TextButton.icon(
               onPressed: () => ref
@@ -838,7 +845,11 @@ class _TaskTile extends ConsumerWidget {
                         : LectureTaskStatus.dismissed,
                   ),
               icon: const Icon(Icons.close_rounded),
-              label: Text(dismissed ? 'Restore' : 'Dismiss'),
+              label: Text(
+                dismissed
+                    ? context.l10n.restoreAction
+                    : context.l10n.dismissAction,
+              ),
             ),
           ],
         ),
@@ -857,7 +868,7 @@ Future<void> _addLocalTask(BuildContext context, WidgetRef ref) async {
     context,
     (dialogContext) => StatefulBuilder(
       builder: (context, setDialogState) => AlertDialog(
-        title: const Text('Add local task'),
+        title: Text(context.l10n.addLocalTask),
         scrollable: true,
         content: SizedBox(
           width: 430,
@@ -866,21 +877,21 @@ Future<void> _addLocalTask(BuildContext context, WidgetRef ref) async {
             children: [
               TextField(
                 controller: title,
-                decoration: const InputDecoration(labelText: 'Task'),
+                decoration: InputDecoration(labelText: context.l10n.taskLabel),
               ),
               const SizedBox(height: 12),
               TextField(
                 controller: subject,
-                decoration: const InputDecoration(
-                  labelText: 'Subject (optional)',
+                decoration: InputDecoration(
+                  labelText: context.l10n.optionalSubject,
                 ),
               ),
               const SizedBox(height: 12),
               TextField(
                 controller: details,
                 maxLines: 3,
-                decoration: const InputDecoration(
-                  labelText: 'Details (optional)',
+                decoration: InputDecoration(
+                  labelText: context.l10n.optionalDetails,
                 ),
               ),
               const SizedBox(height: 12),
@@ -888,14 +899,16 @@ Future<void> _addLocalTask(BuildContext context, WidgetRef ref) async {
                 contentPadding: EdgeInsets.zero,
                 title: Text(
                   dueAt == null
-                      ? 'No deadline'
-                      : DateFormat.yMMMd().add_Hm().format(dueAt!),
+                      ? context.l10n.noDeadline
+                      : DateFormat.yMMMd(
+                          _academicDateLocale(context),
+                        ).add_Hm().format(dueAt!),
                 ),
                 leading: const Icon(Icons.event_outlined),
                 trailing: dueAt == null
                     ? null
                     : IconButton(
-                        tooltip: 'Clear deadline',
+                        tooltip: context.l10n.clearDeadline,
                         onPressed: () => setDialogState(() => dueAt = null),
                         icon: const Icon(Icons.clear_rounded),
                       ),
@@ -932,7 +945,7 @@ Future<void> _addLocalTask(BuildContext context, WidgetRef ref) async {
         actions: [
           TextButton(
             onPressed: saving ? null : () => Navigator.pop(dialogContext),
-            child: const Text('Cancel'),
+            child: Text(context.l10n.cancelAction),
           ),
           FilledButton(
             onPressed: saving
@@ -941,7 +954,7 @@ Future<void> _addLocalTask(BuildContext context, WidgetRef ref) async {
                     final name = title.text.trim();
                     if (name.isEmpty) {
                       ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Enter a task title.')),
+                        SnackBar(content: Text(context.l10n.enterTaskTitle)),
                       );
                       return;
                     }
@@ -960,14 +973,12 @@ Future<void> _addLocalTask(BuildContext context, WidgetRef ref) async {
                       if (context.mounted) {
                         setDialogState(() => saving = false);
                         ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Could not save this task.'),
-                          ),
+                          SnackBar(content: Text(context.l10n.taskSaveFailed)),
                         );
                       }
                     }
                   },
-            child: const Text('Add'),
+            child: Text(context.l10n.addAction),
           ),
         ],
       ),
@@ -993,8 +1004,8 @@ Future<void> _editTask(
       builder: (context, setDialogState) => AlertDialog(
         title: Text(
           record.source == AcademicSource.manual && task.sourceLectureId.isEmpty
-              ? 'Edit local task'
-              : 'Review lecture task',
+              ? context.l10n.editLocalTask
+              : context.l10n.reviewLectureTask,
         ),
         scrollable: true,
         content: SizedBox(
@@ -1004,21 +1015,25 @@ Future<void> _editTask(
             children: [
               TextField(
                 controller: title,
-                decoration: const InputDecoration(labelText: 'Task'),
+                decoration: InputDecoration(labelText: context.l10n.taskLabel),
               ),
               const SizedBox(height: 10),
               TextField(
                 controller: description,
                 maxLines: 3,
-                decoration: const InputDecoration(labelText: 'Details'),
+                decoration: InputDecoration(
+                  labelText: context.l10n.detailsLabel,
+                ),
               ),
               const SizedBox(height: 10),
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 title: Text(
                   dueAt == null
-                      ? 'No confirmed deadline'
-                      : DateFormat.yMMMd().add_Hm().format(dueAt!),
+                      ? context.l10n.noConfirmedDeadline
+                      : DateFormat.yMMMd(
+                          _academicDateLocale(context),
+                        ).add_Hm().format(dueAt!),
                 ),
                 trailing: const Icon(Icons.calendar_today_outlined),
                 onTap: () async {
@@ -1039,7 +1054,7 @@ Future<void> _editTask(
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Cancel'),
+            child: Text(context.l10n.cancelAction),
           ),
           FilledButton(
             onPressed: () async {
@@ -1054,7 +1069,7 @@ Future<void> _editTask(
                   );
               if (dialogContext.mounted) Navigator.pop(dialogContext);
             },
-            child: const Text('Save'),
+            child: Text(context.l10n.saveAction),
           ),
         ],
       ),
@@ -2451,18 +2466,17 @@ class _EvaluationSection extends ConsumerWidget {
                 OutlinedButton.icon(
                   onPressed: () => _addEvaluation(context, ref),
                   icon: const Icon(Icons.add_rounded),
-                  label: const Text('Manual evaluation'),
+                  label: Text(context.l10n.manualEvaluation),
                 ),
             ],
           ),
         ),
         const SizedBox(height: 12),
         if (events.isEmpty)
-          const EmptyState(
+          EmptyState(
             icon: Icons.event_available_outlined,
-            title: 'No upcoming evaluations',
-            message:
-                'Tests, exams, presentations and other graded assessments appear here. Task deadlines stay under Tasks.',
+            title: context.l10n.noUpcomingEvaluations,
+            message: context.l10n.noUpcomingEvaluationsHelp,
           )
         else ...[
           Card(
@@ -2640,7 +2654,7 @@ class _EvaluationSection extends ConsumerWidget {
       context,
       (dialogContext) => StatefulBuilder(
         builder: (context, setState) => AlertDialog(
-          title: const Text('Manual evaluation'),
+          title: Text(context.l10n.manualEvaluation),
           scrollable: true,
           content: SizedBox(
             width: 430,
@@ -2649,33 +2663,40 @@ class _EvaluationSection extends ConsumerWidget {
               children: [
                 TextField(
                   controller: title,
-                  decoration: const InputDecoration(labelText: 'Title'),
+                  decoration: InputDecoration(
+                    labelText: context.l10n.titleLabel,
+                  ),
                 ),
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String>(
                   isExpanded: true,
                   itemHeight: null,
                   initialValue: type,
-                  decoration: const InputDecoration(
-                    labelText: 'Assessment type',
-                    helperText:
-                        'Only add work that directly counts for a grade.',
+                  decoration: InputDecoration(
+                    labelText: context.l10n.assessmentType,
+                    helperText: context.l10n.assessmentTypeHelp,
                     helperMaxLines: 3,
                   ),
-                  items: const [
-                    DropdownMenuItem(value: 'Test', child: Text('Test')),
-                    DropdownMenuItem(value: 'Exam', child: Text('Exam')),
+                  items: [
+                    DropdownMenuItem(
+                      value: 'Test',
+                      child: Text(context.l10n.assessmentTest),
+                    ),
+                    DropdownMenuItem(
+                      value: 'Exam',
+                      child: Text(context.l10n.assessmentExam),
+                    ),
                     DropdownMenuItem(
                       value: 'Presentation',
-                      child: Text('Presentation'),
+                      child: Text(context.l10n.assessmentPresentation),
                     ),
                     DropdownMenuItem(
                       value: 'Oral assessment',
-                      child: Text('Oral assessment'),
+                      child: Text(context.l10n.assessmentOral),
                     ),
                     DropdownMenuItem(
                       value: 'Project defence',
-                      child: Text('Project defence'),
+                      child: Text(context.l10n.assessmentDefence),
                     ),
                   ],
                   onChanged: (value) {
@@ -2686,9 +2707,9 @@ class _EvaluationSection extends ConsumerWidget {
                 if (localOnly)
                   TextField(
                     controller: subjectText,
-                    decoration: const InputDecoration(
-                      labelText: 'Subject',
-                      helperText: 'Your own subject name · stays local',
+                    decoration: InputDecoration(
+                      labelText: context.l10n.subjectLabel,
+                      helperText: context.l10n.ownLocalSubject,
                       helperMaxLines: 2,
                     ),
                   )
@@ -2697,7 +2718,9 @@ class _EvaluationSection extends ConsumerWidget {
                     isExpanded: true,
                     itemHeight: null,
                     initialValue: selectedSubject,
-                    decoration: const InputDecoration(labelText: 'Subject'),
+                    decoration: InputDecoration(
+                      labelText: context.l10n.subjectLabel,
+                    ),
                     items: subjects
                         .map(
                           (item) => DropdownMenuItem(
@@ -2726,7 +2749,11 @@ class _EvaluationSection extends ConsumerWidget {
                           );
                           if (value != null) setState(() => date = value);
                         },
-                        child: Text(DateFormat.yMMMd().format(date)),
+                        child: Text(
+                          DateFormat.yMMMd(
+                            _academicDateLocale(context),
+                          ).format(date),
+                        ),
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -2750,7 +2777,7 @@ class _EvaluationSection extends ConsumerWidget {
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Cancel'),
+              child: Text(context.l10n.cancelAction),
             ),
             FilledButton(
               onPressed: () async {
@@ -2759,7 +2786,7 @@ class _EvaluationSection extends ConsumerWidget {
                     : selectedSubject?.name ?? '';
                 if (title.text.trim().isEmpty || subjectName.isEmpty) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Enter a title and subject.')),
+                    SnackBar(content: Text(context.l10n.enterTitleAndSubject)),
                   );
                   return;
                 }
@@ -2791,7 +2818,7 @@ class _EvaluationSection extends ConsumerWidget {
                     );
                 if (dialogContext.mounted) Navigator.pop(dialogContext);
               },
-              child: const Text('Add'),
+              child: Text(context.l10n.addAction),
             ),
           ],
         ),
@@ -2857,12 +2884,29 @@ class _EvaluationCalendarState extends State<_EvaluationCalendar> {
               leading: const Icon(Icons.event_rounded),
               title: Text(event.title),
               subtitle: Text(
-                '${DateFormat.Hm().format(event.start)} · ${event.type}',
+                '${DateFormat.Hm().format(event.start)} · ${_displayEvaluationType(context, event)}',
               ),
             ),
       ],
     );
   }
+}
+
+String _displayEvaluationType(BuildContext context, EvaluationEvent event) {
+  if (event.provenance.isEmpty ||
+      !event.provenance.every(
+        (value) => value.source == AcademicSource.manual,
+      )) {
+    return event.type;
+  }
+  return switch (event.type) {
+    'Test' => context.l10n.assessmentTest,
+    'Exam' => context.l10n.assessmentExam,
+    'Presentation' => context.l10n.assessmentPresentation,
+    'Oral assessment' => context.l10n.assessmentOral,
+    'Project defence' => context.l10n.assessmentDefence,
+    _ => event.type,
+  };
 }
 
 class _EvaluationTile extends StatelessWidget {
@@ -2899,7 +2943,9 @@ class _EvaluationTile extends StatelessWidget {
     final scaler = MediaQuery.textScalerOf(context);
     final monthSize = textTheme.bodyMedium?.fontSize ?? 14;
     final daySize = textTheme.titleLarge?.fontSize ?? 22;
-    final fullDate = DateFormat.yMMMd().format(event.start);
+    final fullDate = DateFormat.yMMMd(
+      _academicDateLocale(context),
+    ).format(event.start);
     // Material ListTile constrains leading to 56 px. At enlarged type
     // (including nonlinear OS scaling), a month+day column no longer fits.
     // Keep the entire date in the flexible subtitle instead of scaling down,
@@ -2918,7 +2964,11 @@ class _EvaluationTile extends StatelessWidget {
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Text(DateFormat.MMM().format(event.start).toUpperCase()),
+                    Text(
+                      DateFormat.MMM(
+                        _academicDateLocale(context),
+                      ).format(event.start).toUpperCase(),
+                    ),
                     Text('${event.start.day}', style: textTheme.titleLarge),
                   ],
                 ),
@@ -3303,9 +3353,9 @@ class _GradesSection extends ConsumerWidget {
                       child: Text('Official grade changes'),
                     ),
                   if (!manualPreview && !localOnly && subjects.isNotEmpty)
-                    const PopupMenuItem(
+                    PopupMenuItem(
                       value: 'manual',
-                      child: Text('Add assessment weight'),
+                      child: Text(context.l10n.addAssessmentWeight),
                     ),
                 ],
               ),
@@ -3317,16 +3367,16 @@ class _GradesSection extends ConsumerWidget {
             child: OutlinedButton.icon(
               onPressed: () => _addGrade(context, ref),
               icon: const Icon(Icons.add_rounded),
-              label: const Text('Add assessment weight'),
+              label: Text(context.l10n.addAssessmentWeight),
             ),
           ),
-        if (manualCount > 0) Text('$manualCount manual values · not official'),
+        if (manualCount > 0)
+          Text(context.l10n.manualGradeNotOfficial(manualCount)),
         if (subjectKeys.isEmpty)
-          const EmptyState(
+          EmptyState(
             icon: Icons.calculate_outlined,
-            title: 'No grades cached',
-            message:
-                'Portal values stay official. Manual provisional values are always labeled.',
+            title: context.l10n.noGradesCached,
+            message: context.l10n.noGradesCachedHelp,
           )
         else
           for (final key in subjectKeys) ...[
@@ -3356,84 +3406,89 @@ class _GradesSection extends ConsumerWidget {
     await _showManualAcademicInputDialog(
       context,
       (dialogContext) => AlertDialog(
-        title: const Text('Add assessment weight'),
+        title: Text(dialogContext.l10n.addAssessmentWeight),
+        // At large text with the keyboard open the heading and fields must
+        // share the scrollable area; keep explicit save/cancel actions.
+        scrollable: true,
         content: SizedBox(
           width: 430,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (localOnly)
-                  TextField(
-                    controller: subjectText,
-                    decoration: const InputDecoration(
-                      labelText: 'Subject',
-                      helperText: 'Your own subject name · stays local',
-                      helperMaxLines: 2,
-                    ),
-                  )
-                else
-                  DropdownButtonFormField<AcademicSubject>(
-                    isExpanded: true,
-                    itemHeight: null,
-                    initialValue: subject,
-                    decoration: const InputDecoration(labelText: 'Subject'),
-                    items: subjects
-                        .map(
-                          (item) => DropdownMenuItem(
-                            value: item,
-                            child: Text(item.name),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (item) {
-                      if (item != null) subject = item;
-                    },
-                  ),
-                const SizedBox(height: 10),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (localOnly)
                 TextField(
-                  controller: name,
-                  decoration: const InputDecoration(
-                    labelText: 'Assessment',
-                    hintText: 'Example: Test 1',
+                  controller: subjectText,
+                  decoration: InputDecoration(
+                    labelText: dialogContext.l10n.subjectLabel,
+                    helperText: dialogContext.l10n.ownLocalSubject,
+                    helperMaxLines: 2,
                   ),
+                )
+              else
+                DropdownButtonFormField<AcademicSubject>(
+                  isExpanded: true,
+                  itemHeight: null,
+                  initialValue: subject,
+                  decoration: InputDecoration(
+                    labelText: dialogContext.l10n.subjectLabel,
+                  ),
+                  items: subjects
+                      .map(
+                        (item) => DropdownMenuItem(
+                          value: item,
+                          child: Text(item.name),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (item) {
+                    if (item != null) subject = item;
+                  },
                 ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: value,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  decoration: const InputDecoration(
-                    labelText: 'Grade (optional, 0–20)',
-                  ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: name,
+                decoration: InputDecoration(
+                  labelText: dialogContext.l10n.assessmentLabel,
+                  hintText: dialogContext.l10n.assessmentExample,
                 ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: weight,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  decoration: const InputDecoration(labelText: 'Weight (%)'),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: value,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
                 ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: minimum,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  decoration: const InputDecoration(
-                    labelText: 'Minimum grade (optional)',
-                  ),
+                decoration: InputDecoration(
+                  labelText: dialogContext.l10n.optionalGrade,
                 ),
-              ],
-            ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: weight,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: InputDecoration(
+                  labelText: dialogContext.l10n.gradeWeight,
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: minimum,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: InputDecoration(
+                  labelText: dialogContext.l10n.optionalMinimumGrade,
+                ),
+              ),
+            ],
           ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Cancel'),
+            child: Text(dialogContext.l10n.cancelAction),
           ),
           FilledButton(
             onPressed: () async {
@@ -3452,10 +3507,8 @@ class _GradesSection extends ConsumerWidget {
                   (parsedValue != null &&
                       (parsedValue < 0 || parsedValue > 20))) {
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text(
-                      'Enter a subject, component, weight 1–100, and grade 0–20.',
-                    ),
+                  SnackBar(
+                    content: Text(dialogContext.l10n.manualGradeInputError),
                   ),
                 );
                 return;
@@ -3476,7 +3529,7 @@ class _GradesSection extends ConsumerWidget {
                   );
               if (dialogContext.mounted) Navigator.pop(dialogContext);
             },
-            child: const Text('Save'),
+            child: Text(dialogContext.l10n.saveAction),
           ),
         ],
       ),
@@ -3564,7 +3617,7 @@ class _SubjectGrades extends StatelessWidget {
               title: Text(item.name),
               subtitle: Text(
                 [
-                  _gradeSourceLabel(item.source),
+                  _gradeSourceLabel(context, item.source),
                   if (item.weight != null)
                     '${_compactNumber(item.weight! * 100)}%',
                   if (item.minimum != null) 'minimum ${item.minimum}',
@@ -3951,6 +4004,12 @@ DateTime _startOfWeek(DateTime value) {
   );
 }
 
+// Full app localizations load the date symbols for the chosen UI locale.
+// Standalone feature previews have an English string fallback but no app
+// localization delegate: keep Intl's existing default date formatting there.
+String? _academicDateLocale(BuildContext context) =>
+    AppLocalizations.of(context)?.localeName;
+
 String _minutesLabel(int minutes) =>
     '${(minutes ~/ 60).toString().padLeft(2, '0')}:'
     '${(minutes % 60).toString().padLeft(2, '0')}';
@@ -3961,9 +4020,10 @@ bool _sameDay(DateTime a, DateTime b) =>
 double? _parseNumber(String value) =>
     double.tryParse(value.trim().replaceAll(',', '.'));
 
-String _gradeSourceLabel(GradeValueSource source) => switch (source) {
-  GradeValueSource.officialPortal => 'Official Portal value',
-  GradeValueSource.fuc => 'FUC-derived',
-  GradeValueSource.manual => 'Manual provisional value',
-  GradeValueSource.inferred => 'Inferred — review required',
-};
+String _gradeSourceLabel(BuildContext context, GradeValueSource source) =>
+    switch (source) {
+      GradeValueSource.officialPortal => 'Official Portal value',
+      GradeValueSource.fuc => 'FUC-derived',
+      GradeValueSource.manual => context.l10n.manualProvisionalValue,
+      GradeValueSource.inferred => 'Inferred — review required',
+    };
