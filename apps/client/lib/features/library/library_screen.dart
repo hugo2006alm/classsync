@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
+import '../../l10n/classsync_localization.dart';
 
 import '../../core/integrations/notion/notion_client.dart';
 import '../../core/providers.dart';
@@ -49,13 +50,13 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     final value = ref.watch(notionLibraryProvider);
     return PageFrame(
       folio: AtlasFolio.library,
-      title: 'Library',
-      subtitle: 'Notion lecture notebooks, organized by semester',
+      title: context.l10n.navLibrary,
+      subtitle: context.l10n.librarySubtitle,
       actions: [
         OutlinedButton.icon(
           onPressed: () => refreshNotionLists(ref),
           icon: const Icon(Icons.refresh_rounded, size: 18),
-          label: const Text('Refresh'),
+          label: Text(context.l10n.refresh),
         ),
       ],
       child: value.when(
@@ -942,12 +943,12 @@ class _LibraryError extends StatelessWidget {
   @override
   Widget build(BuildContext context) => EmptyState(
     icon: Icons.cloud_off_rounded,
-    title: 'Could not load your Notion library.',
+    title: context.l10n.libraryLoadError,
     message: message,
     action: FilledButton.icon(
       onPressed: onRetry,
       icon: const Icon(Icons.refresh_rounded, size: 18),
-      label: const Text('Try again'),
+      label: Text(context.l10n.tryAgain),
     ),
   );
 }

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
+import '../../l10n/classsync_localization.dart';
 
 import '../../core/integrations/integration_exception.dart';
 import '../../core/providers.dart';
@@ -175,11 +176,11 @@ class _SyncScreenState extends ConsumerState<SyncScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const SizedBox(
+                      SizedBox(
                         width: double.infinity,
                         child: AtlasHeading(
                           folio: AtlasFolio.queue,
-                          title: 'Lecture queue',
+                          title: context.l10n.lectureQueue,
                         ),
                       ),
                       const SizedBox(height: 12),
@@ -192,20 +193,22 @@ class _SyncScreenState extends ConsumerState<SyncScreen> {
                             onPressed: syncState.isLoading ? null : _sync,
                             icon: const Icon(Icons.sync_rounded),
                             label: Text(
-                              syncState.isLoading ? 'Syncing…' : 'Sync now',
+                              syncState.isLoading
+                                  ? context.l10n.syncing
+                                  : context.l10n.syncNow,
                             ),
                           ),
                           TextButton.icon(
                             onPressed: () => _showManualImport(context),
                             icon: const Icon(Icons.note_add_outlined),
-                            label: const Text('Import transcript'),
+                            label: Text(context.l10n.importTranscript),
                           ),
                         ],
                       ),
                       if (syncState.isLoading) ...[
                         const SizedBox(height: 12),
-                        const LinearProgressIndicator(
-                          semanticsLabel: 'Sync in progress',
+                        LinearProgressIndicator(
+                          semanticsLabel: context.l10n.syncInProgress,
                         ),
                       ],
                       if (offline || syncOffline || syncState.hasError) ...[
@@ -377,7 +380,7 @@ class _SyncScreenState extends ConsumerState<SyncScreen> {
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
-          title: const Text('Import transcript'),
+          title: Text(context.l10n.importTranscript),
           content: SizedBox(
             width: 560,
             child: SingleChildScrollView(

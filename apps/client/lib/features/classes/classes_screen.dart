@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../l10n/classsync_localization.dart';
 
 import '../../core/providers.dart';
 import '../../domain/academic/academic_models.dart';
@@ -54,8 +55,8 @@ class _ClassesScreenState extends ConsumerState<ClassesScreen> {
     final jobs = ref.watch(syncJobsProvider).valueOrNull ?? const [];
     return PageFrame(
       folio: AtlasFolio.classes,
-      title: 'Classes',
-      subtitle: 'Current, future, and completed subjects from Notion',
+      title: context.l10n.navClasses,
+      subtitle: context.l10n.classesSubtitle,
       actions: [
         OutlinedButton.icon(
           onPressed: _refreshing ? null : _refresh,
@@ -65,14 +66,16 @@ class _ClassesScreenState extends ConsumerState<ClassesScreen> {
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
               : const Icon(Icons.refresh_rounded, size: 18),
-          label: Text(_refreshing ? 'Refreshing' : 'Refresh'),
+          label: Text(
+            _refreshing ? context.l10n.refreshing : context.l10n.refresh,
+          ),
         ),
       ],
       child: subjects.when(
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (error, stack) => EmptyState(
           icon: Icons.cloud_off_rounded,
-          title: 'Could not load classes',
+          title: context.l10n.classesLoadError,
           message: error.toString(),
         ),
         data: (items) {

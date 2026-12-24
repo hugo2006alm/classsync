@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import '../../l10n/classsync_localization.dart';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
@@ -33,8 +34,8 @@ class SettingsScreen extends ConsumerWidget {
     final settingsValue = ref.watch(settingsProvider);
     return PageFrame(
       folio: AtlasFolio.settings,
-      title: 'Settings',
-      subtitle: 'Integrations, automation, AI, storage, and diagnostics',
+      title: context.l10n.navSettings,
+      subtitle: context.l10n.settingsSubtitle,
       child: settingsValue.when(
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (error, stack) => Center(child: Text(error.toString())),

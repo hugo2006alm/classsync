@@ -2,6 +2,7 @@ import 'dart:convert';
 import '../../core/integrations/moodle/moodle_client.dart'
     show MoodleAssignmentMark;
 import 'dart:async';
+import '../../l10n/classsync_localization.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -146,14 +147,14 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
     }
     return PageFrame(
       folio: AtlasFolio.academic,
-      title: 'Academic',
+      title: context.l10n.navAcademic,
       compactHeading: true,
       actions: [
         if (integrationsEnabled)
           OutlinedButton.icon(
             onPressed: () => showAcademicConnectionsDialog(context, ref),
             icon: const Icon(Icons.link_rounded),
-            label: const Text('Connections'),
+            label: Text(context.l10n.academicConnections),
           ),
         if (integrationsEnabled)
           FilledButton.tonalIcon(
@@ -164,7 +165,7 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
                 : const Icon(Icons.refresh_rounded),
-            label: const Text('Refresh section'),
+            label: Text(context.l10n.refreshSection),
           ),
       ],
       child: recordsValue.when(
@@ -172,9 +173,8 @@ class _AcademicScreenState extends ConsumerState<AcademicScreen> {
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (error, stack) => EmptyState(
           icon: Icons.storage_rounded,
-          title: 'Could not open academic cache',
-          message:
-              'The saved academic workspace could not be opened. Try again without changing your Portal credentials.',
+          title: context.l10n.academicCacheError,
+          message: context.l10n.academicCacheHelp,
         ),
         data: (records) => Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -447,16 +447,27 @@ class _AcademicSectionNavigation extends StatelessWidget {
   final ValueChanged<int> onSelected;
   final bool integrationsEnabled;
   static const primaryDestinations = [
-    (0, Icons.view_week_rounded, 'Timetable'),
-    (1, Icons.task_alt_rounded, 'Tasks'),
-    (2, Icons.event_rounded, 'Evaluations'),
+    (0, Icons.view_week_rounded),
+    (1, Icons.task_alt_rounded),
+    (2, Icons.event_rounded),
   ];
   static const moreDestinations = [
-    (3, Icons.fact_check_outlined, 'Absences'),
-    (6, Icons.date_range_rounded, 'School calendar'),
-    (4, Icons.calculate_rounded, 'Grades & progress'),
-    (5, Icons.account_balance_wallet_outlined, 'Finance'),
+    (3, Icons.fact_check_outlined),
+    (6, Icons.date_range_rounded),
+    (4, Icons.calculate_rounded),
+    (5, Icons.account_balance_wallet_outlined),
   ];
+  String _label(AppLocalizations strings, int section) => switch (section) {
+    0 => strings.academicTimetable,
+    1 => strings.academicTasks,
+    2 => strings.academicEvaluations,
+    3 => strings.academicAbsences,
+    4 => strings.academicGradesProgress,
+    5 => strings.academicFinance,
+    6 => strings.academicSchoolCalendar,
+    _ => throw StateError('Unknown academic destination: $section'),
+  };
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -473,13 +484,13 @@ class _AcademicSectionNavigation extends StatelessWidget {
             ChoiceChip(
               showCheckmark: false,
               avatar: Icon(item.$2, size: 18),
-              label: Text(item.$3),
+              label: Text(_label(context.l10n, item.$1)),
               selected: selected == item.$1,
               onSelected: (_) => onSelected(item.$1),
             ),
         if (integrationsEnabled)
           PopupMenuButton<int>(
-            tooltip: 'More academic sections',
+            tooltip: context.l10n.moreAcademicSections,
             onSelected: onSelected,
             itemBuilder: (context) => [
               for (final item in moreDestinations)
@@ -489,7 +500,7 @@ class _AcademicSectionNavigation extends StatelessWidget {
                     children: [
                       Icon(item.$2, size: 19),
                       const SizedBox(width: 10),
-                      Expanded(child: Text(item.$3)),
+                      Expanded(child: Text(_label(context.l10n, item.$1))),
                       if (selected == item.$1)
                         const Icon(Icons.check_rounded, size: 18),
                     ],
@@ -502,7 +513,11 @@ class _AcademicSectionNavigation extends StatelessWidget {
                 size: 18,
               ),
               label: Text(
-                selectedMore == null ? 'More' : 'More · ${selectedMore.$3}',
+                selectedMore == null
+                    ? context.l10n.more
+                    : context.l10n.moreSectionLabel(
+                        _label(context.l10n, selectedMore.$1),
+                      ),
               ),
               backgroundColor: selectedMore == null
                   ? null

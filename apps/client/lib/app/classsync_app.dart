@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/providers.dart';
+import '../l10n/classsync_localization.dart';
 import '../core/updates/update_prompt.dart';
 import '../domain/settings/app_settings.dart';
 import '../domain/sync/sync_models.dart';
@@ -117,6 +118,8 @@ class _ClassSyncAppState extends ConsumerState<ClassSyncApp>
         return MaterialApp.router(
           debugShowCheckedModeBanner: false,
           title: 'ClassSync',
+          localizationsDelegates: classSyncLocalizationDelegates,
+          supportedLocales: classSyncSupportedLocales,
           theme: ClassSyncTheme.light(),
           darkTheme: ClassSyncTheme.dark(),
           themeMode: ref.watch(appearanceProvider).value ?? ThemeMode.system,
@@ -173,9 +176,11 @@ class _ClassSyncAppState extends ConsumerState<ClassSyncApp>
     } catch (error) {
       final currentContext = rootNavigatorKey.currentContext;
       if (currentContext != null && currentContext.mounted) {
-        ScaffoldMessenger.of(
-          currentContext,
-        ).showSnackBar(SnackBar(content: Text('Retry failed: $error')));
+        ScaffoldMessenger.of(currentContext).showSnackBar(
+          SnackBar(
+            content: Text(currentContext.l10n.retryFailed(error.toString())),
+          ),
+        );
       }
     } finally {
       _modelPromptOpen = false;
@@ -191,6 +196,8 @@ class _ClassSyncAppState extends ConsumerState<ClassSyncApp>
   MaterialApp _materialApp(Widget home) => MaterialApp(
     debugShowCheckedModeBanner: false,
     title: 'ClassSync',
+    localizationsDelegates: classSyncLocalizationDelegates,
+    supportedLocales: classSyncSupportedLocales,
     theme: ClassSyncTheme.light(),
     darkTheme: ClassSyncTheme.dark(),
     themeMode: ref.watch(appearanceProvider).value ?? ThemeMode.system,
@@ -212,10 +219,10 @@ Future<String?> _showModelRetryDialog(
           (model) => model.id == selectedModel,
         );
         final operation = prompt.operation == GeminiOperation.classification
-            ? 'class identification'
-            : 'summary generation';
+            ? context.l10n.classIdentification
+            : context.l10n.summaryGeneration;
         return AlertDialog(
-          title: const Text('Try another Gemini model?'),
+          title: Text(context.l10n.retryModelTitle),
           content: SizedBox(
             width: 520,
             child: Column(
@@ -223,8 +230,11 @@ Future<String?> _showModelRetryDialog(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '$operation failed ${prompt.attemptCount} times. '
-                  'Current model: ${geminiModelLabel(prompt.currentModel)}.',
+                  context.l10n.retryModelSummary(
+                    operation,
+                    prompt.attemptCount,
+                    geminiModelLabel(prompt.currentModel),
+                  ),
                 ),
                 const SizedBox(height: 8),
                 Text(prompt.message),
@@ -232,7 +242,9 @@ Future<String?> _showModelRetryDialog(
                 DropdownButtonFormField<String>(
                   initialValue: selectedModel,
                   isExpanded: true,
-                  decoration: const InputDecoration(labelText: 'Retry model'),
+                  decoration: InputDecoration(
+                    labelText: context.l10n.retryModelLabel,
+                  ),
                   items: geminiTextModels
                       .map(
                         (model) => DropdownMenuItem(
@@ -260,15 +272,15 @@ Future<String?> _showModelRetryDialog(
               onPressed: () => Navigator.pop(context),
               child: Text(
                 prompt.retryScheduled
-                    ? 'Keep scheduled retry'
-                    : 'Keep current model',
+                    ? context.l10n.keepScheduledRetry
+                    : context.l10n.keepCurrentModel,
               ),
             ),
             FilledButton(
               onPressed: selectedModel == prompt.currentModel
                   ? null
                   : () => Navigator.pop(context, selectedModel),
-              child: const Text('Switch and retry now'),
+              child: Text(context.l10n.switchRetryNow),
             ),
           ],
         );
@@ -292,7 +304,7 @@ class _LaunchScreen extends StatelessWidget {
   Widget build(BuildContext context) => Scaffold(
     body: Center(
       child: Semantics(
-        label: 'ClassSync is starting',
+        label: context.l10n.starting,
         child: const CircularProgressIndicator(),
       ),
     ),
@@ -316,7 +328,7 @@ class _BootstrapError extends StatelessWidget {
               const Icon(Icons.error_outline_rounded, size: 44),
               const SizedBox(height: 16),
               Text(
-                'ClassSync could not open its local database.',
+                context.l10n.localDatabaseOpenFailed,
                 style: Theme.of(context).textTheme.headlineSmall,
                 textAlign: TextAlign.center,
               ),
