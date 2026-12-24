@@ -44,9 +44,7 @@ final class LocalAcademicBackupProjection {
   factory LocalAcademicBackupProjection.fromSuppliedRows(
     Iterable<AcademicRecord> rows,
   ) {
-    final evaluations = <Map<String, Object?>>[];
-    final grades = <Map<String, Object?>>[];
-    final tasks = <Map<String, Object?>>[];
+    final portable = _PortableRows();
     final imported = <AcademicSource, int>{};
     final otherManual = <AcademicRecordKind, int>{};
     var derivedTasks = 0;
@@ -61,15 +59,11 @@ final class LocalAcademicBackupProjection {
       }
       switch (row.kind) {
         case AcademicRecordKind.evaluation:
-          _admitRecord(evaluations.length + grades.length + tasks.length);
-          evaluations.add(_manualEvaluation(row));
         case AcademicRecordKind.grade:
-          _admitRecord(evaluations.length + grades.length + tasks.length);
-          grades.add(_manualGrade(row));
+          portable.add(row);
         case AcademicRecordKind.lectureTask:
           if (_isLocalTask(row)) {
-            _admitRecord(evaluations.length + grades.length + tasks.length);
-            tasks.add(_localTask(row));
+            portable.add(row);
           } else {
             derivedTasks++;
           }
@@ -77,20 +71,135 @@ final class LocalAcademicBackupProjection {
           otherManual.update(row.kind, (value) => value + 1, ifAbsent: () => 1);
       }
     }
+    return _finish(
+      portable,
+      suppliedRows: count,
+      excludedImportedRows: imported,
+      excludedOtherManualRows: otherManual,
+      excludedDerivedTasks: derivedTasks,
+    );
+  }
+
+  /// Project only candidate records after the caller has classified excluded
+  /// records without materializing their payloads. Counters are not proof of
+  /// ownership, source verification or a consistent database snapshot. Never
+  /// invent placeholder AcademicRecords for exclusions.
+  factory LocalAcademicBackupProjection.fromClassifiedRows({
+    required Iterable<AcademicRecord> eligibleRows,
+    required int suppliedRows,
+    required Map<AcademicSource, int> excludedImportedRows,
+    required int excludedDerivedTasks,
+    required Map<AcademicRecordKind, int> excludedOtherManualRows,
+  }) {
+    if (suppliedRows < 0 ||
+        suppliedRows > maxSuppliedRows ||
+        excludedDerivedTasks < 0 ||
+        excludedDerivedTasks > suppliedRows) {
+      throw const FormatException('Invalid classified academic row counts.');
+    }
+    final imported = Map<AcademicSource, int>.of(excludedImportedRows);
+    final otherManual = Map<AcademicRecordKind, int>.of(
+      excludedOtherManualRows,
+    );
+    var excluded = excludedDerivedTasks;
+    for (final entry in imported.entries) {
+      if (entry.key == AcademicSource.manual ||
+          entry.value <= 0 ||
+          entry.value > suppliedRows) {
+        throw const FormatException('Invalid imported academic row counts.');
+      }
+      excluded += entry.value;
+    }
+    for (final entry in otherManual.entries) {
+      if (_isPortableKind(entry.key) ||
+          entry.value <= 0 ||
+          entry.value > suppliedRows) {
+        throw const FormatException('Invalid excluded manual row counts.');
+      }
+      excluded += entry.value;
+    }
+    if (excluded > suppliedRows) {
+      throw const FormatException(
+        'Inconsistent classified academic row counts.',
+      );
+    }
+    final portable = _PortableRows();
+    for (final row in eligibleRows) {
+      if (portable.count >= suppliedRows - excluded) {
+        throw const FormatException(
+          'Inconsistent classified academic row counts.',
+        );
+      }
+      portable.add(row);
+    }
+    if (portable.count + excluded != suppliedRows) {
+      throw const FormatException(
+        'Inconsistent classified academic row counts.',
+      );
+    }
+    return _finish(
+      portable,
+      suppliedRows: suppliedRows,
+      excludedImportedRows: imported,
+      excludedOtherManualRows: otherManual,
+      excludedDerivedTasks: excludedDerivedTasks,
+    );
+  }
+
+  static LocalAcademicBackupProjection _finish(
+    _PortableRows portable, {
+    required int suppliedRows,
+    required Map<AcademicSource, int> excludedImportedRows,
+    required Map<AcademicRecordKind, int> excludedOtherManualRows,
+    required int excludedDerivedTasks,
+  }) {
     final payload = LocalAcademicBackupPayload.fromJson({
       'format': LocalAcademicBackupPayload.format,
       'schemaVersion': LocalAcademicBackupPayload.schemaVersion,
-      'manualEvaluations': evaluations,
-      'manualGrades': grades,
-      'localTasks': tasks,
+      'manualEvaluations': portable.evaluations,
+      'manualGrades': portable.grades,
+      'localTasks': portable.tasks,
     });
     return LocalAcademicBackupProjection._(
       payload: payload,
-      suppliedRows: count,
-      excludedImportedRows: imported,
-      excludedDerivedTasks: derivedTasks,
-      excludedOtherManualRows: otherManual,
+      suppliedRows: suppliedRows,
+      excludedImportedRows: excludedImportedRows,
+      excludedDerivedTasks: excludedDerivedTasks,
+      excludedOtherManualRows: excludedOtherManualRows,
     );
+  }
+}
+
+bool _isPortableKind(AcademicRecordKind kind) =>
+    kind == AcademicRecordKind.evaluation ||
+    kind == AcademicRecordKind.grade ||
+    kind == AcademicRecordKind.lectureTask;
+
+final class _PortableRows {
+  final evaluations = <Map<String, Object?>>[];
+  final grades = <Map<String, Object?>>[];
+  final tasks = <Map<String, Object?>>[];
+
+  int get count => evaluations.length + grades.length + tasks.length;
+
+  void add(AcademicRecord row) {
+    if (row.source != AcademicSource.manual || !_isPortableKind(row.kind)) {
+      throw const FormatException('Invalid classified local academic row.');
+    }
+    _admitRecord(count);
+    switch (row.kind) {
+      case AcademicRecordKind.evaluation:
+        evaluations.add(_manualEvaluation(row));
+      case AcademicRecordKind.grade:
+        grades.add(_manualGrade(row));
+      case AcademicRecordKind.lectureTask:
+        if (!_isLocalTask(row)) {
+          throw const FormatException('Derived task is not a local record.');
+        }
+        tasks.add(_localTask(row));
+      default:
+        throw const FormatException('Invalid classified local academic row.');
+    }
   }
 }
 

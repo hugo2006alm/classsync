@@ -25,6 +25,12 @@ final class LocalAcademicBackupPayload {
   static const maxRecords = 1000;
   static const maxCanonicalBytes = 512 * 1024;
 
+  /// The reserved local task namespace is valid only for the existing exact
+  /// canonical UUIDv4 spelling. A raw reader can refuse a malformed reserved
+  /// identity before loading its potentially unrelated payload.
+  static bool isCanonicalLocalTaskIdentity(String value) =>
+      _localTaskId.matchAsPrefix(value)?.end == value.length;
+
   final List<LocalBackupEvaluation> manualEvaluations;
   final List<LocalBackupGrade> manualGrades;
   final List<LocalBackupTask> localTasks;
@@ -281,7 +287,8 @@ final class LocalBackupTask implements _LocalBackupIdentity {
       'status',
     });
     final id = object['id'];
-    if (id is! String || _localTaskId.matchAsPrefix(id)?.end != id.length) {
+    if (id is! String ||
+        !LocalAcademicBackupPayload.isCanonicalLocalTaskIdentity(id)) {
       throw const FormatException('Invalid local task identity.');
     }
     final status = LocalBackupTaskStatus.values.firstWhere(

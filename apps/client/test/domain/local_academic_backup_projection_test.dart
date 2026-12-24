@@ -136,6 +136,109 @@ AcademicRecord _patch(AcademicRecord row, Map<String, Object?> overrides) =>
 
 void main() {
   test(
+    'classified exclusions match existing projection without placeholder rows',
+    () {
+      final eligible = [_evaluation(), _grade(), _task()];
+      final raw = [
+        ...eligible,
+        _task(id: 'derived-1', lectureId: 'synthetic-lecture'),
+        _excluded(
+          AcademicSource.portal,
+          AcademicRecordKind.evaluation,
+          'official',
+        ),
+        _excluded(
+          AcademicSource.manual,
+          AcademicRecordKind.reminderPreference,
+          'other',
+        ),
+      ];
+      final expected = LocalAcademicBackupProjection.fromSuppliedRows(raw);
+      final imported = {AcademicSource.portal: 1};
+      final other = {AcademicRecordKind.reminderPreference: 1};
+      final result = LocalAcademicBackupProjection.fromClassifiedRows(
+        eligibleRows: eligible,
+        suppliedRows: 6,
+        excludedImportedRows: imported,
+        excludedDerivedTasks: 1,
+        excludedOtherManualRows: other,
+      );
+      expect(result.payload.toJson(), expected.payload.toJson());
+      expect(result.excludedImportedRows, expected.excludedImportedRows);
+      expect(result.excludedOtherManualRows, expected.excludedOtherManualRows);
+      expect(result.excludedDerivedTasks, expected.excludedDerivedTasks);
+      expect(result.suppliedRows, expected.suppliedRows);
+      expect(result.includedRecords, 3);
+      expect(result.excludedRecords, 3);
+      imported.clear();
+      other.clear();
+      expect(result.excludedRecords, 3);
+      expect(() => result.excludedImportedRows.clear(), throwsUnsupportedError);
+    },
+  );
+
+  test(
+    'strict classified counts cannot disguise invalid included or excluded rows',
+    () {
+      LocalAcademicBackupProjection project({
+        List<AcademicRecord> rows = const [],
+        int supplied = 1,
+        Map<AcademicSource, int> imported = const {},
+        Map<AcademicRecordKind, int> other = const {},
+        int derived = 0,
+      }) => LocalAcademicBackupProjection.fromClassifiedRows(
+        eligibleRows: rows,
+        suppliedRows: supplied,
+        excludedImportedRows: imported,
+        excludedDerivedTasks: derived,
+        excludedOtherManualRows: other,
+      );
+      for (final call in <Object? Function()>[
+        () => project(),
+        () => project(supplied: -1),
+        () => project(supplied: 10001, derived: 10001),
+        () => project(imported: {AcademicSource.manual: 1}),
+        () => project(imported: {AcademicSource.portal: 0}),
+        () => project(imported: {AcademicSource.portal: -1}),
+        () => project(other: {AcademicRecordKind.evaluation: 1}),
+        () => project(other: {AcademicRecordKind.lectureTask: 1}),
+        () => project(derived: -1),
+        () => project(derived: 2),
+        () => project(
+          rows: [_evaluation()],
+          imported: {AcademicSource.portal: 1},
+        ),
+        () => project(rows: [_evaluation(), _grade()]),
+        () => project(
+          rows: [
+            _excluded(AcademicSource.portal, AcademicRecordKind.grade, 'p'),
+          ],
+        ),
+        () => project(
+          rows: [_task(id: 'derived-1', lectureId: 'lecture')],
+        ),
+        () => project(
+          rows: [
+            _excluded(
+              AcademicSource.manual,
+              AcademicRecordKind.reminderPreference,
+              'r',
+            ),
+          ],
+        ),
+      ]) {
+        expect(call, throwsFormatException);
+      }
+      final atBound = project(
+        supplied: 10000,
+        imported: {AcademicSource.portal: 10000},
+      );
+      expect(atBound.excludedRecords, 10000);
+      expect(atBound.includedRecords, 0);
+    },
+  );
+
+  test(
     'pure projection includes supported local records and counts exclusions without copying content',
     () {
       final rows = [
