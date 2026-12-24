@@ -182,14 +182,46 @@ class DeviceSyncService {
         .whereType<Map<String, dynamic>>()
         .map(_jobFromJson)
         .toList();
-    final remoteTasks = (remotePayload['tasks'] as List<dynamic>? ?? const [])
-        .take(500)
-        .whereType<Map<String, dynamic>>()
-        .map(_taskRecordFromJson)
-        .whereType<AcademicRecord>()
-        .toList();
+    // Never truncate or silently drop a malformed remote task before checking
+    // privacy scope: replacing this snapshot could erase its only remote copy.
+    final rawTasks = remotePayload['tasks'] ?? const [];
+    if (rawTasks is! List || rawTasks.length > 500) {
+      throw const FormatException(
+        'Saved account tasks exceed the supported scope.',
+      );
+    }
+    final remoteTasks = <AcademicRecord>[];
+    final remoteTaskKeys = <String>{};
+    for (final value in rawTasks) {
+      final task = value is Map<String, dynamic>
+          ? _taskRecordFromJson(value)
+          : null;
+      if (task == null || _isLocalOnlyTask(task)) {
+        throw const FormatException(
+          'Saved account tasks contain an unsupported identity or local-only task.',
+        );
+      }
+      // A snapshot emitted by this client has one record per identity. A
+      // duplicate is ambiguous, not a local/remote edit to resolve by recency.
+      if (!remoteTaskKeys.add(task.key)) {
+        throw const FormatException(
+          'Saved account tasks contain duplicate identities.',
+        );
+      }
+      remoteTasks.add(task);
+    }
     var tasksChanged = false;
     final payload = await _database.transaction(() async {
+      // A manual task created in an offline academic workspace stays on that
+      // device even if it is later paired. Validate local identities inside
+      // the same transaction, before importing jobs or deleting any tasks.
+      final records = await _database.readAcademicRecords(
+        source: AcademicSource.manual,
+        kind: AcademicRecordKind.lectureTask,
+      );
+      final localTasks = records
+          .where((task) => !_isLocalOnlyTask(task))
+          .toList();
       for (final job in remoteJobs) {
         await _database.mergeSyncedJob(job);
       }
@@ -202,10 +234,6 @@ class DeviceSyncService {
         for (final job in [...remoteJobs, ...localJobs])
           if (ignoredFirefliesIds.contains(job.firefliesId)) job.id,
       };
-      final localTasks = await _database.readAcademicRecords(
-        source: AcademicSource.manual,
-        kind: AcademicRecordKind.lectureTask,
-      );
       final mergedTasks = <String, AcademicRecord>{};
       final localTasksByKey = {for (final task in localTasks) task.key: task};
       for (final task in [...remoteTasks, ...localTasks]) {
@@ -599,6 +627,39 @@ class DeviceSyncService {
     updatedAt: DateTime.parse(value['updatedAt'] as String).toUtc(),
     completedAt: _date(value['completedAt']),
   );
+
+  // Reserved by AcademicSyncService.addLocalTask. Case-insensitive matching
+  // prevents accidental admission of a renamed/case-varied local identity.
+  static final _localTaskId = RegExp(
+    r'^local-task-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+    caseSensitive: false,
+  );
+
+  bool _isLocalOnlyTask(AcademicRecord record) {
+    final id = record.externalId;
+    final lectureId = record.payload['sourceLectureId'];
+    if (id.isNotEmpty &&
+        id == id.trim() &&
+        record.key ==
+            AcademicRecord.keyFor(
+              AcademicSource.manual,
+              AcademicRecordKind.lectureTask,
+              id,
+            ) &&
+        record.payload['id'] == id &&
+        lectureId is String) {
+      if (id.toLowerCase().startsWith('local-task-')) {
+        if (_localTaskId.hasMatch(id) && lectureId.isEmpty) return true;
+      } else if (lectureId.isNotEmpty && lectureId == lectureId.trim()) {
+        return false;
+      }
+    }
+    // A missing or contradictory identity cannot establish account scope.
+    // Do not guess its provenance, fabricate a lecture, or remove the record.
+    throw const FormatException(
+      'Task scope is ambiguous. Review the saved task before account sync.',
+    );
+  }
 
   Map<String, dynamic> _taskRecordToJson(AcademicRecord record) {
     final task = LectureTask.fromJson(record.payload);

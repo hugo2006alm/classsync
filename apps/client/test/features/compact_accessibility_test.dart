@@ -6,11 +6,13 @@ import 'package:classsync/core/security/secure_credential_store.dart';
 import 'package:classsync/domain/academic/academic_hub_models.dart';
 import 'package:classsync/domain/settings/app_settings.dart';
 import 'package:classsync/features/sync/lecture_connectivity.dart';
+import 'package:classsync/l10n/classsync_localization.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/intl.dart';
+import 'package:intl/date_symbol_data_local.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'academic_reading_preview_test.dart' show seed;
@@ -196,6 +198,34 @@ void main() {
             w.properties.label == DateFormat.yMMMd().format(day),
       );
       expect(semantics, findsWidgets);
+      expect(find.byTooltip('Reminder'), findsNWidgets(3));
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'standalone preview without app delegates preserves Intl default dates',
+    (t) async {
+      final previous = Intl.defaultLocale;
+      await initializeDateFormatting('pt_PT');
+      Intl.defaultLocale = 'pt_PT';
+      addTearDown(() => Intl.defaultLocale = previous);
+      await _show(
+        t,
+        '/academic?section=2',
+        const Size(320, 568),
+        ThemeMode.light,
+        2.0,
+      );
+      final context = t.element(find.byType(NavigationBar));
+      expect(AppLocalizations.of(context), isNull);
+      final now = DateTime.now();
+      final day = DateTime(now.year, now.month, now.day + 6, 14, 30);
+      final expected = DateFormat.yMMMd('pt_PT').format(day);
+      expect(DateFormat.yMMMd().format(day), expected);
+      expect(expected, isNot(DateFormat.yMMMd('en').format(day)));
+      expect(find.textContaining(expected), findsWidgets);
       expect(find.byTooltip('Reminder'), findsNWidgets(3));
       expect(t.takeException(), isNull);
       await t.pumpWidget(const SizedBox.shrink());

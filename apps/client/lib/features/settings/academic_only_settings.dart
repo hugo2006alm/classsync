@@ -20,22 +20,20 @@ class AcademicOnlySettingsScreen extends ConsumerWidget {
     return PageFrame(
       folio: AtlasFolio.settings,
       title: context.l10n.navSettings,
-      subtitle: 'Local academic workspace',
+      subtitle: context.l10n.localAcademicWorkspace,
       child: current.when(
         loading: () => const Center(child: CircularProgressIndicator()),
-        error: (_, _) => const Text('Academic preferences are unavailable.'),
+        error: (_, _) => Text(context.l10n.localAcademicPreferencesUnavailable),
         data: (settings) => Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text(
-              'Your records stay on this device. Lecture automation and account sync are not configured.',
-            ),
+            Text(context.l10n.localAcademicScope),
             const SizedBox(height: 18),
             Card(
               child: ListTile(
                 leading: const Icon(Icons.school_outlined),
-                title: const Text('ISEP Portal and Moodle'),
-                subtitle: const Text('Read-only academic sources · optional'),
+                title: Text(context.l10n.localAcademicConnections),
+                subtitle: Text(context.l10n.localAcademicOptionalSources),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () => showAcademicConnectionsDialog(context, ref),
               ),
@@ -45,8 +43,8 @@ class AcademicOnlySettingsScreen extends ConsumerWidget {
               child: Column(
                 children: [
                   SwitchListTile.adaptive(
-                    title: const Text('Refresh academic sources automatically'),
-                    subtitle: const Text('Keep connected sources up to date.'),
+                    title: Text(context.l10n.localAcademicAutoRefresh),
+                    subtitle: Text(context.l10n.localAcademicAutoRefreshHelp),
                     value: settings.automaticSync,
                     onChanged: (value) => _save(
                       context,
@@ -56,8 +54,8 @@ class AcademicOnlySettingsScreen extends ConsumerWidget {
                   ),
                   const Divider(height: 1),
                   SwitchListTile.adaptive(
-                    title: const Text('Academic reminders'),
-                    subtitle: const Text('Optional local notifications.'),
+                    title: Text(context.l10n.localAcademicReminders),
+                    subtitle: Text(context.l10n.localAcademicRemindersHelp),
                     value: settings.notificationsEnabled,
                     onChanged: (value) async {
                       if (value) {
@@ -87,7 +85,7 @@ class AcademicOnlySettingsScreen extends ConsumerWidget {
             Card(
               child: ListTile(
                 leading: const Icon(Icons.system_update_outlined),
-                title: const Text('Check for updates'),
+                title: Text(context.l10n.checkForUpdates),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () => checkForUpdates(
                   context,
@@ -113,8 +111,7 @@ class AcademicOnlySettingsScreen extends ConsumerWidget {
     }
   }
 
-  void _showError(BuildContext context) =>
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not save this preference.')),
-      );
+  void _showError(BuildContext context) => ScaffoldMessenger.of(
+    context,
+  ).showSnackBar(SnackBar(content: Text(context.l10n.preferenceSaveFailed)));
 }

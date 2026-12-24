@@ -5,6 +5,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../domain/academic/academic_hub_models.dart';
 import '../../domain/academic/academic_hub_actions.dart';
+import '../../domain/academic/manual_grade_validation.dart';
 import '../../domain/academic/academic_models.dart';
 import '../../domain/academic/portal_record_validation.dart';
 import '../database/classsync_database.dart';
@@ -1876,6 +1877,15 @@ class AcademicSyncService implements AcademicHubActions {
   Future<void> addManualGrade(GradeComponent component) =>
       _database.transaction(() async {
         await _database.guardLegacyManualAcademicWrite();
+        if (!ManualGradeNumbers.validStored(
+          value: component.value,
+          weight: component.weight,
+          minimum: component.minimum,
+        )) {
+          throw const AcademicActionFailure(
+            'Check the grade, weight and minimum limits.',
+          );
+        }
         await _database.upsertAcademicRecord(
           AcademicRecord(
             key: AcademicRecord.keyFor(

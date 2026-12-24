@@ -220,10 +220,7 @@ void main() {
         expect(grade.weight, .5);
         expect(grade.source, GradeValueSource.manual);
         expect(saved.source, AcademicSource.manual);
-        expect(
-          find.textContaining('manual values · not official'),
-          findsOneWidget,
-        );
+        expect(find.text('1 manual value · not official'), findsOneWidget);
         expect(f.credentials.writes, isEmpty);
         expect(f.requests, isEmpty);
         expect(t.takeException(), isNull);
