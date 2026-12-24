@@ -94,6 +94,19 @@ class _PairingStamp {
   }
 }
 
+/// In-memory confirmation capability for a single local credential state.
+/// Do not persist, log, or expose the contained pairing material.
+final class LocalDisconnectApproval {
+  LocalDisconnectApproval._(this._store, this._stamp);
+  final SecureCredentialStore _store;
+  final _PairingStamp _stamp;
+}
+
+/// No credential mutation was attempted because the shown pairing is stale.
+final class LocalDisconnectChanged implements Exception {
+  const LocalDisconnectChanged();
+}
+
 class AccountSyncClient {
   AccountSyncClient({Dio? dio}) : _dio = dio ?? createDio();
 
@@ -221,14 +234,63 @@ class AccountSyncClient {
     );
   }
 
+  /// Bind confirmation to the pairing that Settings showed, before opening
+  /// its dialog. A retry of partial cleanup is allowed only for the same
+  /// retained owner while the active account marker is absent.
+  Future<LocalDisconnectApproval> prepareLocalDisconnect(
+    SecureCredentialStore store, {
+    SyncAccount? displayedAccount,
+    String? expectedUnpairedOwner,
+  }) => AcademicAccountGuard.exclusive(() async {
+    if ((displayedAccount == null) == (expectedUnpairedOwner == null)) {
+      throw const LocalDisconnectChanged();
+    }
+    final stamp = await _readPairingStamp(store);
+    if (displayedAccount != null) {
+      if (stamp.owner != displayedAccount.id ||
+          stamp.values[1] != displayedAccount.id ||
+          stamp.values[2] != displayedAccount.authSecret ||
+          stamp.values[3] != displayedAccount.encryptionKey ||
+          stamp.values[4] != displayedAccount.deviceId) {
+        throw const LocalDisconnectChanged();
+      }
+    } else if (expectedUnpairedOwner!.isEmpty ||
+        stamp.owner != expectedUnpairedOwner ||
+        stamp.values[1]?.isNotEmpty == true) {
+      throw const LocalDisconnectChanged();
+    }
+    return LocalDisconnectApproval._(store, stamp);
+  });
+
   Future<void> disconnect(
-    SecureCredentialStore store,
-  ) => AcademicAccountGuard.exclusive(() async {
-    // Deactivate before changing any other pairing field. Rotate even for
-    // an already unpaired profile, so an earlier HTTP join cannot undo it.
+    SecureCredentialStore store, {
+    LocalDisconnectApproval? approval,
+  }) => AcademicAccountGuard.exclusive(() async {
     const failure = FormatException(
       'Pairing could not be disconnected completely. Retry from the current workspace.',
     );
+    if (approval != null) {
+      if (!identical(approval._store, store)) {
+        throw const LocalDisconnectChanged();
+      }
+      final current = await _readPairingStamp(store);
+      if (!approval._stamp.matches(current)) {
+        throw const LocalDisconnectChanged();
+      }
+      // Old profiles may have a valid active ID but no durable local owner.
+      // Preserve the confirmed owner before removing that fallback identity.
+      // Fail closed on write/readback failure, before deleting any access.
+      final activeId = current.values[1];
+      if (current.values.first?.isNotEmpty != true &&
+          activeId?.isNotEmpty == true) {
+        await store.write(CredentialKey.syncLocalOwnerId, activeId!);
+        if (await store.read(CredentialKey.syncLocalOwnerId) != activeId) {
+          throw failure;
+        }
+      }
+    }
+    // Deactivate before changing any other pairing field. Rotate even for
+    // an already unpaired profile, so an earlier HTTP join cannot undo it.
     await store.delete(CredentialKey.syncAccountId);
     if (await store.read(CredentialKey.syncAccountId) != null) {
       throw failure;
@@ -238,12 +300,18 @@ class AccountSyncClient {
     if (await store.read(CredentialKey.syncPairingGeneration) != generation) {
       throw failure;
     }
-    const keys = [
+    final keys = [
       CredentialKey.syncAccountAuthSecret,
       CredentialKey.syncEncryptionKey,
       CredentialKey.syncDeviceId,
       CredentialKey.syncConfigRevision,
       CredentialKey.syncJobsRevision,
+      // Explicit local disconnection also cleans obsolete v2 relay access,
+      // even if native storage previously acknowledged but ignored deletion.
+      if (approval != null) ...[
+        CredentialKey.relayDeviceToken,
+        CredentialKey.relayDeviceCredential,
+      ],
     ];
     for (final key in keys) {
       await store.delete(key);
