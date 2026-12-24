@@ -419,6 +419,378 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Retry failed: {error}'**
   String retryFailed(String error);
+
+  /// No description provided for @localAcademicWorkspace.
+  ///
+  /// In en, this message translates to:
+  /// **'Local academic workspace'**
+  String get localAcademicWorkspace;
+
+  /// No description provided for @localAcademicPreferencesUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Academic preferences are unavailable.'**
+  String get localAcademicPreferencesUnavailable;
+
+  /// No description provided for @localAcademicScope.
+  ///
+  /// In en, this message translates to:
+  /// **'Your records stay on this device. Lecture automation and account sync are not configured.'**
+  String get localAcademicScope;
+
+  /// No description provided for @localAcademicConnections.
+  ///
+  /// In en, this message translates to:
+  /// **'ISEP Portal and Moodle'**
+  String get localAcademicConnections;
+
+  /// No description provided for @localAcademicOptionalSources.
+  ///
+  /// In en, this message translates to:
+  /// **'Read-only academic sources · optional'**
+  String get localAcademicOptionalSources;
+
+  /// No description provided for @localAcademicAutoRefresh.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh academic sources automatically'**
+  String get localAcademicAutoRefresh;
+
+  /// No description provided for @localAcademicAutoRefreshHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep connected sources up to date.'**
+  String get localAcademicAutoRefreshHelp;
+
+  /// No description provided for @localAcademicReminders.
+  ///
+  /// In en, this message translates to:
+  /// **'Academic reminders'**
+  String get localAcademicReminders;
+
+  /// No description provided for @localAcademicRemindersHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Optional local notifications.'**
+  String get localAcademicRemindersHelp;
+
+  /// No description provided for @checkForUpdates.
+  ///
+  /// In en, this message translates to:
+  /// **'Check for updates'**
+  String get checkForUpdates;
+
+  /// No description provided for @preferenceSaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save this preference.'**
+  String get preferenceSaveFailed;
+
+  /// No description provided for @upcomingTasks.
+  ///
+  /// In en, this message translates to:
+  /// **'Upcoming tasks'**
+  String get upcomingTasks;
+
+  /// No description provided for @addLocalTask.
+  ///
+  /// In en, this message translates to:
+  /// **'Add local task'**
+  String get addLocalTask;
+
+  /// No description provided for @localTasksMoodleEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No local tasks or upcoming assignments in the saved Moodle copy.'**
+  String get localTasksMoodleEmpty;
+
+  /// No description provided for @localTasksConnectMoodle.
+  ///
+  /// In en, this message translates to:
+  /// **'Add a local task or connect Moodle to see official deadlines.'**
+  String get localTasksConnectMoodle;
+
+  /// No description provided for @taskLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Task'**
+  String get taskLabel;
+
+  /// No description provided for @optionalSubject.
+  ///
+  /// In en, this message translates to:
+  /// **'Subject (optional)'**
+  String get optionalSubject;
+
+  /// No description provided for @optionalDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'Details (optional)'**
+  String get optionalDetails;
+
+  /// No description provided for @noDeadline.
+  ///
+  /// In en, this message translates to:
+  /// **'No deadline'**
+  String get noDeadline;
+
+  /// No description provided for @noConfirmedDeadline.
+  ///
+  /// In en, this message translates to:
+  /// **'No confirmed deadline'**
+  String get noConfirmedDeadline;
+
+  /// No description provided for @clearDeadline.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear deadline'**
+  String get clearDeadline;
+
+  /// No description provided for @cancelAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel'**
+  String get cancelAction;
+
+  /// No description provided for @addAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Add'**
+  String get addAction;
+
+  /// No description provided for @saveAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Save'**
+  String get saveAction;
+
+  /// No description provided for @editAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit'**
+  String get editAction;
+
+  /// No description provided for @completeAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Complete'**
+  String get completeAction;
+
+  /// No description provided for @reopenAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Reopen'**
+  String get reopenAction;
+
+  /// No description provided for @restoreAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Restore'**
+  String get restoreAction;
+
+  /// No description provided for @dismissAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Dismiss'**
+  String get dismissAction;
+
+  /// No description provided for @enterTaskTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a task title.'**
+  String get enterTaskTitle;
+
+  /// No description provided for @taskSaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save this task.'**
+  String get taskSaveFailed;
+
+  /// No description provided for @editLocalTask.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit local task'**
+  String get editLocalTask;
+
+  /// No description provided for @reviewLectureTask.
+  ///
+  /// In en, this message translates to:
+  /// **'Review lecture task'**
+  String get reviewLectureTask;
+
+  /// No description provided for @detailsLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Details'**
+  String get detailsLabel;
+
+  /// No description provided for @manualEvaluation.
+  ///
+  /// In en, this message translates to:
+  /// **'Manual evaluation'**
+  String get manualEvaluation;
+
+  /// No description provided for @noUpcomingEvaluations.
+  ///
+  /// In en, this message translates to:
+  /// **'No upcoming evaluations'**
+  String get noUpcomingEvaluations;
+
+  /// No description provided for @noUpcomingEvaluationsHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Tests, exams, presentations and other graded assessments appear here. Task deadlines stay under Tasks.'**
+  String get noUpcomingEvaluationsHelp;
+
+  /// No description provided for @titleLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Title'**
+  String get titleLabel;
+
+  /// No description provided for @assessmentType.
+  ///
+  /// In en, this message translates to:
+  /// **'Assessment type'**
+  String get assessmentType;
+
+  /// No description provided for @assessmentTypeHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Only add work that directly counts for a grade.'**
+  String get assessmentTypeHelp;
+
+  /// No description provided for @assessmentTest.
+  ///
+  /// In en, this message translates to:
+  /// **'Test'**
+  String get assessmentTest;
+
+  /// No description provided for @assessmentExam.
+  ///
+  /// In en, this message translates to:
+  /// **'Exam'**
+  String get assessmentExam;
+
+  /// No description provided for @assessmentPresentation.
+  ///
+  /// In en, this message translates to:
+  /// **'Presentation'**
+  String get assessmentPresentation;
+
+  /// No description provided for @assessmentOral.
+  ///
+  /// In en, this message translates to:
+  /// **'Oral assessment'**
+  String get assessmentOral;
+
+  /// No description provided for @assessmentDefence.
+  ///
+  /// In en, this message translates to:
+  /// **'Project defence'**
+  String get assessmentDefence;
+
+  /// No description provided for @subjectLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Subject'**
+  String get subjectLabel;
+
+  /// No description provided for @ownLocalSubject.
+  ///
+  /// In en, this message translates to:
+  /// **'Your own subject name · stays local'**
+  String get ownLocalSubject;
+
+  /// No description provided for @enterTitleAndSubject.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a title and subject.'**
+  String get enterTitleAndSubject;
+
+  /// No description provided for @addAssessmentWeight.
+  ///
+  /// In en, this message translates to:
+  /// **'Add assessment weight'**
+  String get addAssessmentWeight;
+
+  /// No description provided for @assessmentLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Assessment'**
+  String get assessmentLabel;
+
+  /// No description provided for @assessmentExample.
+  ///
+  /// In en, this message translates to:
+  /// **'Example: Test 1'**
+  String get assessmentExample;
+
+  /// No description provided for @optionalGrade.
+  ///
+  /// In en, this message translates to:
+  /// **'Grade (optional, 0–20)'**
+  String get optionalGrade;
+
+  /// No description provided for @gradeWeight.
+  ///
+  /// In en, this message translates to:
+  /// **'Weight (%)'**
+  String get gradeWeight;
+
+  /// No description provided for @optionalMinimumGrade.
+  ///
+  /// In en, this message translates to:
+  /// **'Minimum grade (optional)'**
+  String get optionalMinimumGrade;
+
+  /// No description provided for @manualGradeRequiredError.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a subject and assessment.'**
+  String get manualGradeRequiredError;
+
+  /// No description provided for @manualGradeValueError.
+  ///
+  /// In en, this message translates to:
+  /// **'Grade: 0–20 or blank.'**
+  String get manualGradeValueError;
+
+  /// No description provided for @manualGradeWeightError.
+  ///
+  /// In en, this message translates to:
+  /// **'Weight: above 0%, up to 100%.'**
+  String get manualGradeWeightError;
+
+  /// No description provided for @manualGradeMinimumError.
+  ///
+  /// In en, this message translates to:
+  /// **'Minimum grade: 0–20 or blank.'**
+  String get manualGradeMinimumError;
+
+  /// Count of manual values, never implying an official grade.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{1 manual value · not official} other{{count} manual values · not official}}'**
+  String manualGradeNotOfficial(int count);
+
+  /// No description provided for @manualProvisionalValue.
+  ///
+  /// In en, this message translates to:
+  /// **'Manual provisional value'**
+  String get manualProvisionalValue;
+
+  /// No description provided for @noGradesCached.
+  ///
+  /// In en, this message translates to:
+  /// **'No grades cached'**
+  String get noGradesCached;
+
+  /// No description provided for @noGradesCachedHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Portal values stay official. Manual provisional values are always labeled.'**
+  String get noGradesCachedHelp;
 }
 
 class _AppLocalizationsDelegate

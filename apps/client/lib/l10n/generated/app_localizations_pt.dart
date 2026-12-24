@@ -188,6 +188,211 @@ class AppLocalizationsPt extends AppLocalizations {
   String retryFailed(String error) {
     return 'A nova tentativa falhou: $error';
   }
+
+  @override
+  String get localAcademicWorkspace => 'Área académica local';
+
+  @override
+  String get localAcademicPreferencesUnavailable =>
+      'As preferências académicas não estão disponíveis.';
+
+  @override
+  String get localAcademicScope =>
+      'Os teus registos ficam neste dispositivo. A automatização de aulas e a sincronização de conta não estão configuradas.';
+
+  @override
+  String get localAcademicConnections => 'Portal do ISEP e Moodle';
+
+  @override
+  String get localAcademicOptionalSources =>
+      'Fontes académicas só de leitura · opcionais';
+
+  @override
+  String get localAcademicAutoRefresh =>
+      'Atualizar fontes académicas automaticamente';
+
+  @override
+  String get localAcademicAutoRefreshHelp =>
+      'Manter as fontes ligadas atualizadas.';
+
+  @override
+  String get localAcademicReminders => 'Lembretes académicos';
+
+  @override
+  String get localAcademicRemindersHelp => 'Notificações locais opcionais.';
+
+  @override
+  String get checkForUpdates => 'Procurar atualizações';
+
+  @override
+  String get preferenceSaveFailed =>
+      'Não foi possível guardar esta preferência.';
+
+  @override
+  String get upcomingTasks => 'Próximas tarefas';
+
+  @override
+  String get addLocalTask => 'Adicionar tarefa local';
+
+  @override
+  String get localTasksMoodleEmpty =>
+      'Sem tarefas locais nem próximas entregas na cópia guardada do Moodle.';
+
+  @override
+  String get localTasksConnectMoodle =>
+      'Adiciona uma tarefa local ou liga o Moodle para consultares os prazos oficiais.';
+
+  @override
+  String get taskLabel => 'Tarefa';
+
+  @override
+  String get optionalSubject => 'Cadeira (opcional)';
+
+  @override
+  String get optionalDetails => 'Detalhes (opcional)';
+
+  @override
+  String get noDeadline => 'Sem prazo';
+
+  @override
+  String get noConfirmedDeadline => 'Sem prazo confirmado';
+
+  @override
+  String get clearDeadline => 'Remover prazo';
+
+  @override
+  String get cancelAction => 'Cancelar';
+
+  @override
+  String get addAction => 'Adicionar';
+
+  @override
+  String get saveAction => 'Guardar';
+
+  @override
+  String get editAction => 'Editar';
+
+  @override
+  String get completeAction => 'Concluir';
+
+  @override
+  String get reopenAction => 'Reabrir';
+
+  @override
+  String get restoreAction => 'Restaurar';
+
+  @override
+  String get dismissAction => 'Dispensar';
+
+  @override
+  String get enterTaskTitle => 'Introduz um título para a tarefa.';
+
+  @override
+  String get taskSaveFailed => 'Não foi possível guardar esta tarefa.';
+
+  @override
+  String get editLocalTask => 'Editar tarefa local';
+
+  @override
+  String get reviewLectureTask => 'Rever tarefa da aula';
+
+  @override
+  String get detailsLabel => 'Detalhes';
+
+  @override
+  String get manualEvaluation => 'Avaliação manual';
+
+  @override
+  String get noUpcomingEvaluations => 'Sem próximas avaliações';
+
+  @override
+  String get noUpcomingEvaluationsHelp =>
+      'Os testes, exames, apresentações e outras avaliações com nota aparecem aqui. Os prazos de entrega ficam em Tarefas.';
+
+  @override
+  String get titleLabel => 'Título';
+
+  @override
+  String get assessmentType => 'Tipo de avaliação';
+
+  @override
+  String get assessmentTypeHelp =>
+      'Adiciona apenas avaliações que contem diretamente para a nota.';
+
+  @override
+  String get assessmentTest => 'Teste';
+
+  @override
+  String get assessmentExam => 'Exame';
+
+  @override
+  String get assessmentPresentation => 'Apresentação';
+
+  @override
+  String get assessmentOral => 'Prova oral';
+
+  @override
+  String get assessmentDefence => 'Defesa de projeto';
+
+  @override
+  String get subjectLabel => 'Cadeira';
+
+  @override
+  String get ownLocalSubject => 'Nome da tua cadeira · fica neste dispositivo';
+
+  @override
+  String get enterTitleAndSubject => 'Introduz um título e uma cadeira.';
+
+  @override
+  String get addAssessmentWeight => 'Adicionar ponderação';
+
+  @override
+  String get assessmentLabel => 'Avaliação';
+
+  @override
+  String get assessmentExample => 'Exemplo: Teste 1';
+
+  @override
+  String get optionalGrade => 'Nota (opcional, 0–20)';
+
+  @override
+  String get gradeWeight => 'Ponderação (%)';
+
+  @override
+  String get optionalMinimumGrade => 'Nota mínima (opcional)';
+
+  @override
+  String get manualGradeRequiredError => 'Indica a cadeira e a avaliação.';
+
+  @override
+  String get manualGradeValueError => 'Nota: 0–20 ou em branco.';
+
+  @override
+  String get manualGradeWeightError => 'Ponderação: mais de 0%, até 100%.';
+
+  @override
+  String get manualGradeMinimumError => 'Nota mínima: 0–20 ou em branco.';
+
+  @override
+  String manualGradeNotOfficial(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count valores manuais · não oficiais',
+      one: '1 valor manual · não oficial',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get manualProvisionalValue => 'Valor provisório manual';
+
+  @override
+  String get noGradesCached => 'Sem notas guardadas';
+
+  @override
+  String get noGradesCachedHelp =>
+      'Os valores do Portal continuam a ser oficiais. Os valores provisórios manuais estão sempre identificados.';
 }
 
 /// The translations for Portuguese, as used in Portugal (`pt_PT`).

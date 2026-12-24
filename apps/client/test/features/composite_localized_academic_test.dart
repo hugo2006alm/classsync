@@ -81,16 +81,16 @@ void main() {
         expect(find.byType(ManualAcademicWorkspacePanel), findsNothing);
 
         await _tap(t, find.widgetWithText(ChoiceChip, 'Avaliações'));
-        await _tap(t, find.text('Manual evaluation').first);
+        await _tap(t, find.text('Avaliação manual').first);
         expect(find.byType(AlertDialog), findsOneWidget);
-        final title = find.widgetWithText(TextField, 'Title');
-        final subject = find.widgetWithText(TextField, 'Subject');
+        final title = find.widgetWithText(TextField, 'Título');
+        final subject = find.widgetWithText(TextField, 'Cadeira');
         expect(subject, findsOneWidget);
         await t.ensureVisible(title);
         await t.enterText(title, 'Exame sintético');
         await t.ensureVisible(subject);
         await t.enterText(subject, 'Programação de Sistemas');
-        await _tap(t, find.widgetWithText(FilledButton, 'Add'));
+        await _tap(t, find.widgetWithText(FilledButton, 'Adicionar'));
         expect(find.byType(AlertDialog), findsNothing);
         Future<AcademicRecord> localRecord() async =>
             (await f.database.readAcademicRecords()).singleWhere(
@@ -114,7 +114,7 @@ void main() {
           closeTo(28, .01),
         );
         expect(
-          find.textContaining(DateFormat.yMMMd().format(event.start)),
+          find.textContaining(DateFormat.yMMMd('pt_PT').format(event.start)),
           findsWidgets,
         );
         expect(find.byTooltip('Reminder'), findsWidgets);
