@@ -14,6 +14,9 @@ import '../domain/sync/sync_models.dart';
 import 'database/classsync_database.dart';
 import 'academic/academic_sync_service.dart';
 import 'academic/academic_research_service.dart';
+import 'academic/manual_academic_snapshot_repository.dart';
+import 'academic/manual_academic_workspace_controller.dart';
+import 'sync/manual_academic_device_sync_service.dart';
 import 'integrations/fireflies/fireflies_client.dart';
 import 'integrations/gemini/gemini_client.dart';
 import 'integrations/notion/notion_client.dart';
@@ -70,6 +73,30 @@ final syncAccountProvider = FutureProvider<SyncAccount?>((ref) {
       .watch(accountSyncClientProvider)
       .readAccount(ref.watch(credentialStoreProvider));
 });
+
+/// Internal review only. Never enable this until reminders, migration recovery,
+/// overlays, pairing/backup transitions, and native QA have all passed.
+/// Production defaults must not start academic sync or change the legacy UI.
+final manualAcademicSyncPreviewProvider = Provider<bool>((ref) => false);
+
+final manualAcademicWorkspaceControllerProvider =
+    Provider<ManualAcademicWorkspaceController>((ref) {
+      final database = ref.watch(databaseProvider);
+      final credentials = ref.watch(credentialStoreProvider);
+      final repository = ManualAcademicSnapshotRepository(
+        database: database,
+        credentials: credentials,
+      );
+      return ManualAcademicWorkspaceController(
+        database: database,
+        credentials: credentials,
+        repository: repository,
+        sync: ManualAcademicDeviceSyncService(
+          repository: repository,
+          client: ref.watch(accountSyncClientProvider),
+        ),
+      );
+    });
 
 final Provider<DeviceSyncService> deviceSyncServiceProvider =
     Provider<DeviceSyncService>(

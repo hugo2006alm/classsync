@@ -45,6 +45,58 @@ class ClassSyncNotificationService implements SyncNotifier {
     required DateTime scheduledAt,
     int section = 2,
     bool repeatDaily = false,
+  }) => _scheduleAcademicReminder(
+    id: id,
+    title: title,
+    scheduledAt: scheduledAt,
+    repeatDaily: repeatDaily,
+    payload: 'academic:$section:$id',
+  );
+
+  /// Includes only a deterministic local schedule fingerprint, not a
+  /// credential or account identifier. Keep the existing key/native ID so
+  /// upgrade replaces a legacy manual request rather than duplicating it.
+  Future<void> scheduleReconciledManualReminder({
+    required String id,
+    required String title,
+    required DateTime scheduledAt,
+    required String fingerprint,
+  }) {
+    if (!RegExp(
+          r'^manual:evaluation:[A-Za-z0-9][A-Za-z0-9_-]{0,127}$',
+        ).hasMatch(id) ||
+        !RegExp(r'^[0-9a-f]{64}$').hasMatch(fingerprint)) {
+      throw const FormatException('Invalid manual reminder identity.');
+    }
+    return _scheduleAcademicReminder(
+      id: id,
+      title: title,
+      scheduledAt: scheduledAt,
+      repeatDaily: false,
+      payload: 'academic:2:$id:v1:$fingerprint',
+    );
+  }
+
+  /// Pending requests are local to the application. The reconciler compares
+  /// payload ownership before it cancels or replaces a native numeric ID.
+  Future<List<PendingNotificationRequest>> pendingAcademicRequests() =>
+      _plugin.pendingNotificationRequests();
+
+  static String academicNavigationRecord(String record) => record.replaceFirst(
+    RegExp(
+      r'^(manual:evaluation:[A-Za-z0-9][A-Za-z0-9_-]{0,127}):v1:[0-9a-f]{64}$',
+    ),
+    record.split(':v1:').first,
+  );
+
+  static int academicReminderNativeId(String key) => _stableNotificationId(key);
+
+  Future<void> _scheduleAcademicReminder({
+    required String id,
+    required String title,
+    required DateTime scheduledAt,
+    required bool repeatDaily,
+    required String payload,
   }) => _plugin.zonedSchedule(
     id: _stableNotificationId(id),
     title: 'ClassSync academic reminder',
@@ -63,7 +115,7 @@ class ClassSyncNotificationService implements SyncNotifier {
       windows: WindowsNotificationDetails(),
     ),
     androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
-    payload: 'academic:$section:$id',
+    payload: payload,
     matchDateTimeComponents: repeatDaily ? DateTimeComponents.time : null,
   );
 

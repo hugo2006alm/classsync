@@ -26,6 +26,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm relay:check
+      - name: Test release policy with synthetic fixtures
+        run: python3 -m unittest discover -s tool/tests -p test_release_policy.py
 
   flutter:
     runs-on: ubuntu-latest

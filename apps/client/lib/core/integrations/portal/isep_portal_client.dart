@@ -1,12 +1,14 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:html/dom.dart';
 import 'package:html/parser.dart' as html_parser;
 import 'package:intl/intl.dart';
 
 import '../../../domain/academic/academic_hub_models.dart';
+import '../../../domain/academic/academic_user_intent.dart';
 import '../bounded_response.dart';
 import '../integration_exception.dart';
 import 'portal_course_page.dart';
@@ -39,6 +41,86 @@ class PortalProfile {
   const PortalProfile({required this.displayName, this.studentNumber});
   final String displayName;
   final String? studentNumber;
+}
+
+/// Narrow in-memory proof for individually verified, directly enrolled edition
+/// calendar events. It excludes general timetable/title matches and any guessed
+/// student number from display text. A cached receipt alone is not enrollment.
+class PortalVerifiedExamFeed {
+  PortalVerifiedExamFeed._({
+    required String credentialFingerprint,
+    required String owner,
+    required Iterable<EvaluationEvent> events,
+  }) : _credentialFingerprint = credentialFingerprint,
+       _owner = owner,
+       _events = List.unmodifiable(events);
+  final String _credentialFingerprint, _owner;
+  final List<EvaluationEvent> _events;
+  bool _valid = true;
+  void _invalidate() => _valid = false;
+
+  static String _fingerprint(PortalCredentials credentials) => sha256
+      .convert(
+        utf8.encode(jsonEncode([credentials.username, credentials.password])),
+      )
+      .toString();
+  bool matchesCredentials(PortalCredentials credentials) =>
+      _valid &&
+      credentials.username.isNotEmpty &&
+      credentials.password.isNotEmpty &&
+      _fingerprint(credentials) == _credentialFingerprint;
+
+  static String? _season(String source) => switch (_normalize(source)) {
+    'normal' ||
+    'epoca normal' ||
+    'exame normal' ||
+    'exame epoca normal' => 'normal',
+    'recurso' ||
+    'epoca recurso' ||
+    'epoca de recurso' ||
+    'exame recurso' ||
+    'exame epoca recurso' ||
+    'exame epoca de recurso' => 'recurso',
+    'especial' ||
+    'epoca especial' ||
+    'exame especial' ||
+    'exame epoca especial' => 'especial',
+    'fora de epoca' || 'exame fora de epoca' => 'fora-de-epoca',
+    _ => null,
+  };
+
+  AcademicScopedTarget? targetFor({
+    required AcademicOverlayIdentity account,
+    required PortalCredentials credentials,
+    required EvaluationEvent event,
+  }) {
+    if (!matchesCredentials(credentials)) return null;
+    final season = _season(event.type);
+    if (season == null || event.portalEditionId == null) return null;
+    final candidates = _events
+        .where(
+          (verified) =>
+              verified.portalEditionId == event.portalEditionId &&
+              _season(verified.type) == season &&
+              verified.start.isAtSameMomentAs(event.start) &&
+              event.provenance.any(
+                (receipt) =>
+                    receipt.source == AcademicSource.portal &&
+                    receipt.externalId == verified.externalId &&
+                    receipt.url == verified.provenance.single.url,
+              ),
+        )
+        .toList();
+    if (candidates.length != 1) return null;
+    final exact = candidates.single;
+    return account.portalEvaluation(
+      site: Uri.https('portal.isep.ipp.pt'),
+      verifiedUserId: _owner,
+      edition: exact.portalEditionId!,
+      season: season,
+      externalId: exact.externalId,
+    );
+  }
 }
 
 class PortalDocument {
@@ -150,11 +232,25 @@ class IsepPortalClient implements PortalAdapter {
   Document? _dashboard;
   Uri? _dashboardUrl;
   final Map<String, PortalDocument> _pageCache = {};
+  String? _credentialFingerprint, _verifiedEnrollmentOwner;
+  PortalVerifiedExamFeed? _verifiedExamFeed;
+  PortalVerifiedExamFeed? get verifiedExamFeed => _verifiedExamFeed;
+  void invalidateExamProof() {
+    _verifiedExamFeed?._invalidate();
+    _verifiedExamFeed = null;
+  }
+
+  void _clearExamEvidence() {
+    invalidateExamProof();
+    _verifiedEnrollmentOwner = null;
+  }
 
   @override
   Future<PortalProfile> authenticate(PortalCredentials credentials) async {
     // A connection test must authenticate the supplied account, never reuse a
     // previous account's dashboard or cookies after a failed attempt.
+    _clearExamEvidence();
+    _credentialFingerprint = null;
     _cookies.clear();
     _pageCache.clear();
     _dashboard = null;
@@ -211,6 +307,7 @@ class IsepPortalClient implements PortalAdapter {
       }
       _dashboard = response.document;
       _dashboardUrl = response.url;
+      _credentialFingerprint = PortalVerifiedExamFeed._fingerprint(credentials);
       return _parser.parseProfile(response.document);
     } on DioException catch (error) {
       throw IntegrationException.fromDio('ISEP Portal', error);
@@ -219,6 +316,7 @@ class IsepPortalClient implements PortalAdapter {
 
   @override
   Future<bool> validateSession() async {
+    _clearExamEvidence();
     if (_cookies.isEmpty || _dashboardUrl == null) return false;
     try {
       final response = await _request(_dashboardUrl.toString());
@@ -281,6 +379,16 @@ class IsepPortalClient implements PortalAdapter {
 
   @override
   Future<List<EvaluationEvent>> getExams() async {
+    invalidateExamProof();
+    try {
+      return await _readExams();
+    } catch (_) {
+      invalidateExamProof();
+      rethrow;
+    }
+  }
+
+  Future<List<EvaluationEvent>> _readExams() async {
     try {
       final page = await _featurePage(const [
         'calendário de exames',
@@ -467,6 +575,7 @@ class IsepPortalClient implements PortalAdapter {
       if (editions.containsKey(edition)) ambiguous.add(edition);
       editions[edition] = entry;
     }
+    final directEditions = editions.keys.toSet();
     final named = <String, List<EnrollmentSubject>>{};
     for (final entry in enrollment) {
       final name = _normalize(entry.name);
@@ -540,6 +649,7 @@ class IsepPortalClient implements PortalAdapter {
         .take(12)
         .toList();
     final events = <EvaluationEvent>[];
+    final verifiedEvents = <EvaluationEvent>[];
     for (var index = 0; index < candidates.length; index += 3) {
       final batch = await Future.wait(
         candidates.skip(index).take(3).map((entry) async {
@@ -571,7 +681,8 @@ class IsepPortalClient implements PortalAdapter {
               'ver_edicoes_disciplina.aspx/showDivExame',
               {'id_discipline': editionId},
             );
-            return parsePortalEditionExamCalendar(
+            final parsed =
+                parsePortalEditionExamCalendar(
                   fragment,
                   editionUrl: entry.key,
                   subjectName: entry.value.name,
@@ -579,6 +690,10 @@ class IsepPortalClient implements PortalAdapter {
                   academicYear: activeYear,
                 ) ??
                 const <EvaluationEvent>[];
+            if (directEditions.contains(entry.key)) {
+              verifiedEvents.addAll(parsed);
+            }
+            return parsed;
           } on IntegrationException catch (error) {
             if (const {
               'session_expired',
@@ -593,6 +708,15 @@ class IsepPortalClient implements PortalAdapter {
         }),
       );
       events.addAll(batch.expand((rows) => rows));
+    }
+    final owner = _verifiedEnrollmentOwner;
+    final fingerprint = _credentialFingerprint;
+    if (owner != null && fingerprint != null && verifiedEvents.isNotEmpty) {
+      _verifiedExamFeed = PortalVerifiedExamFeed._(
+        credentialFingerprint: fingerprint,
+        owner: owner,
+        events: verifiedEvents,
+      );
     }
     return events;
   }
@@ -1874,6 +1998,48 @@ class IsepPortalClient implements PortalAdapter {
     }
   }
 
+  String? _verifiedStudentRecordOwner(Uri page, String html) {
+    // The own-student link must be unambiguous in the authenticated dashboard.
+    // Do not infer this ID from a username, a name, or any unrelated numbers.
+    final dashboard = _dashboard, base = _dashboardUrl;
+    if (dashboard == null ||
+        base == null ||
+        _credentialFingerprint == null ||
+        page.scheme != 'https' ||
+        page.host != 'portal.isep.ipp.pt' ||
+        page.hasPort ||
+        page.userInfo.isNotEmpty ||
+        page.hasQuery ||
+        page.hasFragment ||
+        !const {
+          '/intranet/areapessoal/estudante.aspx',
+          '/intranet/areapessoal/ficha_do_aluno.aspx',
+        }.contains(page.path.toLowerCase())) {
+      return null;
+    }
+    final links = <Uri>{};
+    for (final link in dashboard.querySelectorAll('a[href]')) {
+      if (!const {
+        'ficha aluno',
+        'ficha do aluno',
+        'dados do aluno',
+      }.contains(_normalize(link.text))) {
+        continue;
+      }
+      final url = Uri.tryParse(link.attributes['href'] ?? '');
+      if (url != null) links.add(base.resolveUri(url));
+    }
+    if (links.length != 1 || links.single != page) return null;
+    final matches = RegExp(
+      r"""\bcuser:\s*["']([1-9]\d{0,11})["']""",
+    ).allMatches(html).map((m) => m.group(1)!).toSet();
+    // Any other cuser literal, including a malformed one, contradicts proof.
+    final all = RegExp(
+      r"""\bcuser:\s*["']([^"']*)["']""",
+    ).allMatches(html).map((m) => m.group(1)!).toSet();
+    return matches.length == 1 && all.length == 1 ? matches.single : null;
+  }
+
   static List<Map<String, dynamic>> _jsonMaps(dynamic value) =>
       (value as List<dynamic>? ?? const [])
           .whereType<Map>()
@@ -1950,6 +2116,12 @@ class IsepPortalClient implements PortalAdapter {
       }
       final data = jsonDecode(body);
       if (data is! Map || data['d'] is! String) throw const FormatException();
+      if (method == 'getDisciplinesEvent') {
+        _verifiedEnrollmentOwner = _verifiedStudentRecordOwner(
+          pageUri,
+          page.html,
+        );
+      }
       return _pageCache[method] = PortalDocument(
         url: page.url,
         html: data['d'] as String,

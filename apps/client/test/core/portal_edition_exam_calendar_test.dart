@@ -1,6 +1,16 @@
 import 'dart:convert';
 
 import 'package:classsync/core/integrations/portal/isep_portal_client.dart';
+import 'package:classsync/core/integrations/moodle/moodle_client.dart';
+import 'package:classsync/core/academic/academic_sync_service.dart';
+import 'package:classsync/core/academic/academic_user_intent_repository.dart';
+import 'package:classsync/core/academic/manual_academic_snapshot_repository.dart';
+import 'package:classsync/core/database/classsync_database.dart';
+import 'package:classsync/core/integrations/relay/account_sync_client.dart';
+import 'package:classsync/core/notifications/classsync_notification_service.dart';
+import 'package:classsync/core/security/secure_credential_store.dart';
+import 'package:classsync/domain/academic/academic_user_intent.dart';
+import 'package:drift/native.dart';
 import 'package:classsync/core/integrations/portal/strict_isep_portal_parser.dart';
 import 'package:dio/dio.dart';
 import 'package:classsync/core/integrations/portal/portal_edition_exam_calendar.dart';
@@ -349,57 +359,8 @@ void main() {
 
   test('fallback only reads the bound active-year edition calendar', () async {
     const editionPath = '/intranet/educacao/ver_edicoes_disciplina.aspx';
-    const studentPath = '/intranet/areapessoal/estudante.aspx';
     final requests = <RequestOptions>[];
-    final dio = Dio(
-      BaseOptions(baseUrl: 'https://portal.isep.ipp.pt/intranet/'),
-    );
-    dio.interceptors.add(
-      InterceptorsWrapper(
-        onRequest: (request, handler) {
-          requests.add(request);
-          final path = request.uri.path;
-          final content = switch (path) {
-            '/intranet/' when request.method == 'POST' =>
-              '<span id="CurrentUser">Synthetic learner</span>'
-                  '<a id="UcYearEdition1_lnkYearEdition">2026/2027</a>'
-                  '<a href="$studentPath">Ficha do aluno</a>'
-                  '<a href="ver_horario/ver_horario.aspx?user=42">Horario</a>',
-            studentPath => '<script>const flags = {cuser:"42"};</script>',
-            '$studentPath/getDisciplinesEvent' => jsonEncode({
-              'd':
-                  '<a href="#tabDiscNew">2026/2027</a><div id="tabDiscNew">'
-                  '<a href="$editionPath?id=42">Cadeira de teste</a>'
-                  '<a href="$editionPath?id=43">Incorrect binding</a>'
-                  '</div><a href="#tabDiscOld">2025/2026</a><div id="tabDiscOld">'
-                  '<a href="$editionPath?id=41">Older edition</a></div>',
-            }),
-            editionPath =>
-              '<a id="UcYearEdition1_lnkYearEdition">2026/2027</a>'
-                  '<a href="#tab4" id="ContentPlaceHolderMain_a4">Calendário das provas de avaliação</a>'
-                  '<section id="tab4"><div id="div_exame"></div></section>'
-                  '<input type="hidden" id="ContentPlaceHolderMain_hidden" class="hidden" value="42">',
-            '$editionPath/showDivExame' => jsonEncode({
-              'd': '<table><tr>$_normal$_recurso</tr></table>',
-            }),
-            '/intranet/ver_horario/ver_horario.aspx' =>
-              '<article>Unrecognized layout</article>',
-            _ => '<input id="ContentPlaceHolderMain_txtLoginISEP">',
-          };
-          handler.resolve(
-            Response(
-              requestOptions: request,
-              statusCode: 200,
-              data: ResponseBody.fromString(content, 200),
-            ),
-          );
-        },
-      ),
-    );
-    final client = IsepPortalClient(
-      dio: dio,
-      parser: const StrictIsepPortalParser(),
-    );
+    final client = _fixturePortal(requests);
     await client.authenticate(
       const PortalCredentials(username: 'fixture', password: 'fixture'),
     );
@@ -415,4 +376,331 @@ void main() {
     });
     expect(requests.any((r) => r.uri.queryParameters['id'] == '41'), isFalse);
   });
+  test(
+    'verified exact edition receipts are account-bound and fail closed',
+    () async {
+      final client = _fixturePortal([]);
+      await client.authenticate(_portalCredentials);
+      final exams = await client.getExams();
+      final proof = client.verifiedExamFeed!;
+      final normal = exams.first;
+      final target = proof.targetFor(
+        account: _identity,
+        credentials: _portalCredentials,
+        event: normal,
+      )!;
+      expect(
+        target.digest,
+        _identity
+            .portalEvaluation(
+              site: Uri.https('portal.isep.ipp.pt'),
+              verifiedUserId: '42',
+              edition: '42',
+              season: 'normal',
+              externalId: normal.externalId,
+            )
+            .digest,
+      );
+      expect(
+        proof
+            .targetFor(
+              account: _identity,
+              credentials: _portalCredentials,
+              event: exams.last,
+            )!
+            .digest,
+        isNot(target.digest),
+      );
+      EvaluationEvent changed(Map<String, dynamic> fields) =>
+          EvaluationEvent.fromJson({...normal.toJson(), ...fields});
+      for (final event in [
+        changed({'portalEditionId': '43'}),
+        changed({'type': 'Recurso'}),
+        changed({
+          'start': normal.start.add(const Duration(days: 1)).toIso8601String(),
+        }),
+        changed({
+          'provenance': [
+            {
+              'source': 'portal',
+              'externalId': normal.externalId,
+              'url': 'https://example.com/',
+            },
+          ],
+        }),
+        changed({
+          'provenance': [
+            {'source': 'portal', 'externalId': 'name-only'},
+          ],
+        }),
+      ]) {
+        expect(
+          proof.targetFor(
+            account: _identity,
+            credentials: _portalCredentials,
+            event: event,
+          ),
+          isNull,
+        );
+      }
+      expect(
+        proof.targetFor(
+          account: _identity,
+          credentials: const PortalCredentials(
+            username: 'fixture',
+            password: 'replacement',
+          ),
+          event: normal,
+        ),
+        isNull,
+      );
+      client.invalidateExamProof();
+      expect(
+        proof.targetFor(
+          account: _identity,
+          credentials: _portalCredentials,
+          event: normal,
+        ),
+        isNull,
+      );
+    },
+  );
+
+  test('ambiguous and queried student record has no overlay identity', () async {
+    for (final client in [
+      _fixturePortal(
+        [],
+        studentBody:
+            '<script>const flags={cuser:"42"}; const other={cuser:"777"};</script>',
+      ),
+      _fixturePortal([], studentQuery: '?hist=true'),
+      _fixturePortal([], contradict: true),
+    ]) {
+      await client.authenticate(_portalCredentials);
+      // Existing read access is preserved, but never upgraded into identity.
+      final exams = await client.getExams();
+      expect(exams, isNotEmpty);
+      expect(client.verifiedExamFeed, isNull);
+    }
+  });
+
+  test(
+    'actual sync binds the saved Portal row and rejects duplicate or stale source',
+    () async {
+      final db = ClassSyncDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      await db.initialize();
+      await db.saveSettings(
+        (await db.readSettings()).copyWith(academicIntegrationsEnabled: true),
+      );
+      final creds = _Credentials();
+      final client = _fixturePortal([]);
+      final service = AcademicSyncService(
+        database: db,
+        credentials: creds,
+        portal: client,
+        moodle: MoodleClient(
+          dio: Dio()
+            ..interceptors.add(
+              InterceptorsWrapper(
+                onRequest: (options, handler) =>
+                    throw StateError('Unexpected Moodle request'),
+              ),
+            ),
+        ),
+        notifications: _NoNotifications(),
+      );
+      addTearDown(service.dispose);
+      expect(service.portalIntentScope, isNull);
+      final result = await service.synchronize(onlyStages: {'exams'});
+      expect(result.saved, greaterThan(0));
+      final scope = service.portalIntentScope!;
+      final rows = await db.readAcademicRecords(
+        source: AcademicSource.portal,
+        kind: AcademicRecordKind.evaluation,
+      );
+      final normal = rows.firstWhere(
+        (r) => r.payload['type'] == 'Época Normal',
+      );
+      final proof = (await scope.targetFor(account: _paired, record: normal))!;
+      final duplicateId = 'duplicate-source';
+      final duplicate = AcademicRecord(
+        key: AcademicRecord.keyFor(
+          AcademicSource.portal,
+          AcademicRecordKind.evaluation,
+          duplicateId,
+        ),
+        source: AcademicSource.portal,
+        kind: AcademicRecordKind.evaluation,
+        externalId: duplicateId,
+        title: normal.title,
+        startsAt: normal.startsAt,
+        syncedAt: normal.syncedAt,
+        payload: {...normal.payload, 'externalId': duplicateId},
+      );
+      await db.upsertAcademicRecord(duplicate);
+      expect(await scope.targetFor(account: _paired, record: normal), isNull);
+      await db.deleteAcademicRecord(duplicate.key);
+      expect(
+        (await scope.targetFor(account: _paired, record: normal))!.digest,
+        proof.digest,
+      );
+      final repo = ManualAcademicSnapshotRepository(
+        database: db,
+        credentials: creds,
+      );
+      final initial = await repo.initialize(
+        _paired.id,
+        expectedSession: _paired,
+      );
+      final intents = AcademicUserIntentRepository(repo);
+      final intent = AcademicUserIntent.set(
+        AcademicUserIntentType.importedEvaluationReminder,
+        proof.digest,
+        30,
+      );
+      var calls = 0;
+      await expectLater(
+        intents.save(
+          account: _paired,
+          expected: initial,
+          intent: intent,
+          verifiedTarget: proof,
+          reverifyTarget: () async {
+            if (++calls == 2) {
+              creds.values[CredentialKey.portalPassword] = 'replacement';
+            }
+            return scope.validateInsideGuard(account: _paired, record: normal);
+          },
+        ),
+        throwsFormatException,
+      );
+      expect(
+        (await repo.read(
+          _paired.id,
+          expectedSession: _paired,
+        )).checkpoint.snapshot.records,
+        isEmpty,
+      );
+      expect(await scope.targetFor(account: _paired, record: normal), isNull);
+      creds.values[CredentialKey.portalPassword] = 'fixture';
+      expect(
+        await scope.targetFor(account: _paired, record: normal),
+        isNotNull,
+      );
+      client.invalidateExamProof();
+      expect(await scope.targetFor(account: _paired, record: normal), isNull);
+    },
+  );
+}
+
+IsepPortalClient _fixturePortal(
+  List<RequestOptions> requests, {
+  String studentBody = '<script>const flags = {cuser:"42"};</script>',
+  String studentQuery = '',
+  bool contradict = false,
+}) {
+  const editionPath = '/intranet/educacao/ver_edicoes_disciplina.aspx';
+  const studentPath = '/intranet/areapessoal/estudante.aspx';
+  final dio = Dio(BaseOptions(baseUrl: 'https://portal.isep.ipp.pt/intranet/'));
+  dio.interceptors.add(
+    InterceptorsWrapper(
+      onRequest: (request, handler) {
+        requests.add(request);
+        final path = request.uri.path;
+        final content = switch (path) {
+          '/intranet/' when request.method == 'POST' =>
+            '<span id="CurrentUser">Synthetic learner</span>'
+                '<a id="UcYearEdition1_lnkYearEdition">2026/2027</a>'
+                '<a href="$studentPath$studentQuery">Ficha do aluno</a>'
+                '${contradict ? '<a href="$studentPath?other=1">Ficha do aluno</a>' : ''}'
+                '<a href="ver_horario/ver_horario.aspx?user=42">Horario</a>',
+          studentPath => studentBody,
+          '/intranet/exames/inscricao.aspx' =>
+            '<div>Neste momento não existe nenhum período de inscrição em exames.</div>',
+          '$studentPath/getDisciplinesEvent' => jsonEncode({
+            'd':
+                '<a href="#tabDiscNew">2026/2027</a><div id="tabDiscNew">'
+                '<a href="$editionPath?id=42">Cadeira de teste</a>'
+                '<a href="$editionPath?id=43">Incorrect binding</a>'
+                '</div><a href="#tabDiscOld">2025/2026</a><div id="tabDiscOld">'
+                '<a href="$editionPath?id=41">Older edition</a></div>',
+          }),
+          editionPath =>
+            '<a id="UcYearEdition1_lnkYearEdition">2026/2027</a>'
+                '<a href="#tab4" id="ContentPlaceHolderMain_a4">Calendário das provas de avaliação</a>'
+                '<section id="tab4"><div id="div_exame"></div></section>'
+                '<input type="hidden" id="ContentPlaceHolderMain_hidden" class="hidden" value="42">',
+          '$editionPath/showDivExame' => jsonEncode({
+            'd': '<table><tr>$_normal$_recurso</tr></table>',
+          }),
+          '/intranet/ver_horario/ver_horario.aspx' =>
+            '<article>Unrecognized layout</article>',
+          _ => '<input id="ContentPlaceHolderMain_txtLoginISEP">',
+        };
+        handler.resolve(
+          Response(
+            requestOptions: request,
+            statusCode: 200,
+            data: ResponseBody.fromString(content, 200),
+          ),
+        );
+      },
+    ),
+  );
+  return IsepPortalClient(dio: dio, parser: const StrictIsepPortalParser());
+}
+
+const _portalCredentials = PortalCredentials(
+  username: 'fixture',
+  password: 'fixture',
+);
+const _paired = SyncAccount(
+  id: 'synthetic-account',
+  authSecret: 'synthetic-auth',
+  encryptionKey: 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=',
+  deviceId: 'synthetic-device',
+);
+final _identity = AcademicOverlayIdentity(
+  accountId: _paired.id,
+  key: List.generate(32, (i) => i),
+);
+
+class _Credentials extends SecureCredentialStore {
+  final values = <CredentialKey, String>{
+    CredentialKey.portalUsername: 'fixture',
+    CredentialKey.portalPassword: 'fixture',
+    CredentialKey.syncAccountId: _paired.id,
+    CredentialKey.syncLocalOwnerId: _paired.id,
+    CredentialKey.syncAccountAuthSecret: _paired.authSecret,
+    CredentialKey.syncEncryptionKey: _paired.encryptionKey,
+    CredentialKey.syncDeviceId: _paired.deviceId,
+  };
+  @override
+  Future<String?> read(CredentialKey key) async => values[key];
+  @override
+  Future<void> write(CredentialKey key, String value) async {
+    values[key] = value;
+  }
+
+  @override
+  Future<void> delete(CredentialKey key) async {
+    values.remove(key);
+  }
+}
+
+class _NoNotifications extends ClassSyncNotificationService {
+  @override
+  Future<void> cancelAcademicReminder(String id) async {}
+  @override
+  Future<void> scheduleAcademicReminder({
+    required String id,
+    required String title,
+    required DateTime scheduledAt,
+    int section = 2,
+    bool repeatDaily = false,
+  }) async => throw StateError('No real reminder actions in synthetic test');
+  @override
+  Future<void> requestPermissions() async =>
+      throw StateError('No permission prompts');
 }

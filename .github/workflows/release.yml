@@ -34,12 +34,10 @@ jobs:
           channel: stable
           cache: true
       - run: pnpm install --frozen-lockfile
-      - name: Verify tag matches app version
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: bash
-        run: |
-          app_version=$(awk '/^version:/{print $2}' apps/client/pubspec.yaml | cut -d+ -f1)
-          test "${GITHUB_REF_NAME#v}" = "$app_version"
+      - name: Verify release channel and tag version
+        run: python3 tool/release_policy.py validate
+      - name: Test release policy with synthetic fixtures
+        run: python3 -m unittest discover -s tool/tests -p test_release_policy.py
       - run: pnpm relay:check
       - working-directory: apps/client
         run: flutter pub get
@@ -90,12 +88,14 @@ jobs:
       - run: |
           cp apps/client/build/app/outputs/flutter-apk/app-release.apk ClassSync-Android.apk
           cp apps/client/build/app/outputs/bundle/release/app-release.aab ClassSync-Android.aab
+          test -s ClassSync-Android.apk && test -s ClassSync-Android.aab
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ClassSync-Android
           path: |
             ClassSync-Android.apk
             ClassSync-Android.aab
+          if-no-files-found: error
 
   windows:
     needs: validate
@@ -138,8 +138,9 @@ jobs:
           CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
           CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
+          python tool/release_policy.py windows-signing
+          if ($LASTEXITCODE -ne 0) { throw 'Windows signing policy refused this build.' }
           $available = [bool]$env:CERTIFICATE_BASE64 -and [bool]$env:CERTIFICATE_PASSWORD
-          "available=$($available.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           if ($available) {
             [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\classsync.pfx", [Convert]::FromBase64String($env:CERTIFICATE_BASE64))
           }
@@ -150,28 +151,52 @@ jobs:
           CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
           $signtool = (Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Filter signtool.exe -Recurse | Sort-Object FullName -Descending | Select-Object -First 1).FullName
-          & $signtool sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /f "$env:RUNNER_TEMP\classsync.pfx" /p $env:CERTIFICATE_PASSWORD apps\client\build\windows\x64\runner\Release\classsync.exe
+          $executable = 'apps\client\build\windows\x64\runner\Release\classsync.exe'
+          & $signtool sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /f "$env:RUNNER_TEMP\classsync.pfx" /p $env:CERTIFICATE_PASSWORD $executable
+          if ($LASTEXITCODE -ne 0) { throw 'Windows executable signing failed.' }
+          & $signtool verify /pa /all $executable
+          if ($LASTEXITCODE -ne 0) { throw 'Windows executable signature verification failed.' }
       - run: choco install innosetup --version=6.7.1 --no-progress -y
       - name: Build installer
+        id: windows_installer
         shell: pwsh
         run: |
           $version = ((Select-String '^version:' apps\client\pubspec.yaml).Line.Split()[1]).Split('+')[0]
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$version" packaging\windows\classsync.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Windows installer build failed.' }
+          $entries = @(Get-ChildItem -LiteralPath 'dist' -Force)
+          if ($entries.Count -ne 1 -or $entries[0].PSIsContainer -or ($entries[0].Attributes -band [IO.FileAttributes]::ReparsePoint) -or $entries[0].Name -cne "ClassSync-Setup-$version.exe" -or $entries[0].Length -le 0) {
+            throw 'Expected only one nonempty Windows installer matching the app version.'
+          }
+          "path=dist/ClassSync-Setup-$version.exe" >> $env:GITHUB_OUTPUT
       - name: Sign installer
         if: steps.windows_signing.outputs.available == 'true'
         shell: pwsh
         env:
           CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          INSTALLER_PATH: ${{ steps.windows_installer.outputs.path }}
         run: |
           $signtool = (Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Filter signtool.exe -Recurse | Sort-Object FullName -Descending | Select-Object -First 1).FullName
-          $installers = @(Get-ChildItem dist -Filter 'ClassSync-Setup-*.exe')
-          if ($installers.Count -ne 1) { throw "Expected one installer, found $($installers.Count)." }
-          $installer = $installers[0].FullName
+          $installerItem = Get-Item -LiteralPath $env:INSTALLER_PATH
+          if ($installerItem.PSIsContainer -or ($installerItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $installerItem.Length -le 0) {
+            throw 'Expected a nonempty regular Windows installer.'
+          }
+          $installer = $installerItem.FullName
           & $signtool sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /f "$env:RUNNER_TEMP\classsync.pfx" /p $env:CERTIFICATE_PASSWORD $installer
+          if ($LASTEXITCODE -ne 0) { throw 'Windows installer signing failed.' }
+          & $signtool verify /pa /all $installer
+          if ($LASTEXITCODE -ne 0) { throw 'Windows installer signature verification failed.' }
+      - name: Remove temporary Windows signing file
+        if: always()
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'classsync.pfx'
+          if (Test-Path -LiteralPath $pfx) { Remove-Item -LiteralPath $pfx -Force }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ClassSync-Windows
-          path: dist/*.exe
+          path: ${{ steps.windows_installer.outputs.path }}
+          if-no-files-found: error
 
   ios:
     needs: validate
@@ -187,15 +212,23 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Enforce product acceptance before release publication
+        run: python3 tool/release_policy.py assert-publishable
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           path: release
           merge-multiple: true
+      - name: Verify required release artifacts
+        run: python3 tool/release_policy.py verify-assets --directory release
       - name: Generate SideStore source
         run: python3 apps/client/tool/generate_sidestore_source.py
+      - name: Verify prepared release artifact allowlist
+        run: python3 tool/release_policy.py verify-assets --directory release --stage prepared
       - name: Generate SHA-256 checksums
         working-directory: release
         run: sha256sum * > SHA256SUMS.txt
+      - name: Verify final release artifact allowlist and checksums
+        run: python3 tool/release_policy.py verify-assets --directory release --stage complete
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
         with:
           subject-path: release/*

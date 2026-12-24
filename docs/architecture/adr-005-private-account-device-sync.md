@@ -76,3 +76,155 @@ settings, leases, caches, diagnostics, and bootstrap Device API token remain
 device-local and outside configuration snapshots. Relay stores ciphertext,
 nonce, schema number, revisions, and coordination metadata; encryption key
 remains only in recovery code and devices.
+
+## Academic scope (v0.6 transport preparation)
+
+User-owned academic records will use a separate `academic` snapshot scope,
+not extra properties in the v2 `jobs` payload. Older devices write complete
+`jobs` and `config` snapshots; introducing fields there would let them silently
+remove unfamiliar values. The existing `(account_id, scope)` D1 primary key and
+optimistic revision checks already support the new isolation boundary without a
+schema migration. Existing scopes and ciphertext limits are unchanged. The
+Worker sees only the same opaque ciphertext, nonce, schema version, and
+coordination metadata as before; no academic fields are parsed by the relay.
+
+This addition is transport-only. It does not activate academic uploads, modify
+accounts, or make local academic data recoverable yet; client serialization,
+conflict handling, lifecycle and migrations need their own validation before
+release. Deploy the compatible Worker before a client that requests the scope.
+Older clients remain functional for legacy scopes. A client on an older Worker
+must retain local changes and report the unavailable academic-sync capability;
+it must not fall back to adding academic records to `jobs` or `config`.
+
+### Typed academic protocol v1 (client foundation, not activated)
+
+The first client slice models only manual evaluations and grades, with an
+allowlisted canonical JSON envelope (account identity, `academic` scope, schema
+version, causal clock and records). AES-GCM additional authenticated data is
+canonical JSON for `["ClassSync", "academic", 1, accountId, intendedRevision]`.
+The intended revision is exactly `baseRevision + 1`; ciphertext cannot be
+moved to legacy scopes, another account using the same key, or a different
+revision without authentication failure. Correctly authenticated older
+revisions still require a persistent anti-rollback guard in the future sync
+adapter. The typed HTTP methods preserve optimistic CAS and recognize an older
+relay's unsupported scope; legacy callers cannot accidentally use the new scope.
+
+Manual record identity is immutable. A version vector per semantic group keeps
+concurrent values; schedule fields and grade/value/weight/minimum resolve as
+atomic groups. Non-conflicting groups merge independently. The whole-record
+projection is unavailable if any group is unresolved or the record is deleted.
+Deletion retains a permanent clock, drops observed field values, and keeps only
+concurrent values for review; a restore uses a new identity and may require
+supplying missing fields explicitly. Missing records are never deletions.
+Canonical decoding rejects unknown/missing fields, duplicate object/record
+keys, mismatched identities and unsupported versions. Counts and byte size are
+bounded, and failure leaves prior persisted state intact; there is no truncation.
+
+The client foundation does **not** yet activate uploads: persist owner, writer
+identity, sequence, highest confirmed relay revision and mutation state
+atomically; give restored/migrated devices a fresh writer identity when their
+prior sequence cannot be guaranteed. Add migration and materialization tests,
+explicit conflict/delete/restore actions, provider-scoped user overlays and
+reminder reconciliation before enabling service calls. #126 owns backup and
+revocation; #125 owns native physical validation.
+
+### Durable academic checkpoint (local schema v12, not activated)
+
+The additive Drift v12 migration creates one empty, owner-bound academic
+checkpoint table. No existing records, settings, credentials or provider
+caches are changed, and migration cannot guess an owner or initiate uploads.
+Explicit initialization by the future guarded service allocates a fresh random
+writer UUID and atomically stores a caller-validated local migration seed. Retry
+returns the existing checkpoint; another owner is rejected. The writer and
+causal clock are committed together with every local edit, using a generation
+compare-and-swap to reject stale actions. A mutation cannot jump the writer
+counter, introduce foreign writer changes, or discard known data.
+
+An authenticated remote read or confirmed upload merges into the latest saved
+state, including pending local changes made while an HTTP operation was in
+flight. The highest confirmed revision and SHA-256 of its canonical payload are
+persisted atomically with the merge. Older revisions, a different payload at the
+same revision, or a remote writer counter ahead of the persisted local writer
+fail closed. Local plaintext checkpoint state contains only allowed user-authored
+academic fields, under the existing OS-profile protection decision in ADR-004;
+no credentials, imports or transcript content are introduced.
+
+This is not yet a backup/restore or activation feature. The subsequent guarded
+sync adapter must verify the live secure-store owner and commit the typed
+checkpoint and UI materialization in the same transaction. An explicit restore
+must mint a new writer when prior counter integrity is not guaranteed, *before*
+allowing offline edits, not merely after a failed remote check. Do not downgrade
+an already migrated SQLite profile as a rollback strategy; #126 and the release
+QA must prove a safe backup/restore path first. Older clients on other devices
+remain isolated through the separate relay scope.
+
+### Manual record migration / projection and opt-in orchestration (not activated)
+
+The manual codec accepts only manual evaluation/grade rows with consistent
+local and payload identities and explicitly supported fields. Unsupported or
+malformed legacy rows block the whole seed for local review; their original
+rows remain intact. Imported Portal/Moodle/FUC records, lecture-task evidence,
+provider provenance and all other record kinds are not serialized into the
+academic snapshot. New manual evaluation/grade IDs are random UUIDs rather
+than wall-clock IDs; legacy IDs are preserved. Nullable grade values remain
+unknown and are never converted to zero.
+
+The guarded repository validates local projection consistency before applying a
+change. It commits typed checkpoint and cache projection in one nested Drift
+transaction, and rolls both back for a cache identity collision, unexpected
+legacy edit, or changed paired owner/session. Unresolved concurrent values and
+tombstones remain in the durable checkpoint. Ordinary manual rows are withheld
+from academic views/calculation while conflicted, with conflict metadata exposed
+for explicit UI review. A conflict UI (and guarded routing of *all* applicable
+manual actions) is a hard prerequisite for activation: never silently hide a
+student's record. Imported and unsupported local rows are not changed.
+
+The isolated orchestration service uses bounded optimistic CAS retries: fetch,
+validate and merge, upload an exact candidate against the observed revision,
+then reconcile the confirmed upload with the latest locally committed state.
+It can resolve a lost acknowledgement by reading the same revision without
+another write, and flushes pending edits made while an HTTP request was in
+flight, within three attempts. Before network activity and during the atomic
+apply, verify the specific paired owner/account/device/key/credential; never
+apply a stale response after re-pair/disconnect. Requests require a configured
+HTTPS URL without credentials/query/fragment and explicitly forbid redirects.
+The already-authorized request itself cannot be recalled after it starts;
+server-side revocation and new-device identity remain #126 requirements.
+
+`changedEvaluationKeys` are local hints, not a notification transport. Before
+activation reconcile deterministic local reminder IDs from durable current
+state (including hidden/deleted rows) on startup, after sync attempts and after
+failed/interrupted notification actions. Do not rely solely on a successful
+sync's returned list or request OS permission during passive sync. The service
+has no production caller; future UI/service wiring must handle conflicts,
+manual records created offline before pairing, migration review, task and
+provider-scoped mapping/reminder overlays, and physical-device validation.
+
+### Academic writer adoption after explicit recovery (not activated)
+
+A validated same-owner recovery must allocate a fresh local writer before
+unlocking edits. The local guarded operation compare-and-swaps the saved
+checkpoint, keeps the full causal state and highest confirmed relay revision,
+and advances the local generation. Do not clear the old clock or infer a new
+account identity. If the bounded writer set is exhausted, preserve the
+checkpoint and stop; an eventual safe compaction protocol is not implied.
+
+Academic sync pins the current writer and paired session across relay calls
+and receipt apply. A post-recovery callback from an old writer cannot mutate
+the adopted workspace; already-started remote writes may still succeed and
+can be reconciled by a new read. Preview and production recovery remain
+unwired. This does not replace authenticated backup/restore, revocation,
+OS effect cleanup, or a mechanism to detect external profile rollback.
+
+### Pairing commit ordering (local prerequisite, not preview activation)
+
+A local pairing change must not interleave with an academic checkpoint
+transaction that verifies its paired session. Use the same in-process
+academic guard for the short secure-store transition; do not hold it across
+the remote account creation/validation request. A device-local pairing
+generation and exact private tuple reject delayed responses after another
+transition. Remove the active account ID before saving the new tuple, and
+publish it last after readback. Disconnect retains the local owner and
+advances the generation. This does not revoke a remote device or provide an
+atomic secure-store/SQLite transaction across native processes/isolate
+boundaries. Those remain explicit pre-activation and recovery gates.

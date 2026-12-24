@@ -19,6 +19,7 @@ enum CredentialKey {
   syncEncryptionKey('sync_encryption_key'),
   syncDeviceId('sync_device_id'),
   syncLocalOwnerId('sync_local_owner_id'),
+  syncPairingGeneration('sync_pairing_generation'),
   syncConfigRevision('sync_config_revision'),
   syncJobsRevision('sync_jobs_revision'),
   githubReleaseToken('github_release_token');
