@@ -18,6 +18,7 @@ class DeviceSyncSettings extends ConsumerStatefulWidget {
 class _DeviceSyncSettingsState extends ConsumerState<DeviceSyncSettings> {
   bool _busy = false;
   String? _message;
+  String? _partialDisconnectOwner;
 
   @override
   Widget build(BuildContext context) {
@@ -76,7 +77,7 @@ class _DeviceSyncSettingsState extends ConsumerState<DeviceSyncSettings> {
       ),
       const SizedBox(height: 8),
       const Text(
-        'Create one for your devices, or join one with its recovery code. Each person should create a different account.',
+        'Join your existing account with its recovery code, or create one for your devices on a fresh profile. Each person should use a different local profile.',
       ),
       const SizedBox(height: 18),
       Wrap(
@@ -93,6 +94,11 @@ class _DeviceSyncSettingsState extends ConsumerState<DeviceSyncSettings> {
             icon: const Icon(Icons.devices_rounded),
             label: const Text('Join with a code'),
           ),
+          if (_partialDisconnectOwner != null)
+            OutlinedButton(
+              onPressed: _busy ? null : () => _disconnect(),
+              child: const Text('Retry local disconnect'),
+            ),
         ],
       ),
     ],
@@ -148,7 +154,9 @@ class _DeviceSyncSettingsState extends ConsumerState<DeviceSyncSettings> {
             label: const Text('Copy recovery code'),
           ),
           TextButton(
-            onPressed: _busy ? null : _disconnect,
+            onPressed: _busy
+                ? null
+                : () => _disconnect(displayedAccount: account),
             child: const Text('Disconnect this device'),
           ),
         ],
@@ -172,6 +180,7 @@ class _DeviceSyncSettingsState extends ConsumerState<DeviceSyncSettings> {
             setupToken: setupToken,
             store: store,
           );
+      _partialDisconnectOwner = null;
       ref.invalidate(syncAccountProvider);
       await ref
           .read(settingsControllerProvider)
@@ -225,6 +234,7 @@ class _DeviceSyncSettingsState extends ConsumerState<DeviceSyncSettings> {
             recoveryCode: code,
             store: ref.read(credentialStoreProvider),
           );
+      _partialDisconnectOwner = null;
       ref.invalidate(syncAccountProvider);
       try {
         await ref.read(deviceSyncServiceProvider).synchronize();
@@ -257,15 +267,85 @@ class _DeviceSyncSettingsState extends ConsumerState<DeviceSyncSettings> {
     setState(() => _message = 'Devices are up to date.');
   });
 
-  Future<void> _disconnect() => _run(() async {
-    await ref
-        .read(accountSyncClientProvider)
-        .disconnect(ref.read(credentialStoreProvider));
-    ref.invalidate(syncAccountProvider);
-    setState(
-      () => _message = 'This device is disconnected. Local data remains.',
-    );
-  });
+  Future<void> _disconnect({SyncAccount? displayedAccount}) async {
+    final owner = displayedAccount?.id ?? _partialDisconnectOwner;
+    if (_busy || owner == null) return;
+    final container = ProviderScope.containerOf(context, listen: false);
+    final client = ref.read(accountSyncClientProvider);
+    final store = ref.read(credentialStoreProvider);
+    var attempted = false;
+    var refreshAccount = false;
+    setState(() => _busy = true);
+    try {
+      final approval = await client.prepareLocalDisconnect(
+        store,
+        displayedAccount: displayedAccount,
+        expectedUnpairedOwner: displayedAccount == null ? owner : null,
+      );
+      if (!mounted) return;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Disconnect this device?'),
+          content: SingleChildScrollView(
+            child: Text(
+              '${displayedAccount == null ? 'Finish removing the remaining local account access and decryption key.' : 'Remove this device’s local account access and decryption key.'} '
+              'Local records and source credentials stay on this device. '
+              'Cloud snapshots and other devices are unchanged; this is not account deletion or remote revocation.\n\n'
+              'Save your recovery code in a password manager before disconnecting. '
+              'You need that code to rejoin this account.',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Disconnect'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true) return;
+      attempted = true;
+      refreshAccount = true;
+      await client.disconnect(store, approval: approval);
+      if (mounted) {
+        setState(() {
+          _partialDisconnectOwner = null;
+          _message =
+              'This device is disconnected. Local data, the cloud account and other devices are unchanged.';
+        });
+      }
+    } on LocalDisconnectChanged {
+      refreshAccount = true;
+      if (mounted) {
+        setState(() {
+          _partialDisconnectOwner = null;
+          _message =
+              'The local pairing changed. Review it before disconnecting.';
+        });
+      }
+    } catch (_) {
+      refreshAccount = true;
+      if (mounted) {
+        setState(() {
+          if (attempted) _partialDisconnectOwner = owner;
+          _message =
+              'Local disconnect could not be completed. Review the current account and retry.';
+        });
+      }
+    } finally {
+      // The active marker may have been removed even when native storage
+      // fails to delete later keys; never keep showing the cached account.
+      if (refreshAccount) {
+        container.invalidate(syncAccountProvider);
+      }
+      if (mounted) setState(() => _busy = false);
+    }
+  }
 
   Future<void> _editName() async {
     final name = await _requestName(current: widget.settings.displayName);
