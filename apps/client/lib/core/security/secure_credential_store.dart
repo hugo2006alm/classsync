@@ -36,6 +36,11 @@ class SecureCredentialStore {
 
   Future<String?> read(CredentialKey key) => _storage.read(key: key.storageKey);
 
+  /// Presence, including an empty residual value. Unlike isConfigured this
+  /// does not read or interpret credential contents; native failure propagates.
+  Future<bool> contains(CredentialKey key) =>
+      _storage.containsKey(key: key.storageKey);
+
   Future<void> write(CredentialKey key, String value) async {
     final normalized = key == CredentialKey.portalPassword
         ? value
