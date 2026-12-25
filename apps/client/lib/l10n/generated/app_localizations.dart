@@ -606,6 +606,12 @@ abstract class AppLocalizations {
   /// **'Could not save this task.'**
   String get taskSaveFailed;
 
+  /// No description provided for @taskChangedReopen.
+  ///
+  /// In en, this message translates to:
+  /// **'This task has changed. Close and reopen it before editing.'**
+  String get taskChangedReopen;
+
   /// No description provided for @editLocalTask.
   ///
   /// In en, this message translates to:

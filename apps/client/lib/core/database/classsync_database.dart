@@ -857,6 +857,22 @@ class ClassSyncDatabase extends _$ClassSyncDatabase {
         _academicRecordFromRow,
       );
 
+  /// A mutation must match the persisted source and kind literally. The
+  /// display decoder's fallback for unknown enum strings is not write authority.
+  Future<AcademicRecord?> readAcademicRecordWithIdentity(
+    String key, {
+    required AcademicSource source,
+    required AcademicRecordKind kind,
+  }) async =>
+      (await (select(academicCacheRecords)..where(
+                (row) =>
+                    row.recordKey.equals(key) &
+                    row.source.equals(source.name) &
+                    row.kind.equals(kind.name),
+              ))
+              .getSingleOrNull())
+          ?.let(_academicRecordFromRow);
+
   // Background isolates can keep a network request alive across a foreground
   // account switch. Never let an old request reinsert rows or mark them fresh.
   static final _academicEpochScope = Object();

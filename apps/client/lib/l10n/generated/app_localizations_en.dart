@@ -289,6 +289,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get taskSaveFailed => 'Could not save this task.';
 
   @override
+  String get taskChangedReopen =>
+      'This task has changed. Close and reopen it before editing.';
+
+  @override
   String get editLocalTask => 'Edit local task';
 
   @override

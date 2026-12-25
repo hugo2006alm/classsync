@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:classsync/core/academic/academic_sync_service.dart';
 import 'package:classsync/core/database/classsync_database.dart';
@@ -547,6 +548,571 @@ void main() {
       isNotNull,
     );
     expect(syncCalls, 1);
+  });
+
+  group('field-specific stale lecture task edits', () {
+    final sameSecond = DateTime.utc(2027, 1, 1);
+    final oldDue = DateTime.utc(2027, 1, 2, 10);
+    final laterDue = DateTime.utc(2027, 1, 5, 14);
+    const localId = 'local-task-00000000-0000-4000-8000-000000000001';
+    var syncCalls = 0;
+
+    setUp(() {
+      syncCalls = 0;
+      service = AcademicSyncService(
+        database: database,
+        credentials: credentials,
+        portal: portal,
+        moodle: moodle,
+        notifications: notifications,
+        synchronizeTasks: () async => syncCalls++,
+      );
+    });
+
+    AcademicRecord row({
+      String id = 'task-stale',
+      String title = 'Read original notes',
+      String description = 'Original details',
+      DateTime? due,
+      LectureTaskStatus status = LectureTaskStatus.pending,
+      bool edited = true,
+      String lecture = 'synthetic-lecture',
+      String evidence = 'Original synthetic evidence',
+      String? subjectId = 'synthetic-subject',
+      String subjectName = 'Synthetic module',
+      Map<String, Object?> extra = const {},
+    }) {
+      final local = lecture.isEmpty;
+      final task = LectureTask(
+        id: id,
+        title: title,
+        description: description,
+        sourceLectureId: lecture,
+        sourceLectureTitle: local ? '' : 'Lecture',
+        subjectId: local ? null : subjectId,
+        subjectName: subjectName,
+        dueAt: due,
+        confidence: LectureActionConfidence.certain,
+        supportingSegment: local ? '' : evidence,
+        timestampSeconds: local ? null : 12.5,
+        status: status,
+      );
+      return AcademicRecord(
+        key: AcademicRecord.keyFor(
+          AcademicSource.manual,
+          AcademicRecordKind.lectureTask,
+          id,
+        ),
+        source: AcademicSource.manual,
+        kind: AcademicRecordKind.lectureTask,
+        externalId: id,
+        title: task.title,
+        subjectId: task.subjectId,
+        startsAt: due,
+        payload: {...task.toJson(), 'userEdited': edited, ...extra},
+        syncedAt: sameSecond,
+      );
+    }
+
+    Future<AcademicRecord> persist(AcademicRecord record) async {
+      await database.upsertAcademicRecord(record);
+      return (await database.readAcademicRecord(record.key))!;
+    }
+
+    Future<List<AcademicChangeRow>> history() =>
+        database.watchAcademicChanges().first;
+
+    Future<void> expectUnchanged(
+      AcademicRecord current,
+      int historyCount,
+    ) async {
+      final saved = (await database.readAcademicRecord(current.key))!;
+      expect(saved.fingerprint, current.fingerprint);
+      expect(saved.title, current.title);
+      expect(saved.subjectId, current.subjectId);
+      expect(saved.startsAt, current.startsAt);
+      expect(saved.endsAt, current.endsAt);
+      expect(saved.syncedAt, current.syncedAt);
+      expect(saved.changedFields, current.changedFields);
+      expect(saved.lastChangedAt, current.lastChangedAt);
+      expect(await history(), hasLength(historyCount));
+      expect(syncCalls, 0);
+    }
+
+    test(
+      'same-second status edit preserves current disjoint fields and evidence',
+      () async {
+        final shown = await persist(row(due: oldDue));
+        final current = await persist(
+          row(
+            title: 'Newer title',
+            description: 'Newer details',
+            due: laterDue,
+            evidence: 'Newer synthetic evidence',
+            subjectId: 'newer-subject',
+            subjectName: 'Newer module',
+            extra: {
+              'confirmedByUser': true,
+              'futureExtension': {
+                'preserved': ['opaque', 7],
+              },
+            },
+          ),
+        );
+        expect(shown.syncedAt, current.syncedAt);
+        final count = (await history()).length;
+
+        await service.updateLectureTask(
+          shown,
+          status: LectureTaskStatus.completed,
+        );
+
+        final saved = (await database.readAcademicRecord(shown.key))!;
+        expect(saved.title, current.title);
+        expect(saved.subjectId, current.subjectId);
+        expect(saved.startsAt, current.startsAt);
+        final stamp = saved.payload['statusUpdatedAt'];
+        expect(stamp, isA<String>());
+        expect(DateTime.parse(stamp as String).isUtc, isTrue);
+        expect(saved.payload, {
+          ...current.payload,
+          'status': 'completed',
+          'statusUpdatedAt': stamp,
+        });
+        expect(await history(), hasLength(count));
+        expect(syncCalls, 1);
+      },
+    );
+
+    test(
+      'same-second title edit preserves current status, deadline, and history',
+      () async {
+        final shown = await persist(row(due: oldDue));
+        final current = await persist(
+          row(
+            description: 'Changed elsewhere',
+            due: laterDue,
+            status: LectureTaskStatus.dismissed,
+            evidence: 'Newer evidence',
+            extra: {
+              'statusUpdatedAt': '2027-01-01T00:00:00.001Z',
+              'unrecognizedExtension': {'value': -0.0},
+            },
+          ),
+        );
+        final count = (await history()).length;
+
+        await service.updateLectureTask(shown, title: 'User edited title');
+
+        final saved = (await database.readAcademicRecord(shown.key))!;
+        expect(saved.title, 'User edited title');
+        expect(saved.startsAt, current.startsAt);
+        expect(saved.payload, {
+          ...current.payload,
+          'title': 'User edited title',
+        });
+        final changes = await history();
+        expect(changes, hasLength(count + 1));
+        final titleChange = changes.singleWhere(
+          (entry) => entry.changedFieldsJson == '["title"]',
+        );
+        expect(jsonDecode(titleChange.previousPayloadJson), current.payload);
+        expect(syncCalls, 1);
+      },
+    );
+
+    for (final field in [
+      'title',
+      'description',
+      'dueAt',
+      'rawDeadline',
+      'status',
+      'statusMarker',
+    ]) {
+      test(
+        'same-second conflict on $field refuses rather than overwrites',
+        () async {
+          final shown = await persist(row(due: oldDue));
+          final current = await persist(
+            row(
+              title: field == 'title' ? 'Other title' : shown.title,
+              description: field == 'description'
+                  ? 'Other details'
+                  : 'Original details',
+              due: field == 'dueAt' ? laterDue : oldDue,
+              status: field == 'status'
+                  ? LectureTaskStatus.dismissed
+                  : LectureTaskStatus.pending,
+              extra: {
+                if (field == 'rawDeadline') 'dueAt': '2027-01-02T10:00:00.000',
+                if (field == 'statusMarker')
+                  'statusUpdatedAt': '2027-01-01T00:00:00.123Z',
+              },
+            ),
+          );
+          expect(shown.syncedAt, current.syncedAt);
+          final count = (await history()).length;
+          final operation = switch (field) {
+            'title' => service.updateLectureTask(shown, title: 'Mine'),
+            'description' => service.updateLectureTask(
+              shown,
+              description: 'Mine',
+            ),
+            'dueAt' ||
+            'rawDeadline' => service.updateLectureTask(shown, clearDueAt: true),
+            _ => service.updateLectureTask(
+              shown,
+              status: LectureTaskStatus.completed,
+            ),
+          };
+          await expectLater(operation, throwsA(isA<AcademicActionFailure>()));
+          await expectUnchanged(current, count);
+        },
+      );
+    }
+
+    test('stale deleted row cannot be recreated or trigger sync', () async {
+      final shown = await persist(row());
+      final count = (await history()).length;
+      await database.deleteAcademicRecord(shown.key);
+      await expectLater(
+        service.updateLectureTask(shown, title: 'Accidental resurrection'),
+        throwsA(isA<AcademicActionFailure>()),
+      );
+      expect(await database.readAcademicRecord(shown.key), isNull);
+      expect(await history(), hasLength(count));
+      expect(syncCalls, 0);
+    });
+
+    test(
+      'raw invalid source cannot be normalized into a manual mutation',
+      () async {
+        final shown = await persist(row());
+        await database.customStatement(
+          'UPDATE academic_cache_records SET source = ? WHERE record_key = ?',
+          ['synthetic-invalid-source', shown.key],
+        );
+        final count = (await history()).length;
+        await expectLater(
+          service.updateLectureTask(shown, status: LectureTaskStatus.completed),
+          throwsA(isA<AcademicActionFailure>()),
+        );
+        final raw = await database
+            .customSelect('SELECT source FROM academic_cache_records')
+            .getSingle();
+        expect(raw.read<String>('source'), 'synthetic-invalid-source');
+        final saved = (await database.readAcademicRecord(shown.key))!;
+        expect(saved.fingerprint, shown.fingerprint);
+        expect(await history(), hasLength(count));
+        expect(syncCalls, 0);
+      },
+    );
+
+    test(
+      'changed source lecture, payload identity, and malformed deadline refuse',
+      () async {
+        for (final extra in <Map<String, Object?>>[
+          {'sourceLectureId': 'other-lecture'},
+          {'id': 'wrong-identity'},
+          {'dueAt': 'not-a-date'},
+          {'dueAt': laterDue.toIso8601String()},
+        ]) {
+          final shown = await persist(row(due: oldDue));
+          final current = await persist(row(due: oldDue, extra: extra));
+          final count = (await history()).length;
+          await expectLater(
+            service.updateLectureTask(
+              shown,
+              status: LectureTaskStatus.completed,
+            ),
+            throwsA(isA<AcademicActionFailure>()),
+          );
+          await expectUnchanged(current, count);
+        }
+      },
+    );
+
+    test(
+      'Keep and first edit cannot accept changed suggested evidence',
+      () async {
+        final shown = await persist(row(edited: false, due: oldDue));
+        final current = await persist(
+          row(
+            edited: false,
+            due: oldDue,
+            evidence: 'Changed unreviewed evidence',
+          ),
+        );
+        final count = (await history()).length;
+        await expectLater(
+          service.updateLectureTask(shown, confirm: true),
+          throwsA(isA<AcademicActionFailure>()),
+        );
+        await expectUnchanged(current, count);
+        await expectLater(
+          service.updateLectureTask(shown, title: 'User approved title'),
+          throwsA(isA<AcademicActionFailure>()),
+        );
+        await expectUnchanged(current, count);
+
+        await service.updateLectureTask(current, confirm: true);
+        expect(
+          (await database.readAcademicRecord(
+            current.key,
+          ))!.payload['userEdited'],
+          true,
+        );
+        expect(syncCalls, 1);
+      },
+    );
+
+    test(
+      'canonical local tasks and unchanged edits do not invoke account sync',
+      () async {
+        final local = await persist(row(id: localId, lecture: '', due: oldDue));
+        await service.updateLectureTask(
+          local,
+          status: LectureTaskStatus.completed,
+        );
+        final current = (await database.readAcademicRecord(local.key))!;
+        expect(current.payload['status'], 'completed');
+        expect(current.payload['sourceLectureId'], '');
+        expect(syncCalls, 0);
+
+        final count = (await history()).length;
+        await service.updateLectureTask(current);
+        await expectUnchanged(current, count);
+
+        final derived = await persist(row(due: oldDue));
+        final derivedCount = (await history()).length;
+        await service.updateLectureTask(derived);
+        await expectUnchanged(derived, derivedCount);
+        await service.updateLectureTask(
+          derived,
+          title: derived.title,
+          description: derived.payload['description'] as String,
+          dueAt: oldDue,
+          status: LectureTaskStatus.pending,
+        );
+        await expectUnchanged(derived, derivedCount);
+      },
+    );
+
+    test(
+      'same-revision disjoint actions both persist and sync only their accepted edits',
+      () async {
+        final shown = await persist(row(due: oldDue));
+        await Future.wait([
+          service.updateLectureTask(shown, title: 'Edited title'),
+          service.updateLectureTask(shown, description: 'Edited details'),
+        ]);
+        final saved = (await database.readAcademicRecord(shown.key))!;
+        expect(saved.title, 'Edited title');
+        expect(saved.payload['description'], 'Edited details');
+        expect(saved.startsAt, shown.startsAt);
+        expect(syncCalls, 2);
+      },
+    );
+
+    test(
+      'repeat action against the same stale status is refused with one callback',
+      () async {
+        final shown = await persist(row(due: oldDue));
+        final first = service.updateLectureTask(
+          shown,
+          status: LectureTaskStatus.completed,
+        );
+        final repeat = expectLater(
+          service.updateLectureTask(shown, status: LectureTaskStatus.completed),
+          throwsA(isA<AcademicActionFailure>()),
+        );
+        await Future.wait([first, repeat]);
+        final saved = (await database.readAcademicRecord(shown.key))!;
+        expect(saved.payload['status'], 'completed');
+        expect(syncCalls, 1);
+      },
+    );
+
+    test('legacy floating deadline remains editable after travel', () async {
+      // A Windows/iOS local DateTime picker in New York writes 10 AM without
+      // a UTC suffix; Drift independently stores its actual 15:00Z instant.
+      // This fixture is reopened in another timezone, not reinterpreted.
+      final originalIndex = DateTime.utc(2027, 1, 2, 15);
+      const raw = '2027-01-02T10:00:00.000';
+      final shown = await persist(
+        row(
+          id: localId,
+          lecture: '',
+          due: originalIndex,
+          extra: {'dueAt': raw},
+        ),
+      );
+      final count = (await history()).length;
+      expect(shown.startsAt!.toUtc(), originalIndex);
+      await service.updateLectureTask(shown, title: shown.title);
+      await expectUnchanged(shown, count);
+      // Sending the same displayed local wall clock must not silently rebase
+      // its historical index to the destination timezone.
+      await service.updateLectureTask(shown, dueAt: DateTime.parse(raw));
+      await expectUnchanged(shown, count);
+      await service.updateLectureTask(
+        shown,
+        status: LectureTaskStatus.completed,
+      );
+      final saved = (await database.readAcademicRecord(shown.key))!;
+      expect(saved.startsAt!.toUtc(), originalIndex);
+      expect(saved.payload['dueAt'], raw);
+      expect(saved.payload['status'], 'completed');
+      expect(syncCalls, 0);
+      expect(await history(), hasLength(count));
+    });
+
+    test(
+      'legacy floating deadline preserves current-zone DST gap and pre-epoch values',
+      () async {
+        // This wall time is valid in another zone even if the current zone
+        // advances its clock past it. The old instant is not reconstructed.
+        for (final (raw, index) in [
+          ('2027-03-28T01:30:00.000', DateTime.utc(2027, 3, 28, 5, 30)),
+          (
+            '1970-01-01T04:59:59.999999',
+            DateTime.utc(1969, 12, 31, 23, 59, 59, 999, 999),
+          ),
+        ]) {
+          final shown = await persist(
+            row(id: localId, lecture: '', due: index, extra: {'dueAt': raw}),
+          );
+          await service.updateLectureTask(shown, title: 'Edited title');
+          final saved = (await database.readAcademicRecord(shown.key))!;
+          expect(saved.startsAt, shown.startsAt);
+          expect(saved.payload['dueAt'], raw);
+          expect(saved.title, 'Edited title');
+          expect(syncCalls, 0);
+        }
+      },
+    );
+
+    test(
+      'legacy floating deadline rejects corrupt raw/index pair and fractional display index',
+      () async {
+        for (final (raw, index) in <(String, DateTime?)>[
+          ('2027-01-02T10:00:00.000', null),
+          ('2027-01-02T10:00:00.000', DateTime.utc(2027, 1, 3, 11)),
+          ('2027-02-30T10:00:00.000', DateTime.utc(2027, 3, 2, 10)),
+          ('2027-01-02T10:00:00.000+05:00', DateTime.utc(2027, 1, 2, 5)),
+          ('2027-01-02T10:00:00.000Z', DateTime.utc(2027, 1, 2, 15)),
+        ]) {
+          final shown = await persist(
+            row(id: localId, lecture: '', due: index, extra: {'dueAt': raw}),
+          );
+          final count = (await history()).length;
+          await expectLater(
+            service.updateLectureTask(shown, title: 'Must refuse'),
+            throwsA(isA<AcademicActionFailure>()),
+          );
+          await expectUnchanged(shown, count);
+        }
+        final fractional = row(
+          id: localId,
+          lecture: '',
+          due: DateTime.utc(2027, 1, 2, 15, 0, 0, 500),
+          extra: {'dueAt': '2027-01-02T10:00:00.500'},
+        );
+        final stored = await persist(fractional);
+        final count = (await history()).length;
+        await expectLater(
+          service.updateLectureTask(
+            fractional,
+            status: LectureTaskStatus.completed,
+          ),
+          throwsA(isA<AcademicActionFailure>()),
+        );
+        await expectUnchanged(stored, count);
+      },
+    );
+
+    test(
+      'legacy floating deadline detects same raw indexed change but merges title',
+      () async {
+        const raw = '2027-01-02T10:00:00.000';
+        final shown = await persist(
+          row(
+            id: localId,
+            lecture: '',
+            due: DateTime.utc(2027, 1, 2, 15),
+            extra: {'dueAt': raw},
+          ),
+        );
+        final current = await persist(
+          row(
+            id: localId,
+            lecture: '',
+            due: DateTime.utc(2027, 1, 2, 14),
+            extra: {'dueAt': raw},
+          ),
+        );
+        expect(shown.fingerprint, current.fingerprint);
+        final count = (await history()).length;
+        await expectLater(
+          service.updateLectureTask(shown, clearDueAt: true),
+          throwsA(isA<AcademicActionFailure>()),
+        );
+        await expectUnchanged(current, count);
+        await service.updateLectureTask(shown, title: 'Disjoint title');
+        final saved = (await database.readAcademicRecord(current.key))!;
+        expect(saved.title, 'Disjoint title');
+        expect(saved.startsAt, current.startsAt);
+        expect(saved.payload['dueAt'], raw);
+        expect(syncCalls, 0);
+      },
+    );
+
+    test(
+      'legacy floating deadline replacement writes current picker pair then clears',
+      () async {
+        final shown = await persist(
+          row(
+            id: localId,
+            lecture: '',
+            due: DateTime.utc(2027, 1, 2, 15),
+            extra: {'dueAt': '2027-01-02T10:00:00.000'},
+          ),
+        );
+        final replacement = DateTime(2027, 7, 1, 9, 30, 0, 123, 456);
+        await service.updateLectureTask(shown, dueAt: replacement);
+        final changed = (await database.readAcademicRecord(shown.key))!;
+        expect(changed.payload['dueAt'], replacement.toIso8601String());
+        expect(
+          changed.startsAt!.microsecondsSinceEpoch,
+          (replacement.millisecondsSinceEpoch ~/ 1000) *
+              Duration.microsecondsPerSecond,
+        );
+        await service.updateLectureTask(changed, clearDueAt: true);
+        final cleared = (await database.readAcademicRecord(shown.key))!;
+        expect(cleared.payload['dueAt'], isNull);
+        expect(cleared.startsAt, isNull);
+        expect(syncCalls, 0);
+      },
+    );
+
+    test(
+      'existing sub-second local deadline stays exact in raw payload on status edit',
+      () async {
+        final precision = DateTime.utc(1969, 12, 31, 23, 59, 59, 999, 999);
+        final shown = await persist(
+          row(id: localId, lecture: '', due: precision),
+        );
+        await service.updateLectureTask(
+          shown,
+          status: LectureTaskStatus.dismissed,
+        );
+        final saved = (await database.readAcademicRecord(shown.key))!;
+        expect(saved.startsAt, shown.startsAt);
+        expect(saved.payload['dueAt'], precision.toIso8601String());
+        expect(saved.payload['status'], 'dismissed');
+        expect(syncCalls, 0);
+      },
+    );
   });
 
   test(

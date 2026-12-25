@@ -809,9 +809,12 @@ class _TaskTile extends ConsumerWidget {
           children: [
             if (suggestion)
               TextButton.icon(
-                onPressed: () => ref
-                    .read(academicHubActionsProvider)
-                    .updateLectureTask(record, confirm: true),
+                onPressed: () => _runTaskTileAction(
+                  context,
+                  () => ref
+                      .read(academicHubActionsProvider)
+                      .updateLectureTask(record, confirm: true),
+                ),
                 icon: const Icon(Icons.playlist_add_check_rounded),
                 label: const Text('Keep task'),
               ),
@@ -821,14 +824,17 @@ class _TaskTile extends ConsumerWidget {
               label: Text(context.l10n.editAction),
             ),
             TextButton.icon(
-              onPressed: () => ref
-                  .read(academicHubActionsProvider)
-                  .updateLectureTask(
-                    record,
-                    status: completed
-                        ? LectureTaskStatus.pending
-                        : LectureTaskStatus.completed,
-                  ),
+              onPressed: () => _runTaskTileAction(
+                context,
+                () => ref
+                    .read(academicHubActionsProvider)
+                    .updateLectureTask(
+                      record,
+                      status: completed
+                          ? LectureTaskStatus.pending
+                          : LectureTaskStatus.completed,
+                    ),
+              ),
               icon: Icon(completed ? Icons.undo_rounded : Icons.check_rounded),
               label: Text(
                 completed
@@ -837,14 +843,17 @@ class _TaskTile extends ConsumerWidget {
               ),
             ),
             TextButton.icon(
-              onPressed: () => ref
-                  .read(academicHubActionsProvider)
-                  .updateLectureTask(
-                    record,
-                    status: dismissed
-                        ? LectureTaskStatus.pending
-                        : LectureTaskStatus.dismissed,
-                  ),
+              onPressed: () => _runTaskTileAction(
+                context,
+                () => ref
+                    .read(academicHubActionsProvider)
+                    .updateLectureTask(
+                      record,
+                      status: dismissed
+                          ? LectureTaskStatus.pending
+                          : LectureTaskStatus.dismissed,
+                    ),
+              ),
               icon: const Icon(Icons.close_rounded),
               label: Text(
                 dismissed
@@ -856,6 +865,23 @@ class _TaskTile extends ConsumerWidget {
         ),
       ],
     );
+  }
+}
+
+Future<void> _runTaskTileAction(
+  BuildContext context,
+  Future<void> Function() action,
+) async {
+  try {
+    await action();
+  } catch (error) {
+    if (!context.mounted) return;
+    final message = error is AcademicActionFailure
+        ? context.l10n.taskChangedReopen
+        : context.l10n.taskSaveFailed;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
   }
 }
 
@@ -999,6 +1025,9 @@ Future<void> _editTask(
   final title = TextEditingController(text: task.title);
   final description = TextEditingController(text: task.description);
   var dueAt = task.dueAt;
+  var saving = false;
+  var stale = false;
+  String? saveError;
   await _showManualAcademicInputDialog(
     context,
     (dialogContext) => StatefulBuilder(
@@ -1014,13 +1043,28 @@ Future<void> _editTask(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (saveError != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      saveError!,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
+                  ),
+                ),
               TextField(
                 controller: title,
+                readOnly: saving || stale,
                 decoration: InputDecoration(labelText: context.l10n.taskLabel),
               ),
               const SizedBox(height: 10),
               TextField(
                 controller: description,
+                readOnly: saving || stale,
                 maxLines: 3,
                 decoration: InputDecoration(
                   labelText: context.l10n.detailsLabel,
@@ -1037,39 +1081,83 @@ Future<void> _editTask(
                         ).add_Hm().format(dueAt!),
                 ),
                 trailing: const Icon(Icons.calendar_today_outlined),
-                onTap: () async {
-                  final date = await showDatePicker(
-                    context: context,
-                    firstDate: DateTime.now().subtract(
-                      const Duration(days: 365),
-                    ),
-                    lastDate: DateTime.now().add(const Duration(days: 3650)),
-                    initialDate: dueAt ?? DateTime.now(),
-                  );
-                  if (date != null) setDialogState(() => dueAt = date);
-                },
+                onTap: saving || stale
+                    ? null
+                    : () async {
+                        final date = await showDatePicker(
+                          context: context,
+                          firstDate: DateTime.now().subtract(
+                            const Duration(days: 365),
+                          ),
+                          lastDate: DateTime.now().add(
+                            const Duration(days: 3650),
+                          ),
+                          initialDate: dueAt ?? DateTime.now(),
+                        );
+                        if (date != null && dialogContext.mounted) {
+                          setDialogState(() => dueAt = date);
+                        }
+                      },
               ),
             ],
           ),
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
+            onPressed: saving ? null : () => Navigator.pop(dialogContext),
             child: Text(context.l10n.cancelAction),
           ),
           FilledButton(
-            onPressed: () async {
-              await ref
-                  .read(academicHubActionsProvider)
-                  .updateLectureTask(
-                    record,
-                    title: title.text.trim(),
-                    description: description.text.trim(),
-                    dueAt: dueAt,
-                    clearDueAt: dueAt == null,
-                  );
-              if (dialogContext.mounted) Navigator.pop(dialogContext);
-            },
+            onPressed: saving || stale
+                ? null
+                : () async {
+                    // The open form is a specific reviewed revision. An unchanged
+                    // input is not permission to overwrite a newer value elsewhere.
+                    final requestedDue = dueAt;
+                    final deadlineChanged =
+                        requestedDue?.microsecondsSinceEpoch !=
+                        task.dueAt?.microsecondsSinceEpoch;
+                    final acceptSuggestion =
+                        task.sourceLectureId.isNotEmpty &&
+                        record.payload['userEdited'] != true &&
+                        record.payload['confirmedByUser'] != true;
+                    FocusScope.of(dialogContext).unfocus();
+                    setDialogState(() {
+                      saving = true;
+                      saveError = null;
+                    });
+                    try {
+                      await ref
+                          .read(academicHubActionsProvider)
+                          .updateLectureTask(
+                            record,
+                            title: title.text == task.title
+                                ? null
+                                : title.text.trim(),
+                            description: description.text == task.description
+                                ? null
+                                : description.text.trim(),
+                            dueAt: deadlineChanged ? requestedDue : null,
+                            clearDueAt: deadlineChanged && requestedDue == null,
+                            confirm: acceptSuggestion,
+                          );
+                      if (dialogContext.mounted &&
+                          ModalRoute.of(dialogContext)?.isCurrent == true) {
+                        Navigator.pop(dialogContext);
+                      }
+                    } catch (error) {
+                      if (dialogContext.mounted &&
+                          ModalRoute.of(dialogContext)?.isCurrent == true) {
+                        setDialogState(() {
+                          saving = false;
+                          stale = error is AcademicActionFailure;
+                          saveError = stale
+                              ? dialogContext.l10n.taskChangedReopen
+                              : dialogContext.l10n.taskSaveFailed;
+                        });
+                      }
+                    }
+                  },
             child: Text(context.l10n.saveAction),
           ),
         ],

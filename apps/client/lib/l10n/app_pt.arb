@@ -85,6 +85,7 @@
   "dismissAction": "Dispensar",
   "enterTaskTitle": "Introduz um título para a tarefa.",
   "taskSaveFailed": "Não foi possível guardar esta tarefa.",
+  "taskChangedReopen": "Esta tarefa foi alterada. Fecha e volta a abri-la antes de editar.",
   "editLocalTask": "Editar tarefa local",
   "reviewLectureTask": "Rever tarefa da aula",
   "detailsLabel": "Detalhes",
