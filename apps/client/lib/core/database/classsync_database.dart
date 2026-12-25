@@ -824,17 +824,62 @@ class ClassSyncDatabase extends _$ClassSyncDatabase {
         });
       });
 
+  // An evaluation reminder applies to an actual physical row as presented,
+  // not a reconstructed payload from a different account. The tag is private
+  // to this DB instance and process; it never enters the row or public model.
+  final _evaluationPresentationEpochs = Expando<int>();
+
+  int? evaluationReminderPresentationEpoch(AcademicRecord row) =>
+      _evaluationPresentationEpochs[row];
+
+  JoinedSelectStatement<HasResultSet, dynamic> _academicRowsWithEpoch() =>
+      select(academicCacheRecords).join([
+        leftOuterJoin(syncCursors, syncCursors.source.equals(_epochKey)),
+      ]);
+
+  AcademicRecord _academicRecordWithEpoch(TypedResult result) {
+    final physical = result.readTable(academicCacheRecords);
+    final row = _academicRecordFromRow(physical);
+    if (physical.kind == AcademicRecordKind.evaluation.name) {
+      _evaluationPresentationEpochs[row] =
+          result
+              .readTableOrNull(syncCursors)
+              ?.cursorAt
+              .millisecondsSinceEpoch ??
+          0;
+    }
+    return row;
+  }
+
   Stream<List<AcademicRecord>> watchAcademicRecords({
     Set<AcademicRecordKind>? kinds,
   }) {
+    if (kinds == null ||
+        kinds.isEmpty ||
+        kinds.contains(AcademicRecordKind.evaluation)) {
+      // The physical row and the account epoch come from the SAME SQLite
+      // SELECT snapshot, including the first owner-less epoch (0). A later
+      // asynchronous cursor read could wrongly tag a prior owner's row.
+      final query = _academicRowsWithEpoch()
+        ..orderBy([
+          OrderingTerm.asc(academicCacheRecords.startsAt),
+          OrderingTerm.asc(academicCacheRecords.title),
+        ]);
+      if (kinds != null && kinds.isNotEmpty) {
+        query.where(
+          academicCacheRecords.kind.isIn(kinds.map((item) => item.name)),
+        );
+      }
+      return query.watch().map(
+        (rows) => rows.map(_academicRecordWithEpoch).toList(),
+      );
+    }
     final query = select(academicCacheRecords)
       ..orderBy([
         (row) => OrderingTerm.asc(row.startsAt),
         (row) => OrderingTerm.asc(row.title),
       ]);
-    if (kinds != null && kinds.isNotEmpty) {
-      query.where((row) => row.kind.isIn(kinds.map((item) => item.name)));
-    }
+    query.where((row) => row.kind.isIn(kinds.map((item) => item.name)));
     return query.watch().map(
       (rows) => rows.map(_academicRecordFromRow).toList(),
     );
@@ -844,18 +889,27 @@ class ClassSyncDatabase extends _$ClassSyncDatabase {
     AcademicSource? source,
     AcademicRecordKind? kind,
   }) async {
+    if (kind == null || kind == AcademicRecordKind.evaluation) {
+      final query = _academicRowsWithEpoch();
+      if (source != null) {
+        query.where(academicCacheRecords.source.equals(source.name));
+      }
+      if (kind != null) {
+        query.where(academicCacheRecords.kind.equals(kind.name));
+      }
+      return (await query.get()).map(_academicRecordWithEpoch).toList();
+    }
     final query = select(academicCacheRecords);
     if (source != null) query.where((row) => row.source.equals(source.name));
-    if (kind != null) query.where((row) => row.kind.equals(kind.name));
+    query.where((row) => row.kind.equals(kind.name));
     return (await query.get()).map(_academicRecordFromRow).toList();
   }
 
   Future<AcademicRecord?> readAcademicRecord(String key) async =>
-      (await (select(
-        academicCacheRecords,
-      )..where((row) => row.recordKey.equals(key))).getSingleOrNull())?.let(
-        _academicRecordFromRow,
-      );
+      (await (_academicRowsWithEpoch()
+                ..where(academicCacheRecords.recordKey.equals(key)))
+              .getSingleOrNull())
+          ?.let(_academicRecordWithEpoch);
 
   /// A mutation must match the persisted source and kind literally. The
   /// display decoder's fallback for unknown enum strings is not write authority.
@@ -863,15 +917,25 @@ class ClassSyncDatabase extends _$ClassSyncDatabase {
     String key, {
     required AcademicSource source,
     required AcademicRecordKind kind,
-  }) async =>
-      (await (select(academicCacheRecords)..where(
-                (row) =>
-                    row.recordKey.equals(key) &
-                    row.source.equals(source.name) &
-                    row.kind.equals(kind.name),
+  }) async {
+    if (kind == AcademicRecordKind.evaluation) {
+      return (await (_academicRowsWithEpoch()..where(
+                academicCacheRecords.recordKey.equals(key) &
+                    academicCacheRecords.source.equals(source.name) &
+                    academicCacheRecords.kind.equals(kind.name),
               ))
               .getSingleOrNull())
-          ?.let(_academicRecordFromRow);
+          ?.let(_academicRecordWithEpoch);
+    }
+    return (await (select(academicCacheRecords)..where(
+              (row) =>
+                  row.recordKey.equals(key) &
+                  row.source.equals(source.name) &
+                  row.kind.equals(kind.name),
+            ))
+            .getSingleOrNull())
+        ?.let(_academicRecordFromRow);
+  }
 
   // Background isolates can keep a network request alive across a foreground
   // account switch. Never let an old request reinsert rows or mark them fresh.

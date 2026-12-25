@@ -612,6 +612,24 @@ abstract class AppLocalizations {
   /// **'This task has changed. Close and reopen it before editing.'**
   String get taskChangedReopen;
 
+  /// No description provided for @evaluationReminderChangedReopen.
+  ///
+  /// In en, this message translates to:
+  /// **'This evaluation has changed. Reopen it before setting a reminder.'**
+  String get evaluationReminderChangedReopen;
+
+  /// No description provided for @evaluationReminderSaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not update this reminder.'**
+  String get evaluationReminderSaveFailed;
+
+  /// No description provided for @evaluationReminderDefaultsPartial.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not update all reminders. Review the current choices and try again.'**
+  String get evaluationReminderDefaultsPartial;
+
   /// No description provided for @editLocalTask.
   ///
   /// In en, this message translates to:

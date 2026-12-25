@@ -293,6 +293,17 @@ class AppLocalizationsEn extends AppLocalizations {
       'This task has changed. Close and reopen it before editing.';
 
   @override
+  String get evaluationReminderChangedReopen =>
+      'This evaluation has changed. Reopen it before setting a reminder.';
+
+  @override
+  String get evaluationReminderSaveFailed => 'Could not update this reminder.';
+
+  @override
+  String get evaluationReminderDefaultsPartial =>
+      'Could not update all reminders. Review the current choices and try again.';
+
+  @override
   String get editLocalTask => 'Edit local task';
 
   @override

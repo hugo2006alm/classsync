@@ -550,6 +550,644 @@ void main() {
     expect(syncCalls, 1);
   });
 
+  group('stale evaluation reminder intent', () {
+    final start = DateTime.now().toUtc().add(const Duration(days: 30));
+    final syncedAt = DateTime.utc(2026, 12, 1);
+    AcademicRecord row({
+      AcademicSource source = AcademicSource.portal,
+      String id = 'reminder-evaluation',
+      String title = 'Synthetic exam',
+      String type = 'Exam',
+      String? subjectId = 'subject-1',
+      DateTime? at,
+      int? minutes,
+      ExamRegistrationState registration = ExamRegistrationState.unknown,
+      Map<String, dynamic> extra = const {},
+      String? topTitle,
+      DateTime? endIndex,
+    }) {
+      final event = EvaluationEvent(
+        externalId: id,
+        title: title,
+        type: type,
+        subjectId: subjectId,
+        subjectName: 'Synthetic subject',
+        start: at ?? start,
+        end: (at ?? start).add(const Duration(hours: 2)),
+        provenance: [AcademicProvenance(source: source, externalId: id)],
+        reminderMinutes: minutes,
+        registrationState: registration,
+      );
+      return AcademicRecord(
+        key: AcademicRecord.keyFor(source, AcademicRecordKind.evaluation, id),
+        source: source,
+        kind: AcademicRecordKind.evaluation,
+        externalId: id,
+        title: topTitle ?? title,
+        subjectId: subjectId,
+        startsAt: event.start,
+        endsAt: endIndex ?? event.end,
+        payload: {...event.toJson(), ...extra},
+        syncedAt: syncedAt,
+      );
+    }
+
+    Future<AcademicRecord> persist(AcademicRecord record) async {
+      await database.upsertAcademicRecord(record);
+      return (await database.readAcademicRecord(record.key))!;
+    }
+
+    Future<AcademicRecord> read(String key) async =>
+        (await database.readAcademicRecord(key))!;
+    Future<int> history() async =>
+        (await database.watchAcademicChanges().first).length;
+    Future<void> expectNoEffect(AcademicRecord before, int changes) async {
+      final after = await read(before.key);
+      expect(after.fingerprint, before.fingerprint);
+      expect(after.title, before.title);
+      expect(after.subjectId, before.subjectId);
+      expect(after.startsAt, before.startsAt);
+      expect(after.endsAt, before.endsAt);
+      expect(after.syncedAt, before.syncedAt);
+      expect(await history(), changes);
+      expect(notifications.permissionRequests, 0);
+      expect(notifications.cancelled, isEmpty);
+      expect(notifications.scheduled, isEmpty);
+    }
+
+    test(
+      'same-second disjoint registration metadata survives reminder-only edit',
+      () async {
+        final shown = await persist(row());
+        final current = await persist(
+          row(
+            registration: ExamRegistrationState.registered,
+            extra: {
+              'unknownExtension': {'preserve': true},
+            },
+          ),
+        );
+        expect(shown.syncedAt, current.syncedAt);
+        final changes = await history();
+        await service.setEvaluationReminder(shown, 60);
+        final saved = await read(shown.key);
+        expect(saved.payload, {...current.payload, 'reminderMinutes': 60});
+        expect(saved.startsAt, current.startsAt);
+        expect(saved.endsAt, current.endsAt);
+        expect(await history(), changes);
+        expect(notifications.permissionRequests, 1);
+        expect(notifications.scheduled, [shown.key]);
+      },
+    );
+
+    for (final changed in [
+      'reminder',
+      'title',
+      'schedule',
+      'rawStart',
+      'subject',
+      'provenance',
+      'type',
+      'location',
+    ]) {
+      test(
+        'same-second conflicting $changed refuses without local or native effects',
+        () async {
+          final shown = await persist(row());
+          final current = await persist(
+            row(
+              minutes: changed == 'reminder' ? 1440 : null,
+              title: changed == 'title' ? 'Other exam' : 'Synthetic exam',
+              at: changed == 'schedule'
+                  ? start.add(const Duration(days: 1))
+                  : start,
+              subjectId: changed == 'subject' ? 'subject-2' : 'subject-1',
+              type: changed == 'type' ? 'Test' : 'Exam',
+              extra: {
+                if (changed == 'rawStart')
+                  'start': start
+                      .add(const Duration(hours: 1))
+                      .toIso8601String(),
+                if (changed == 'provenance')
+                  'provenance': [
+                    {
+                      'source': 'portal',
+                      'externalId': 'other-evaluation',
+                      'url': null,
+                    },
+                  ],
+                if (changed == 'location') 'location': 'Different room',
+              },
+            ),
+          );
+          final changes = await history();
+          await expectLater(
+            service.setEvaluationReminder(shown, 60),
+            throwsA(isA<AcademicActionFailure>()),
+          );
+          await expectNoEffect(current, changes);
+        },
+      );
+    }
+
+    test('deleted row is not resurrected by a reminder edit', () async {
+      final shown = await persist(row());
+      final changes = await history();
+      await database.deleteAcademicRecord(shown.key);
+      await expectLater(
+        service.setEvaluationReminder(shown, 60),
+        throwsA(isA<AcademicActionFailure>()),
+      );
+      expect(await database.readAcademicRecord(shown.key), isNull);
+      expect(await history(), changes);
+      expect(notifications.permissionRequests, 0);
+      expect(notifications.cancelled, isEmpty);
+      expect(notifications.scheduled, isEmpty);
+    });
+
+    test(
+      'unknown raw source cannot become a manual reminder mutation',
+      () async {
+        final shown = await persist(row(source: AcademicSource.manual));
+        await database.customStatement(
+          'UPDATE academic_cache_records SET source = ? WHERE record_key = ?',
+          ['unknown-source', shown.key],
+        );
+        final changes = await history();
+        await expectLater(
+          service.setEvaluationReminder(shown, 60),
+          throwsA(isA<AcademicActionFailure>()),
+        );
+        final raw = await database
+            .customSelect('SELECT source FROM academic_cache_records')
+            .getSingle();
+        expect(raw.read<String>('source'), 'unknown-source');
+        await expectNoEffect(shown, changes);
+      },
+    );
+
+    test(
+      'malformed current payload identity, date or provenance refuses',
+      () async {
+        for (final extra in <Map<String, dynamic>>[
+          {'externalId': 'other-evaluation'},
+          {'start': 'not-a-date'},
+          {
+            'provenance': [
+              {'source': 'unknown', 'externalId': 'reminder-evaluation'},
+            ],
+          },
+          {'reminderMinutes': 'sixty'},
+        ]) {
+          final current = await persist(row(extra: extra));
+          final changes = await history();
+          await expectLater(
+            service.setEvaluationReminder(current, 60),
+            throwsA(isA<AcademicActionFailure>()),
+          );
+          await expectNoEffect(current, changes);
+        }
+      },
+    );
+
+    for (final newer in <int?>[null, 1440]) {
+      test(
+        'pending permission completion cannot overwrite newer $newer native intent',
+        () async {
+          final shown = await persist(row());
+          final entered = Completer<void>();
+          final release = Completer<void>();
+          notifications.permissionGate = () async {
+            if (!entered.isCompleted) {
+              entered.complete();
+              await release.future;
+            }
+          };
+          final first = service.setEvaluationReminder(shown, 60);
+          final staleCompletion = expectLater(
+            first,
+            throwsA(isA<AcademicActionFailure>()),
+          );
+          try {
+            await entered.future;
+            final committed = await read(shown.key);
+            expect(committed.payload['reminderMinutes'], 60);
+            await service.setEvaluationReminder(committed, newer);
+            final current = await read(shown.key);
+            expect(current.payload['reminderMinutes'], newer);
+            final priorCancels = List<String>.of(notifications.cancelled);
+            final priorSchedules = List<String>.of(notifications.scheduled);
+            final priorActive = Map<String, DateTime>.of(
+              notifications.activeReminders,
+            );
+            release.complete();
+            await staleCompletion;
+            expect(notifications.cancelled, priorCancels);
+            expect(notifications.scheduled, priorSchedules);
+            expect(notifications.activeReminders, priorActive);
+            expect((await read(shown.key)).fingerprint, current.fingerprint);
+            if (newer == null) {
+              expect(notifications.activeReminders, isEmpty);
+            } else {
+              expect(
+                notifications.activeReminders[shown.key],
+                start.subtract(Duration(minutes: newer)),
+              );
+            }
+          } finally {
+            if (!release.isCompleted) release.complete();
+            await staleCompletion;
+          }
+        },
+      );
+    }
+
+    test(
+      'same final reminder value does not revive superseded pending permission',
+      () async {
+        final shown = await persist(row());
+        final entered = Completer<void>();
+        final release = Completer<void>();
+        notifications.permissionGate = () async {
+          if (!entered.isCompleted) {
+            entered.complete();
+            await release.future;
+          }
+        };
+        final first = service.setEvaluationReminder(shown, 60);
+        final staleCompletion = expectLater(
+          first,
+          throwsA(isA<AcademicActionFailure>()),
+        );
+        try {
+          await entered.future;
+          await service.setEvaluationReminder(await read(shown.key), null);
+          // A separate service against the same DB instance is also a supported
+          // same-isolate caller. The latest accepted action owns native effects.
+          final secondService = AcademicSyncService(
+            database: database,
+            credentials: credentials,
+            portal: portal,
+            moodle: moodle,
+            notifications: notifications,
+          );
+          await secondService.setEvaluationReminder(await read(shown.key), 60);
+          final before = await read(shown.key);
+          final priorCancels = List<String>.of(notifications.cancelled);
+          final priorSchedules = List<String>.of(notifications.scheduled);
+          release.complete();
+          await staleCompletion;
+          expect(notifications.cancelled, priorCancels);
+          expect(notifications.scheduled, priorSchedules);
+          expect((await read(shown.key)).fingerprint, before.fingerprint);
+          expect(
+            notifications.activeReminders[shown.key],
+            start.subtract(const Duration(minutes: 60)),
+          );
+        } finally {
+          if (!release.isCompleted) release.complete();
+          await staleCompletion;
+        }
+      },
+    );
+
+    test(
+      'refused newer reminder action does not revoke a legitimate pending choice',
+      () async {
+        final shown = await persist(row());
+        final entered = Completer<void>();
+        final release = Completer<void>();
+        notifications.permissionGate = () async {
+          entered.complete();
+          await release.future;
+        };
+        final first = service.setEvaluationReminder(shown, 60);
+        try {
+          await entered.future;
+          await expectLater(
+            service.setEvaluationReminder(shown, 1440),
+            throwsA(isA<AcademicActionFailure>()),
+          );
+          expect(notifications.permissionRequests, 1);
+          release.complete();
+          await first;
+          expect(notifications.cancelled, [shown.key]);
+          expect(notifications.scheduled, [shown.key]);
+        } finally {
+          if (!release.isCompleted) release.complete();
+          await first;
+        }
+      },
+    );
+
+    test(
+      'failed native permission leaves durable intent and same-value explicit retry schedules once without rewrite',
+      () async {
+        final shown = await persist(row());
+        notifications.permissionGate = () async {
+          throw StateError('synthetic permission failure');
+        };
+        await expectLater(
+          service.setEvaluationReminder(shown, 60),
+          throwsStateError,
+        );
+        final current = await read(shown.key);
+        expect(current.payload['reminderMinutes'], 60);
+        expect(notifications.cancelled, isEmpty);
+        expect(notifications.scheduled, isEmpty);
+        final changes = await history();
+        notifications.permissionGate = null;
+        await service.setEvaluationReminder(current, 60);
+        expect((await read(current.key)).fingerprint, current.fingerprint);
+        expect((await read(current.key)).syncedAt, current.syncedAt);
+        expect(await history(), changes);
+        expect(notifications.permissionRequests, 2);
+        expect(notifications.cancelled, [shown.key]);
+        expect(notifications.scheduled, [shown.key]);
+      },
+    );
+
+    test(
+      'disposed pending service does not schedule or revoke a newer service choice',
+      () async {
+        final shown = await persist(row());
+        final entered = Completer<void>();
+        final release = Completer<void>();
+        notifications.permissionGate = () async {
+          if (!entered.isCompleted) {
+            entered.complete();
+            await release.future;
+          }
+        };
+        final first = service.setEvaluationReminder(shown, 60);
+        final staleCompletion = expectLater(
+          first,
+          throwsA(isA<AcademicActionFailure>()),
+        );
+        try {
+          await entered.future;
+          // A successor is allowed to explicitly retry the exact persisted intent.
+          final successor = AcademicSyncService(
+            database: database,
+            credentials: credentials,
+            portal: portal,
+            moodle: moodle,
+            notifications: notifications,
+          );
+          service.dispose();
+          await successor.setEvaluationReminder(await read(shown.key), 60);
+          final priorCancels = List<String>.of(notifications.cancelled);
+          final priorSchedules = List<String>.of(notifications.scheduled);
+          release.complete();
+          await staleCompletion;
+          expect(notifications.cancelled, priorCancels);
+          expect(notifications.scheduled, priorSchedules);
+          expect(
+            notifications.activeReminders[shown.key],
+            start.subtract(const Duration(minutes: 60)),
+          );
+          successor.dispose();
+        } finally {
+          if (!release.isCompleted) release.complete();
+          await staleCompletion;
+        }
+      },
+    );
+
+    test(
+      'legacy numeric Moodle course and empty local provenance remain supported',
+      () async {
+        final moodleRow = await persist(
+          row(
+            source: AcademicSource.moodle,
+            extra: {
+              'courseId': 501,
+              'moduleId': 601,
+              'submissionState': 'submitted',
+            },
+          ),
+        );
+        await service.setEvaluationReminder(moodleRow, 60);
+        expect((await read(moodleRow.key)).payload, {
+          ...moodleRow.payload,
+          'reminderMinutes': 60,
+        });
+        final local = await persist(
+          row(source: AcademicSource.manual, extra: {'provenance': []}),
+        );
+        await service.setEvaluationReminder(local, 1440);
+        expect((await read(local.key)).payload, {
+          ...local.payload,
+          'reminderMinutes': 1440,
+        });
+        expect(notifications.scheduled, [moodleRow.key, local.key]);
+      },
+    );
+
+    test(
+      'source deletion while permission is pending does not schedule an old reminder',
+      () async {
+        final shown = await persist(row());
+        final entered = Completer<void>();
+        final release = Completer<void>();
+        notifications.permissionGate = () async {
+          entered.complete();
+          await release.future;
+        };
+        final first = service.setEvaluationReminder(shown, 60);
+        final staleCompletion = expectLater(
+          first,
+          throwsA(isA<AcademicActionFailure>()),
+        );
+        try {
+          await entered.future;
+          await database.deleteAcademicRecord(shown.key);
+          release.complete();
+          await staleCompletion;
+          expect(await database.readAcademicRecord(shown.key), isNull);
+          expect(notifications.cancelled, isEmpty);
+          expect(notifications.scheduled, isEmpty);
+        } finally {
+          if (!release.isCompleted) release.complete();
+          await staleCompletion;
+        }
+      },
+    );
+
+    test(
+      'source refresh while permission is pending keeps latest real schedule',
+      () async {
+        final initial = row();
+        portal.examFixture = [EvaluationEvent.fromJson(initial.payload)];
+        await service.synchronize(onlyStages: {'exams'});
+        final shown = await read(initial.key);
+        final entered = Completer<void>();
+        final release = Completer<void>();
+        notifications.permissionGate = () async {
+          entered.complete();
+          await release.future;
+        };
+        final first = service.setEvaluationReminder(shown, 60);
+        final staleCompletion = expectLater(
+          first,
+          throwsA(isA<AcademicActionFailure>()),
+        );
+        try {
+          await entered.future;
+          final refreshedAt = start.add(const Duration(days: 2));
+          portal.examFixture = [
+            EvaluationEvent.fromJson(row(at: refreshedAt).payload),
+          ];
+          await service.synchronize(onlyStages: {'exams'});
+          final current = await read(shown.key);
+          expect(current.payload['reminderMinutes'], 60);
+          expect(
+            notifications.activeReminders[shown.key],
+            refreshedAt.subtract(const Duration(minutes: 60)),
+          );
+          final priorCancels = List<String>.of(notifications.cancelled);
+          final priorSchedules = List<String>.of(notifications.scheduled);
+          release.complete();
+          await staleCompletion;
+          expect(notifications.cancelled, priorCancels);
+          expect(notifications.scheduled, priorSchedules);
+          expect(
+            notifications.activeReminders[shown.key],
+            refreshedAt.subtract(const Duration(minutes: 60)),
+          );
+        } finally {
+          if (!release.isCompleted) release.complete();
+          await staleCompletion;
+        }
+      },
+    );
+
+    test(
+      'account replacement with reused identical physical key prevents old permission completion',
+      () async {
+        final shown = await persist(row());
+        final entered = Completer<void>();
+        final release = Completer<void>();
+        notifications.permissionGate = () async {
+          if (!entered.isCompleted) {
+            entered.complete();
+            await release.future;
+          }
+        };
+        final first = service.setEvaluationReminder(shown, 60);
+        final staleCompletion = expectLater(
+          first,
+          throwsA(isA<AcademicActionFailure>()),
+        );
+        try {
+          await entered.future;
+          final previous = await read(shown.key);
+          await service.connectPortal(
+            username: 'synthetic-new-owner',
+            password: 'synthetic-fixture',
+          );
+          final current = await persist(row(minutes: 60));
+          expect(current.fingerprint, previous.fingerprint);
+          await service.setEvaluationReminder(current, 60);
+          final priorCancels = List<String>.of(notifications.cancelled);
+          final priorSchedules = List<String>.of(notifications.scheduled);
+          release.complete();
+          await staleCompletion;
+          expect(notifications.cancelled, priorCancels);
+          expect(notifications.scheduled, priorSchedules);
+          expect(
+            notifications.activeReminders[shown.key],
+            start.subtract(const Duration(minutes: 60)),
+          );
+        } finally {
+          if (!release.isCompleted) release.complete();
+          await staleCompletion;
+        }
+      },
+    );
+
+    test(
+      'stale presentation from a replaced Portal account cannot alter an identical new row',
+      () async {
+        final fixture = row();
+        portal.examFixture = [EvaluationEvent.fromJson(fixture.payload)];
+        await service.synchronize(onlyStages: {'exams'});
+        final shown = await read(fixture.key);
+        final watchedA =
+            (await database
+                    .watchAcademicRecords(
+                      kinds: {AcademicRecordKind.evaluation},
+                    )
+                    .first)
+                .single;
+        expect(watchedA.fingerprint, shown.fingerprint);
+        await service.connectPortal(
+          username: 'synthetic-new-owner',
+          password: 'synthetic-fixture',
+        );
+        await service.synchronize(onlyStages: {'exams'});
+        final current = await read(fixture.key);
+        expect(current.fingerprint, shown.fingerprint);
+        notifications.cancelled.clear();
+        final changes = await history();
+        for (final stale in [shown, watchedA, current.copyWith()]) {
+          await expectLater(
+            service.setEvaluationReminder(stale, 60),
+            throwsA(isA<AcademicActionFailure>()),
+          );
+          await expectNoEffect(current, changes);
+        }
+        // Both an actual newly watched row and the type-default path obtain
+        // current persisted physical snapshots, not reconstructed copies.
+        final watchedB =
+            (await database
+                    .watchAcademicRecords(
+                      kinds: {AcademicRecordKind.evaluation},
+                    )
+                    .first)
+                .single;
+        await service.setEvaluationReminder(watchedB, 60);
+        expect((await read(current.key)).payload['reminderMinutes'], 60);
+        await service.setEvaluationTypeReminder('Exam', 1440);
+        expect((await read(current.key)).payload['reminderMinutes'], 1440);
+        expect(notifications.scheduled, [current.key, current.key]);
+      },
+    );
+
+    test(
+      'legitimate persisted Portal coalesced metadata and indexed values are preserved',
+      () async {
+        final physical = await persist(
+          row(
+            title: 'Merged edition title',
+            topTitle: 'Original primary title',
+            endIndex: start.add(const Duration(hours: 1)),
+            extra: {
+              'provenance': [
+                {
+                  'source': 'portal',
+                  'externalId': 'reminder-evaluation',
+                  'url': null,
+                },
+                {
+                  'source': 'portal',
+                  'externalId': 'edition-exam:42:normal',
+                  'url': null,
+                },
+              ],
+            },
+          ),
+        );
+        await service.setEvaluationReminder(physical, 60);
+        final saved = await read(physical.key);
+        expect(saved.payload, {...physical.payload, 'reminderMinutes': 60});
+        expect(saved.title, physical.title);
+        expect(saved.endsAt, physical.endsAt);
+        expect(notifications.scheduled, [physical.key]);
+      },
+    );
+  });
+
   group('field-specific stale lecture task edits', () {
     final sameSecond = DateTime.utc(2027, 1, 1);
     final oldDue = DateTime.utc(2027, 1, 2, 10);
@@ -2879,6 +3517,8 @@ class _FakeMoodle extends MoodleClient {
 
 class _FakeNotifications extends ClassSyncNotificationService {
   bool failCancel = false;
+  int permissionRequests = 0;
+  Future<void> Function()? permissionGate;
   final scheduled = <String>[];
   final activeReminders = <String, DateTime>{};
   final daily = <String>[];
@@ -2886,7 +3526,10 @@ class _FakeNotifications extends ClassSyncNotificationService {
   final shown = <String>[];
 
   @override
-  Future<void> requestPermissions() async {}
+  Future<void> requestPermissions() async {
+    permissionRequests++;
+    await permissionGate?.call();
+  }
 
   @override
   Future<void> scheduleAcademicReminder({

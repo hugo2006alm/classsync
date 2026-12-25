@@ -295,6 +295,18 @@ class AppLocalizationsPt extends AppLocalizations {
       'Esta tarefa foi alterada. Fecha e volta a abri-la antes de editar.';
 
   @override
+  String get evaluationReminderChangedReopen =>
+      'Esta avaliação foi alterada. Volta a abri-la antes de definir um lembrete.';
+
+  @override
+  String get evaluationReminderSaveFailed =>
+      'Não foi possível atualizar este lembrete.';
+
+  @override
+  String get evaluationReminderDefaultsPartial =>
+      'Não foi possível atualizar todos os lembretes. Revê as opções atuais e tenta novamente.';
+
+  @override
   String get editLocalTask => 'Editar tarefa local';
 
   @override

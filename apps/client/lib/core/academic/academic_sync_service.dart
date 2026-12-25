@@ -63,6 +63,12 @@ class AcademicSyncService implements AcademicHubActions {
   final void Function()? onConnectionChanged;
   final bool Function() _online;
   final Future<void> Function(Duration) _delay;
+  // Pending explicit native reminder effects are shared only by services
+  // using the same DB instance in this isolate, not across native processes.
+  static final _pendingEvaluationReminderActions =
+      Expando<Map<String, ({Object owner, Object token})>>();
+  final _evaluationReminderOwner = Object();
+  bool _evaluationReminderDisposed = false;
   String? _sessionOwner;
   DateTime? _sessionEpoch;
   MoodleIntentScope? _moodleIntentScope;
@@ -255,6 +261,12 @@ class AcademicSyncService implements AcademicHubActions {
   AcademicRefreshState refreshState = const AcademicRefreshState();
   Stream<AcademicRefreshState> get refreshUpdates => _updates.stream;
   void dispose() {
+    _evaluationReminderDisposed = true;
+    // Synchronous same-isolate disposal only revokes this service's tickets;
+    // it cannot remove another service's newer accepted choice.
+    _pendingEvaluationReminderActions[_database]?.removeWhere(
+      (_, pending) => identical(pending.owner, _evaluationReminderOwner),
+    );
     _invalidatePortalIntentScope();
     _invalidateMoodleIntentScope();
     _updates.close();
@@ -2143,7 +2155,7 @@ class AcademicSyncService implements AcademicHubActions {
       throw _staleTaskEdit;
     }
 
-    if (!_taskDeadlineIndexMatches(payload['dueAt'], row.startsAt)) {
+    if (!_legacyDateIndexMatches(payload['dueAt'], row.startsAt)) {
       throw _staleTaskEdit;
     }
     final marker = payload['statusUpdatedAt'];
@@ -2163,7 +2175,7 @@ class AcademicSyncService implements AcademicHubActions {
   /// Do not reinterpret a historical wall clock using the device's current
   /// timezone or normalize it through a DST gap; validate its canonical
   /// calendar spelling independently and keep the original pair unchanged.
-  bool _taskDeadlineIndexMatches(Object? raw, DateTime? index) {
+  bool _legacyDateIndexMatches(Object? raw, DateTime? index) {
     if (raw == null) return index == null;
     if (raw is! String || raw.length > 30 || index == null) return false;
     final micros = index.microsecondsSinceEpoch;
@@ -2307,38 +2319,250 @@ class AcademicSyncService implements AcademicHubActions {
     }
   }
 
+  static const _staleEvaluationReminder = AcademicActionFailure(
+    'This evaluation has changed. Reopen it before setting a reminder.',
+  );
+
   @override
   Future<void> setEvaluationReminder(
     AcademicRecord record,
     int? minutes,
   ) async {
-    final event = EvaluationEvent.fromJson(record.payload);
-    final updated = event.copyWith(
-      reminderMinutes: minutes,
-      clearReminder: minutes == null,
-    );
-    await _database.transaction(() async {
-      if (record.source == AcademicSource.manual) {
-        await _database.guardLegacyManualAcademicWrite();
-      }
-      await _database.upsertAcademicRecord(
-        AcademicRecord(
-          key: record.key,
-          source: record.source,
-          kind: record.kind,
-          externalId: record.externalId,
-          title: record.title,
-          subjectId: record.subjectId,
-          startsAt: record.startsAt,
-          endsAt: record.endsAt,
-          payload: {...record.payload, ...updated.toJson()},
+    final admitted = await AcademicAccountGuard.exclusive(() async {
+      if (_evaluationReminderDisposed) throw _staleEvaluationReminder;
+      final committed = await _database.transaction(() async {
+        final current = await _readEvaluationReminderRow(record);
+        if (!_validEvaluationReminderRow(record) ||
+            current == null ||
+            !_sameReminderAppointment(record, current) ||
+            !_sameReminderField(record, current)) {
+          throw _staleEvaluationReminder;
+        }
+        if (current.source == AcademicSource.manual) {
+          await _database.guardLegacyManualAcademicWrite();
+        }
+        final epoch = await _database.readCursor('account_epoch_academic');
+        final presented = _database.evaluationReminderPresentationEpoch(record);
+        if (presented == null ||
+            presented != (epoch?.millisecondsSinceEpoch ?? 0)) {
+          throw _staleEvaluationReminder;
+        }
+        // An explicit choice can retry native scheduling without rewriting a
+        // row whose persisted reminder intent already has the desired value.
+        if (current.payload['reminderMinutes'] == minutes) {
+          return (row: current, epoch: epoch);
+        }
+        final updated = AcademicRecord(
+          key: current.key,
+          source: current.source,
+          kind: current.kind,
+          externalId: current.externalId,
+          title: current.title,
+          subjectId: current.subjectId,
+          startsAt: current.startsAt,
+          endsAt: current.endsAt,
+          payload: {...current.payload, 'reminderMinutes': minutes},
           syncedAt: DateTime.now().toUtc(),
-        ),
+        );
+        await _database.upsertAcademicRecord(updated);
+        return (row: updated, epoch: epoch);
+      });
+      if (_evaluationReminderDisposed) throw _staleEvaluationReminder;
+      final pending = _pendingEvaluationReminderActions[_database] ??= {};
+      final token = Object();
+      pending[committed.row.key] = (
+        owner: _evaluationReminderOwner,
+        token: token,
       );
+      return (row: committed.row, epoch: committed.epoch, token: token);
     });
-    if (minutes != null) await _notifications.requestPermissions();
-    await _scheduleReminder(record.key, updated);
+
+    bool ownsPendingEffect() =>
+        !_evaluationReminderDisposed &&
+        identical(
+          _pendingEvaluationReminderActions[_database]?[admitted.row.key]
+              ?.token,
+          admitted.token,
+        );
+    try {
+      // An OS prompt can remain open while another reminder choice, refresh or
+      // account switch completes. Never hold the account guard across it.
+      if (!ownsPendingEffect()) throw _staleEvaluationReminder;
+      if (minutes != null) await _notifications.requestPermissions();
+      await AcademicAccountGuard.exclusive(() async {
+        if (!ownsPendingEffect()) throw _staleEvaluationReminder;
+        final current = await _database.transaction(() async {
+          if (await _database.readCursor('account_epoch_academic') !=
+              admitted.epoch) {
+            return null;
+          }
+          final latest = await _readEvaluationReminderRow(admitted.row);
+          if (latest == null ||
+              !_sameReminderAppointment(admitted.row, latest) ||
+              !_sameReminderField(admitted.row, latest)) {
+            return null;
+          }
+          if (latest.source == AcademicSource.manual) {
+            try {
+              await _database.guardLegacyManualAcademicWrite();
+            } on FormatException {
+              return null;
+            }
+          }
+          return latest;
+        });
+        if (current == null || !ownsPendingEffect()) {
+          throw _staleEvaluationReminder;
+        }
+        // Serialize the short native cancel/schedule sequence with supported
+        // foreground account changes, refresh and newer reminder actions. Use
+        // the persisted current intent; never replay pre-permission state.
+        await _scheduleReminder(
+          current.key,
+          EvaluationEvent.fromJson(current.payload),
+        );
+      });
+    } finally {
+      await AcademicAccountGuard.exclusive(() async {
+        final pending = _pendingEvaluationReminderActions[_database];
+        if (identical(pending?[admitted.row.key]?.token, admitted.token)) {
+          pending!.remove(admitted.row.key);
+        }
+      });
+    }
   }
+
+  Future<AcademicRecord?> _readEvaluationReminderRow(
+    AcademicRecord shown,
+  ) async {
+    try {
+      final current = await _database.readAcademicRecordWithIdentity(
+        shown.key,
+        source: shown.source,
+        kind: AcademicRecordKind.evaluation,
+      );
+      return current != null && _validEvaluationReminderRow(current)
+          ? current
+          : null;
+    } on FormatException {
+      return null;
+    } on TypeError {
+      return null;
+    }
+  }
+
+  bool _validEvaluationReminderRow(AcademicRecord row) {
+    final payload = row.payload;
+    final provenance = payload['provenance'];
+    if (row.kind != AcademicRecordKind.evaluation ||
+        row.externalId.trim().isEmpty ||
+        row.key !=
+            AcademicRecord.keyFor(row.source, row.kind, row.externalId) ||
+        payload['externalId'] != row.externalId ||
+        payload['title'] is! String ||
+        payload['type'] is! String ||
+        row.startsAt == null ||
+        !_legacyDateIndexMatches(payload['start'], row.startsAt) ||
+        (payload['reminderMinutes'] != null &&
+            payload['reminderMinutes'] is! int) ||
+        provenance is! List) {
+      return false;
+    }
+    for (final name in const [
+      'subjectId',
+      'subjectName',
+      'subjectCode',
+      'portalEditionId',
+      'location',
+    ]) {
+      if (payload[name] != null && payload[name] is! String) return false;
+    }
+    for (final name in const ['courseId', 'moduleId']) {
+      final value = payload[name];
+      if (value != null && value is! String && value is! int) return false;
+    }
+    var ownsProvenance = false;
+    for (final item in provenance) {
+      if (item is! Map<String, dynamic> ||
+          !AcademicSource.values.any(
+            (source) => source.name == item['source'],
+          ) ||
+          item['externalId'] is! String ||
+          (item['externalId'] as String).trim().isEmpty ||
+          (item['url'] != null && item['url'] is! String)) {
+        return false;
+      }
+      if (item['source'] == row.source.name &&
+          item['externalId'] == row.externalId) {
+        ownsProvenance = true;
+      }
+    }
+    if (!ownsProvenance &&
+        !(row.source == AcademicSource.manual && provenance.isEmpty)) {
+      return false;
+    }
+    // Coalesced Portal exam aliases intentionally retain the physical primary
+    // index while presenting the preferred alias's end/title/subject fields.
+    // Validate their end calendar spelling and index independently; compare
+    // both representations below rather than inventing a normalized row.
+    if (row.source == AcademicSource.portal && provenance.length > 1) {
+      final raw = payload['end'];
+      if (raw != null) {
+        if (raw is! String || raw.length > 30) return false;
+        final utc = raw.endsWith('Z') ? raw : '${raw}Z';
+        if (DateTime.tryParse(utc)?.toIso8601String() != utc) return false;
+      }
+      if (row.endsAt != null &&
+          row.endsAt!.microsecondsSinceEpoch % Duration.microsecondsPerSecond !=
+              0) {
+        return false;
+      }
+    } else if (!_legacyDateIndexMatches(payload['end'], row.endsAt)) {
+      return false;
+    }
+    return true;
+  }
+
+  bool _sameReminderAppointment(AcademicRecord a, AcademicRecord b) {
+    if (a.key != b.key ||
+        a.kind != b.kind ||
+        a.source != b.source ||
+        a.externalId != b.externalId ||
+        a.title != b.title ||
+        a.subjectId != b.subjectId ||
+        a.startsAt?.microsecondsSinceEpoch !=
+            b.startsAt?.microsecondsSinceEpoch ||
+        a.endsAt?.microsecondsSinceEpoch != b.endsAt?.microsecondsSinceEpoch) {
+      return false;
+    }
+    const equality = DeepCollectionEquality();
+    for (final field in const [
+      'externalId',
+      'title',
+      'type',
+      'subjectId',
+      'subjectName',
+      'subjectCode',
+      'portalEditionId',
+      'courseId',
+      'moduleId',
+      'start',
+      'end',
+      'location',
+      'provenance',
+    ]) {
+      if (a.payload.containsKey(field) != b.payload.containsKey(field) ||
+          !equality.equals(a.payload[field], b.payload[field])) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool _sameReminderField(AcademicRecord a, AcademicRecord b) =>
+      a.payload.containsKey('reminderMinutes') ==
+          b.payload.containsKey('reminderMinutes') &&
+      a.payload['reminderMinutes'] == b.payload['reminderMinutes'];
 
   @override
   Future<void> setTuitionReminder(
