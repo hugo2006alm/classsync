@@ -77,6 +77,10 @@ provider content are not fully translated yet. See [localization](docs/localizat
   the system tray; open the tray icon or shortcut to show the window. Both
   choices belong to this PC and are not synced to other devices. Existing
   installations keep their hidden-at-login behavior.
+  The tray's **Pause/Resume automation** action applies only to the displayed
+  completed workspace. If its automation flag or relevant workspace settings
+  no longer match at click time, the menu refreshes without overwriting newer
+  preferences. Local academic workspaces keep their academic refresh control.
 - Android WorkManager background sync and user-controlled notifications.
 - In-app update alerts on Windows and Android. ClassSync checks the latest
   published GitHub release at launch, downloads the matching installer or APK,

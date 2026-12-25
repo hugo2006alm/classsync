@@ -12,6 +12,7 @@ import '../../core/database/classsync_database.dart';
 import '../../core/providers.dart';
 import '../../domain/settings/app_settings.dart';
 import '../../domain/sync/sync_models.dart';
+import 'desktop_automation_menu_action.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -29,7 +30,7 @@ class DesktopAutomationService with WindowListener {
   StreamSubscription<AppSettings>? _settingsSubscription;
   Timer? _timer;
   List<SyncJob> _jobs = const [];
-  AppSettings _settings = AppSettings.defaults;
+  int _menuUpdate = 0;
   TrayIcon? _trayIcon;
   Image? _trayIconImage;
   ListenerId? _trayListenerId;
@@ -72,7 +73,6 @@ class DesktopAutomationService with WindowListener {
       _updateMenu();
     });
     _settingsSubscription = _database.watchSettings().listen((settings) {
-      _settings = settings;
       _configureAutostart(settings);
       _configureTimer(settings);
       _updateMenu();
@@ -104,11 +104,19 @@ class DesktopAutomationService with WindowListener {
   Future<void> _updateMenu() async {
     final trayIcon = _trayIcon;
     if (trayIcon == null) return;
+    final update = ++_menuUpdate;
     final pending = _jobs.where((job) => !job.status.isTerminal).length;
     final lastSync = await _database.readCursor('sync_run_completed');
     final lastLabel = lastSync == null
         ? 'Last sync: never'
         : 'Last sync: ${lastSync.toLocal().hour.toString().padLeft(2, '0')}:${lastSync.toLocal().minute.toString().padLeft(2, '0')}';
+    final automation = await DesktopAutomationMenuAction.load(
+      _database,
+      _updateMenu,
+    );
+    // A slower, older rebuild must not replace the menu after a newer one,
+    // or attach a menu to a tray that has been disposed.
+    if (update != _menuUpdate || !identical(trayIcon, _trayIcon)) return;
     final menu = Menu.create();
     if (menu == null) return;
 
@@ -138,12 +146,9 @@ class DesktopAutomationService with WindowListener {
       },
     );
     addItem(
-      _settings.automaticSync ? 'Pause automation' : 'Resume automation',
-      onClick: () {
-        _database.saveSettings(
-          _settings.copyWith(automaticSync: !_settings.automaticSync),
-        );
-      },
+      automation.label,
+      enabled: automation.enabled,
+      onClick: automation.enabled ? () => unawaited(automation.invoke()) : null,
     );
     menu.addSeparator();
     addItem(lastLabel, enabled: false);
