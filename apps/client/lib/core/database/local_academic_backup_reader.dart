@@ -5,7 +5,36 @@ import 'package:drift/drift.dart';
 import '../../domain/academic/academic_hub_models.dart';
 import '../../domain/academic/local_academic_backup_payload.dart';
 import '../../domain/academic/local_academic_backup_projection.dart';
+import '../../domain/academic/local_academic_restore_comparison.dart';
+import '../../domain/academic/local_academic_restore_decisions.dart';
 import 'classsync_database.dart';
+
+/// Cache inventory observed with the portable target in a single SQLite read
+/// transaction. Blocked identities are solely a subset of the supplied incoming
+/// identities, not identifiers or content copied from excluded rows.
+///
+/// This is not ownership, admission, subject resolution, history/collision
+/// clearance outside the cache, storage capacity proof, or a permit to restore.
+/// It must be re-read under the eventual actual write boundary.
+final class LocalAcademicRestoreTargetInventory {
+  LocalAcademicRestoreTargetInventory._({
+    required this.target,
+    required Set<LocalAcademicRestoreIdentity> blockedIdentities,
+  }) : blockedIdentities = Set.unmodifiable(blockedIdentities);
+
+  final LocalAcademicBackupProjection target;
+  final Set<LocalAcademicRestoreIdentity> blockedIdentities;
+
+  /// Remaining count headroom within the existing portable and raw snapshot
+  /// row limits. This is not a byte, disk or actual workspace storage quota.
+  int get availableAdditionSlots {
+    final portable =
+        LocalAcademicBackupPayload.maxRecords - target.includedRecords;
+    final supplied =
+        LocalAcademicBackupProjection.maxSuppliedRows - target.suppliedRows;
+    return portable < supplied ? portable : supplied;
+  }
+}
 
 /// Dormant, read-only snapshot adapter. A consistent raw classification is not
 /// proof of a user's ownership or permission to export a real workspace.
@@ -30,9 +59,26 @@ final class LocalAcademicBackupReader {
   // Keep parameter batches below the older SQLite variable limits.
   static const _batchSize = 200;
 
-  Future<LocalAcademicBackupProjection> readSnapshot() async {
+  Future<LocalAcademicBackupProjection> readSnapshot() =>
+      _readVerified(_readSnapshot);
+
+  /// Inspect only the canonical cache keys of validated incoming records.
+  /// Excluded provider/derived/manual records are still not projected, and
+  /// their IDs, titles, payloads, and history are never read for occupancy.
+  Future<LocalAcademicRestoreTargetInventory> readRestoreTargetInventory(
+    LocalAcademicBackupPayload incoming,
+  ) => _readVerified(() async {
+    final target = await _readSnapshot();
+    final blocked = await _inspectIncomingKeys(target.payload, incoming);
+    return LocalAcademicRestoreTargetInventory._(
+      target: target,
+      blockedIdentities: blocked,
+    );
+  });
+
+  Future<T> _readVerified<T>(Future<T> Function() read) async {
     try {
-      return await _database.transaction(_readSnapshot);
+      return await _database.transaction(read);
     } on _ReadRefusal catch (error) {
       throw FormatException(error.message);
     } catch (_) {
@@ -195,6 +241,92 @@ final class LocalAcademicBackupReader {
       excludedOtherManualRows: otherManual,
     );
   }
+
+  Future<Set<LocalAcademicRestoreIdentity>> _inspectIncomingKeys(
+    LocalAcademicBackupPayload target,
+    LocalAcademicBackupPayload incoming,
+  ) async {
+    final targetKeys = {
+      for (final item in _portableCandidates(target)) item.identity,
+    };
+    final candidates = _portableCandidates(incoming);
+    final blocked = <LocalAcademicRestoreIdentity>{};
+    for (var start = 0; start < candidates.length; start += _batchSize) {
+      final end = start + _batchSize;
+      final batch = candidates.sublist(
+        start,
+        end > candidates.length ? candidates.length : end,
+      );
+      // The CTE binds only incoming identity data, within 800 variables per
+      // batch. The primary key is matched regardless of the stored source.
+      // Even a raw BLOB alias of the exact key is an ambiguous occupied key,
+      // not a free namespace. Return only ordinals and classification codes;
+      // excluded row contents and raw identifiers never leave SQLite.
+      final rows = await _select(
+        '''
+        WITH incoming_keys(slot, expected_key, expected_kind, expected_id) AS (
+          VALUES ${List.filled(batch.length, '(?, ?, ?, ?)').join(', ')}
+        )
+        SELECT c.slot,
+          CASE
+            WHEN r.record_key IS NULL THEN 0
+            WHEN typeof(r.record_key) = 'text'
+              AND typeof(r.source) = 'text' AND r.source = 'manual'
+              AND typeof(r.kind) = 'text' AND r.kind = c.expected_kind
+              AND typeof(r.external_id) = 'text' AND r.external_id = c.expected_id
+              THEN 1
+            ELSE 2
+          END AS occupancy
+        FROM incoming_keys AS c
+        LEFT JOIN academic_cache_records AS r
+          ON r.record_key = c.expected_key OR r.record_key = CAST(c.expected_key AS BLOB)
+        LIMIT ${batch.length + 1}
+        ''',
+        [
+          for (var index = 0; index < batch.length; index++) ...[
+            Variable<int>(index),
+            Variable<String>(batch[index].key),
+            Variable<String>(batch[index].kind.name),
+            Variable<String>(batch[index].id),
+          ],
+        ],
+      );
+      if (rows.length != batch.length) {
+        throw const _ReadRefusal('Ambiguous local restore key inventory.');
+      }
+      final seen = <int>{};
+      for (final row in rows) {
+        final slot = row.read<int>('slot');
+        final occupancy = row.read<int>('occupancy');
+        if (slot < 0 ||
+            slot >= batch.length ||
+            !seen.add(slot) ||
+            occupancy < 0 ||
+            occupancy > 2) {
+          throw const _ReadRefusal('Invalid local restore key inventory.');
+        }
+        final identity = batch[slot].identity;
+        // A portable row present in the projection must be exactly the
+        // physical manual record with that key, and vice versa.
+        if (targetKeys.contains(identity) != (occupancy == 1)) {
+          throw const _ReadRefusal('Inconsistent local restore key inventory.');
+        }
+        if (occupancy == 2) blocked.add(identity);
+      }
+    }
+    return blocked;
+  }
+
+  static List<_Candidate> _portableCandidates(
+    LocalAcademicBackupPayload payload,
+  ) => [
+    for (final item in payload.manualEvaluations)
+      _Candidate(AcademicRecordKind.evaluation, item.id),
+    for (final item in payload.manualGrades)
+      _Candidate(AcademicRecordKind.grade, item.id),
+    for (final item in payload.localTasks)
+      _Candidate(AcademicRecordKind.lectureTask, item.id),
+  ];
 
   Future<void> _verifyDerived(List<_Candidate> candidates) async {
     for (final batch in _batches(candidates)) {
@@ -395,6 +527,15 @@ final class _Candidate {
   final AcademicRecordKind kind;
   final String id;
   String get key => AcademicRecord.keyFor(AcademicSource.manual, kind, id);
+  LocalAcademicRestoreIdentity get identity => (
+    switch (kind) {
+      AcademicRecordKind.evaluation => LocalAcademicRestoreKind.evaluation,
+      AcademicRecordKind.grade => LocalAcademicRestoreKind.grade,
+      AcademicRecordKind.lectureTask => LocalAcademicRestoreKind.task,
+      _ => throw const _ReadRefusal('Invalid local restore candidate kind.'),
+    },
+    id,
+  );
 }
 
 final class _ReadRefusal implements Exception {
