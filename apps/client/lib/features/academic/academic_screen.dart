@@ -2595,7 +2595,7 @@ class _EvaluationSection extends ConsumerWidget {
                         ? null
                         : (minutes) {
                             final source = events[index].provenance.first;
-                            final record =
+                            final displayRecord =
                                 eventRecords
                                     .where(
                                       (item) =>
@@ -2611,7 +2611,22 @@ class _EvaluationSection extends ConsumerWidget {
                                           item.externalId == source.externalId,
                                     )
                                     .firstOrNull;
-                            if (record != null) {
+                            // Coalescing builds a display-only evaluation. The
+                            // mutation carries the physically persisted row
+                            // from this same displayed snapshot, not invented
+                            // payload/title/end values from another alias.
+                            final record = records
+                                .where(
+                                  (item) =>
+                                      item.key == displayRecord?.key &&
+                                      item.kind ==
+                                          AcademicRecordKind.evaluation &&
+                                      item.source == displayRecord?.source &&
+                                      item.externalId ==
+                                          displayRecord?.externalId,
+                                )
+                                .firstOrNull;
+                            if (record != null && context.mounted) {
                               final actions = ref.read(
                                 academicHubActionsProvider,
                               );
@@ -2623,29 +2638,35 @@ class _EvaluationSection extends ConsumerWidget {
                                   .toSet();
                               // A pre-upgrade cache may still hold both physical rows. Keep
                               // only the canonical reminder active, including when switching it off.
-                              unawaited(() async {
-                                if (record.source == AcademicSource.portal &&
-                                    ids.length > 1) {
-                                  for (final old in records.where(
-                                    (item) =>
-                                        item.source == AcademicSource.portal &&
-                                        item.kind ==
-                                            AcademicRecordKind.evaluation &&
-                                        item.key != record.key &&
-                                        ids.contains(item.externalId) &&
-                                        item.payload['reminderMinutes'] != null,
-                                  )) {
-                                    await actions.setEvaluationReminder(
-                                      old,
-                                      null,
-                                    );
+                              unawaited(
+                                _runEvaluationReminderAction(context, () async {
+                                  // A stale primary must refuse before any
+                                  // secondary reminder is cleared.
+                                  await actions.setEvaluationReminder(
+                                    record,
+                                    minutes,
+                                  );
+                                  if (record.source == AcademicSource.portal &&
+                                      ids.length > 1) {
+                                    for (final old in records.where(
+                                      (item) =>
+                                          item.source ==
+                                              AcademicSource.portal &&
+                                          item.kind ==
+                                              AcademicRecordKind.evaluation &&
+                                          item.key != record.key &&
+                                          ids.contains(item.externalId) &&
+                                          item.payload['reminderMinutes'] !=
+                                              null,
+                                    )) {
+                                      await actions.setEvaluationReminder(
+                                        old,
+                                        null,
+                                      );
+                                    }
                                   }
-                                }
-                                await actions.setEvaluationReminder(
-                                  record,
-                                  minutes,
-                                );
-                              }());
+                                }),
+                              );
                             }
                           },
                   ),
@@ -2717,10 +2738,23 @@ class _EvaluationSection extends ConsumerWidget {
             ),
             FilledButton(
               onPressed: () async {
-                await ref
-                    .read(academicHubActionsProvider)
-                    .setEvaluationTypeReminder(type, minutes);
-                if (dialogContext.mounted) Navigator.pop(dialogContext);
+                try {
+                  await ref
+                      .read(academicHubActionsProvider)
+                      .setEvaluationTypeReminder(type, minutes);
+                  if (dialogContext.mounted) Navigator.pop(dialogContext);
+                } catch (_) {
+                  if (dialogContext.mounted) Navigator.pop(dialogContext);
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          context.l10n.evaluationReminderDefaultsPartial,
+                        ),
+                      ),
+                    );
+                  }
+                }
               },
               child: const Text('Apply'),
             ),
@@ -2998,6 +3032,68 @@ String _displayEvaluationType(BuildContext context, EvaluationEvent event) {
   };
 }
 
+Future<void> _runEvaluationReminderAction(
+  BuildContext context,
+  Future<void> Function() action,
+) async {
+  try {
+    await action();
+  } catch (error) {
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          error is AcademicActionFailure
+              ? context.l10n.evaluationReminderChangedReopen
+              : context.l10n.evaluationReminderSaveFailed,
+        ),
+      ),
+    );
+  }
+}
+
+/// PopupMenuButton's onSelected can otherwise come from a newer widget build
+/// after the menu opened. Preserve the actual reviewed action for that menu.
+class _EvaluationReminderMenu extends StatefulWidget {
+  const _EvaluationReminderMenu({
+    required this.active,
+    required this.onReminder,
+  });
+  final bool active;
+  final ValueChanged<int?> onReminder;
+
+  @override
+  State<_EvaluationReminderMenu> createState() =>
+      _EvaluationReminderMenuState();
+}
+
+class _EvaluationReminderMenuState extends State<_EvaluationReminderMenu> {
+  ValueChanged<int?>? _openedAction;
+
+  @override
+  Widget build(BuildContext context) => PopupMenuButton<int>(
+    tooltip: 'Reminder',
+    icon: Icon(
+      widget.active
+          ? Icons.notifications_active_outlined
+          : Icons.notifications_none_rounded,
+    ),
+    onOpened: () => _openedAction = widget.onReminder,
+    onCanceled: () => _openedAction = null,
+    onSelected: (value) {
+      final action = _openedAction;
+      _openedAction = null;
+      action?.call(value < 0 ? null : value);
+    },
+    itemBuilder: (context) => const [
+      PopupMenuItem(value: 60, child: Text('1 hour before')),
+      PopupMenuItem(value: 1440, child: Text('1 day before')),
+      PopupMenuItem(value: 10080, child: Text('1 week before')),
+      PopupMenuItem(value: -1, child: Text('Off')),
+    ],
+  );
+}
+
 class _EvaluationTile extends StatelessWidget {
   const _EvaluationTile({
     required this.event,
@@ -3146,20 +3242,9 @@ class _EvaluationTile extends StatelessWidget {
       },
       trailing: onReminder == null
           ? null
-          : PopupMenuButton<int>(
-              tooltip: 'Reminder',
-              icon: Icon(
-                event.reminderMinutes == null
-                    ? Icons.notifications_none_rounded
-                    : Icons.notifications_active_rounded,
-              ),
-              onSelected: (value) => onReminder!(value < 0 ? null : value),
-              itemBuilder: (context) => const [
-                PopupMenuItem(value: 60, child: Text('1 hour before')),
-                PopupMenuItem(value: 1440, child: Text('1 day before')),
-                PopupMenuItem(value: 10080, child: Text('1 week before')),
-                PopupMenuItem(value: -1, child: Text('Off')),
-              ],
+          : _EvaluationReminderMenu(
+              active: event.reminderMinutes != null,
+              onReminder: onReminder!,
             ),
     );
   }

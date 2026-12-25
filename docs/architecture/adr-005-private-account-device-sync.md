@@ -328,3 +328,24 @@ suggestion cannot keep unreviewed changed content. Canonical local-only task edi
 account sync, even after pairing. A committed derived-task edit retains the
 existing sync callback. This is not a new account ownership check or a
 cross-isolate/remote conflict protocol.
+
+### Legacy evaluation reminder edit and effect ordering
+
+The existing reminder choice mutates only `reminderMinutes` of the persisted
+physical evaluation. Its in-memory presentation epoch is bound to the exact
+physical row in the same SQLite read/watch snapshot, never to a reconstructed
+copy. Verify this account epoch, displayed identity, raw appointment fields,
+indexed start/end and prior reminder value in one guarded transaction.
+Portal coalesced aliases can have different physical/display labels and end
+representations; do not normalize them into a new row. Preserve unrelated
+registration and provider metadata and the existing manual checkpoint guard.
+The permission request follows the durable choice outside the guard. Before
+cancel/schedule, recheck the account epoch, exact current appointment and
+reminder intent under the guard. A temporary ticket per database instance
+and row prevents superseded in-process choices (including the same final
+value) from replaying native effects; it is not a durable generation or a
+cross-process guarantee. Disposed or superseded effects return a typed
+non-success, so an old coalesced UI action cannot continue to clear a successor
+account's aliases. Every alias independently checks its original presentation
+epoch. Disposed or refused actions cannot override a newer ticket. No account enrollment, recovery activation, scheduler identity/schema
+migration, or provider change is implied.
