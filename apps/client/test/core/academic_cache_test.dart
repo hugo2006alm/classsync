@@ -149,6 +149,22 @@ void main() {
         NativeDatabase.memory(
           setup: (raw) {
             raw.execute('PRAGMA user_version = 4');
+            // Schema v4 already contained sync_cursors (39ed9759b282).
+            // Keep the historical table in this minimal migration fixture;
+            // the academic presentation read now observes its owner epoch.
+            raw.execute('''
+CREATE TABLE sync_cursors (
+  source TEXT NOT NULL PRIMARY KEY,
+  cursor_at INTEGER NOT NULL
+)
+''');
+            raw.execute(
+              'INSERT INTO sync_cursors (source, cursor_at) VALUES (?, ?)',
+              [
+                'synthetic-v4-cursor',
+                DateTime.utc(2026, 1, 1).millisecondsSinceEpoch ~/ 1000,
+              ],
+            );
             raw.execute('''
 CREATE TABLE settings_records (
   id INTEGER NOT NULL DEFAULT 1 PRIMARY KEY,
@@ -183,6 +199,19 @@ CREATE TABLE settings_records (
       expect(await legacy.readAcademicRecords(), isEmpty);
       expect((await legacy.readSettings()).pollingMinutes, greaterThan(0));
       expect((await legacy.readSettings()).displayName, isEmpty);
+      expect(
+        (await legacy.readCursor('synthetic-v4-cursor'))?.toUtc(),
+        DateTime.utc(2026, 1, 1),
+      );
+      expect(await legacy.readCursor('account_epoch_academic'), isNull);
+      await legacy.upsertAcademicRecord(_evaluation(room: 'B301'));
+      final presented = (await legacy.readAcademicRecords()).single;
+      expect(legacy.evaluationReminderPresentationEpoch(presented), 0);
+      expect(
+        legacy.evaluationReminderPresentationEpoch(presented.copyWith()),
+        isNull,
+      );
+      expect(await legacy.readCursor('account_epoch_academic'), isNull);
       await legacy.close();
     },
   );
