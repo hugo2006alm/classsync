@@ -239,6 +239,32 @@ class AcademicSyncCheckpoint {
             remoteFingerprint;
 }
 
+/// The persisted values relevant to the specific displayed tray action.
+/// Not a general account identity or authorization; credential-only changes
+/// that do not alter any of these database markers are outside this scope.
+typedef _DesktopAutomationScope = ({
+  bool automaticSync,
+  bool academicIntegrationsEnabled,
+  String? relay,
+  String? subjects,
+  String? summaries,
+  String? checkpointOwner,
+  int? academicEpoch,
+});
+
+/// Opaque, database-bound, single-use intent for the displayed Pause/Resume.
+/// Only the displayed flag is exposed, never the integration or owner markers.
+final class DesktopAutomationIntent {
+  DesktopAutomationIntent._(this._database, this._scope, this._generation);
+
+  final ClassSyncDatabase _database;
+  final _DesktopAutomationScope _scope;
+  final Object _generation;
+  bool _used = false;
+
+  bool get automaticSync => _scope.automaticSync;
+}
+
 @DriftDatabase(
   tables: [
     CachedSubjects,
@@ -256,6 +282,12 @@ class AcademicSyncCheckpoint {
 class ClassSyncDatabase extends _$ClassSyncDatabase {
   ClassSyncDatabase([QueryExecutor? executor])
     : super(executor ?? driftDatabase(name: 'classsync'));
+
+  // Same-instance tray generation only. No persisted revision or authority:
+  // external same-value ABA and credential-only transitions remain outside
+  // this fence. Ordinary unrelated preference saves do not invalidate it.
+  Object _desktopAutomationGeneration = Object();
+  bool _desktopAutomationApplying = false;
 
   @override
   int get schemaVersion => 13;
@@ -729,6 +761,171 @@ class ClassSyncDatabase extends _$ClassSyncDatabase {
       settingsRecords,
     )..where((row) => row.id.equals(1))).getSingleOrNull();
     return row == null ? AppSettings.defaults : _settingsFromRow(row);
+  }
+
+  bool get _desktopAutomationAtTopLevel {
+    // Drift 2.36 resolves a different engine inside a transaction/exclusive
+    // callback. A nested savepoint is not a committed view or durable write.
+    // ignore: invalid_use_of_internal_member
+    return identical(resolvedEngine, this);
+  }
+
+  /// Capture the displayed flag and relevant eligibility/identity values from
+  /// one physical SQLite snapshot. Do not synthesize defaults for an empty
+  /// profile or normalize raw mappings and markers before comparing them.
+  Future<DesktopAutomationIntent?> readDesktopAutomationIntent() async {
+    if (!_desktopAutomationAtTopLevel || _desktopAutomationApplying) {
+      return null;
+    }
+    final generation = _desktopAutomationGeneration;
+    final scope = await _readDesktopAutomationScope();
+    if (scope == null ||
+        _desktopAutomationApplying ||
+        !identical(generation, _desktopAutomationGeneration)) {
+      return null;
+    }
+    return DesktopAutomationIntent._(this, scope, generation);
+  }
+
+  /// Apply the explicit inverse of the *displayed* flag, not a toggle of
+  /// whichever state happens to be current. Compare and patch in one SQLite
+  /// transaction; the existing settings stream observes the one-column update.
+  Future<bool> applyDesktopAutomationIntent(
+    DesktopAutomationIntent intent,
+  ) async {
+    if (!_desktopAutomationAtTopLevel ||
+        !identical(intent._database, this) ||
+        intent._used) {
+      return false;
+    }
+    intent._used = true;
+    if (_desktopAutomationApplying ||
+        !identical(intent._generation, _desktopAutomationGeneration)) {
+      return false;
+    }
+    // Serialize only tray intents in this DB instance. Advance generation
+    // *after* a successful transaction, preventing an old untouched action
+    // from becoming valid again after two earlier accepted tray toggles.
+    _desktopAutomationApplying = true;
+    try {
+      final applied = await transaction(() async {
+        final current = await _readDesktopAutomationScope();
+        if (current != intent._scope) return false;
+        final updated =
+            await (update(
+              settingsRecords,
+            )..where((row) => row.id.equals(1))).write(
+              SettingsRecordsCompanion(
+                automaticSync: Value(!intent.automaticSync),
+              ),
+            );
+        return updated == 1;
+      });
+      if (applied) _desktopAutomationGeneration = Object();
+      return applied;
+    } finally {
+      _desktopAutomationApplying = false;
+    }
+  }
+
+  Future<_DesktopAutomationScope?> _readDesktopAutomationScope() async {
+    // All values are read in one SELECT. Exact types and bounded singleton
+    // counts reject malformed or ambiguous rows. The account epoch denotes
+    // an academic-source change, not the credential-store account identity.
+    // The optional checkpoint marker is only a persisted ownership hint.
+    final row = await customSelect(
+      '''
+      SELECT s.automatic_sync, s.academic_integrations_enabled,
+        CASE WHEN s.relay_base_url IS NOT NULL
+          THEN hex(s.relay_base_url) END AS relay,
+        CASE WHEN s.notion_subjects_data_source_id IS NOT NULL
+          THEN hex(s.notion_subjects_data_source_id) END AS subjects,
+        CASE WHEN s.notion_summaries_data_source_id IS NOT NULL
+          THEN hex(s.notion_summaries_data_source_id) END AS summaries,
+        CASE WHEN c.id IS NOT NULL
+          THEN hex(c.owner_account_id) END AS checkpoint_owner,
+        e.cursor_at AS academic_epoch
+      FROM settings_records s
+      LEFT JOIN academic_snapshot_checkpoints c ON c.id = 1
+      LEFT JOIN sync_cursors e ON e.source = 'account_epoch_academic'
+      WHERE s.id = 1
+        AND (SELECT count(*) FROM (SELECT id FROM settings_records LIMIT 2)) = 1
+        AND typeof(s.setup_complete) = 'integer' AND s.setup_complete = 1
+        AND typeof(s.automatic_sync) = 'integer' AND s.automatic_sync IN (0, 1)
+        AND typeof(s.academic_integrations_enabled) = 'integer'
+        AND s.academic_integrations_enabled IN (0, 1)
+        AND typeof(s.relay_base_url) IN ('null', 'text')
+        AND typeof(s.notion_subjects_data_source_id) IN ('null', 'text')
+        AND typeof(s.notion_summaries_data_source_id) IN ('null', 'text')
+        AND (SELECT count(*) FROM
+          (SELECT id FROM academic_snapshot_checkpoints LIMIT 2))
+          = CASE WHEN c.id IS NULL THEN 0 ELSE 1 END
+        AND (c.id IS NULL OR typeof(c.owner_account_id) = 'text')
+        AND NOT EXISTS(SELECT 1 FROM sync_cursors
+          WHERE source = CAST('account_epoch_academic' AS BLOB))
+        AND (e.source IS NULL OR (typeof(e.cursor_at) = 'integer'
+          AND e.cursor_at BETWEEN 0 AND 8640000000000))
+      ''',
+      readsFrom: {settingsRecords, academicSnapshotCheckpoints, syncCursors},
+    ).getSingleOrNull();
+    if (row == null) return null;
+    final relay = row.readNullable<String>('relay');
+    final subjects = row.readNullable<String>('subjects');
+    final summaries = row.readNullable<String>('summaries');
+    final owner = row.readNullable<String>('checkpoint_owner');
+    final academic = row.read<int>('academic_integrations_enabled') == 1;
+    try {
+      // Validate eligibility using the same two completed modes as AppSettings.
+      // Keep original hex values for comparison, including exact UTF-8 bytes.
+      final relayText = _desktopAutomationText(relay)?.trim();
+      final subjectsText = _desktopAutomationText(subjects)?.trim();
+      final summariesText = _desktopAutomationText(summaries)?.trim();
+      final ownerText = _desktopAutomationText(owner);
+      if (ownerText != null) {
+        AcademicSnapshot.empty(ownerText);
+      }
+      final local =
+          academic && relay == null && subjects == null && summaries == null;
+      if (!local &&
+          ((subjectsText?.isEmpty ?? true) ||
+              (summariesText?.isEmpty ?? true))) {
+        return null;
+      }
+      if (relayText != null && relayText.isNotEmpty) {
+        final uri = Uri.tryParse(relayText);
+        if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) {
+          return null;
+        }
+      }
+    } on FormatException {
+      return null;
+    }
+    return (
+      automaticSync: row.read<int>('automatic_sync') == 1,
+      academicIntegrationsEnabled: academic,
+      relay: relay,
+      subjects: subjects,
+      summaries: summaries,
+      checkpointOwner: owner,
+      academicEpoch: row.readNullable<int>('academic_epoch'),
+    );
+  }
+
+  static String? _desktopAutomationText(String? hex) {
+    if (hex == null) return null;
+    // The prefix prevents the UTF-8 decoder from consuming a leading BOM.
+    // Invalid UTF-8, BOM and NUL are not valid integration/owner identifiers.
+    final value = utf8
+        .decode([
+          0x61,
+          for (var index = 0; index < hex.length; index += 2)
+            int.parse(hex.substring(index, index + 2), radix: 16),
+        ])
+        .substring(1);
+    if (value.contains('\uFEFF') || value.contains('\u0000')) {
+      throw const FormatException('Invalid automation scope.');
+    }
+    return value;
   }
 
   Future<void> saveSettings(AppSettings settings) {
