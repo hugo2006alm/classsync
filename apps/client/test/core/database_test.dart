@@ -66,6 +66,7 @@ void main() {
         await upgraded.customStatement(
           'DROP TABLE academic_snapshot_checkpoints',
         );
+        await upgraded.customStatement('DROP TABLE local_academic_transitions');
         await upgraded.customStatement('PRAGMA user_version = 8');
         await upgraded.close();
         upgraded = ClassSyncDatabase(NativeDatabase(file));
@@ -122,6 +123,7 @@ void main() {
           'ALTER TABLE sync_jobs DROP COLUMN summary_replacement_json',
         );
         await db.customStatement('DROP TABLE academic_snapshot_checkpoints');
+        await db.customStatement('DROP TABLE local_academic_transitions');
         await db.customStatement('PRAGMA user_version=9');
         await db.close();
         db = ClassSyncDatabase(NativeDatabase(file));
@@ -174,6 +176,7 @@ void main() {
           'ALTER TABLE sync_jobs DROP COLUMN publication_attempt_source',
         );
         await db.customStatement('DROP TABLE academic_snapshot_checkpoints');
+        await db.customStatement('DROP TABLE local_academic_transitions');
         await db.customStatement('PRAGMA user_version=10');
         await db.close();
         db = ClassSyncDatabase(NativeDatabase(file));
