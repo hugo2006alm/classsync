@@ -142,6 +142,7 @@
   "dismissAction": "Dismiss",
   "enterTaskTitle": "Enter a task title.",
   "taskSaveFailed": "Could not save this task.",
+  "taskChangedReopen": "This task has changed. Close and reopen it before editing.",
   "editLocalTask": "Edit local task",
   "reviewLectureTask": "Review lecture task",
   "detailsLabel": "Details",

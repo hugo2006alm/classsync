@@ -7,6 +7,7 @@ import '../../domain/academic/academic_hub_models.dart';
 import '../../domain/academic/academic_hub_actions.dart';
 import '../../domain/academic/manual_grade_validation.dart';
 import '../../domain/academic/academic_models.dart';
+import '../../domain/academic/local_academic_backup_payload.dart';
 import '../../domain/academic/portal_record_validation.dart';
 import '../database/classsync_database.dart';
 import 'academic_account_guard.dart';
@@ -1973,44 +1974,228 @@ class AcademicSyncService implements AcademicHubActions {
     LectureTaskStatus? status,
     bool confirm = false,
   }) async {
-    final now = DateTime.now().toUtc();
-    final task = LectureTask.fromJson(record.payload).copyWith(
-      title: title,
-      description: description,
-      dueAt: dueAt,
-      clearDueAt: clearDueAt,
-      status: status,
+    final deadlineRequested = dueAt != null || clearDueAt;
+    final contentRequested =
+        title != null || description != null || deadlineRequested;
+    if (!contentRequested && status == null && !confirm) return;
+
+    final synchronize = await AcademicAccountGuard.exclusive(
+      () => _database.transaction(() async {
+        final localOnly = _taskEditScope(record);
+        AcademicRecord? current;
+        try {
+          current = await _database.readAcademicRecordWithIdentity(
+            record.key,
+            source: AcademicSource.manual,
+            kind: AcademicRecordKind.lectureTask,
+          );
+        } on FormatException {
+          throw _staleTaskEdit;
+        } on TypeError {
+          throw _staleTaskEdit;
+        }
+        if (current == null ||
+            current.externalId != record.externalId ||
+            _taskEditScope(current) != localOnly ||
+            current.payload['sourceLectureId'] !=
+                record.payload['sourceLectureId']) {
+          throw _staleTaskEdit;
+        }
+
+        final shown = record.payload;
+        final latest = current.payload;
+        bool sameField(String key) =>
+            shown.containsKey(key) == latest.containsKey(key) &&
+            shown[key] == latest[key];
+        final sameIndexedDeadline =
+            record.startsAt?.microsecondsSinceEpoch ==
+            current.startsAt?.microsecondsSinceEpoch;
+        // A displayed suggestion becoming kept is a review of its contents,
+        // not permission to accept changed evidence in the meantime.
+        final acceptingSuggestion =
+            !localOnly &&
+            contentRequested &&
+            (!_taskWasKept(record) || !_taskWasKept(current));
+        if ((confirm || acceptingSuggestion) &&
+            (record.fingerprint != current.fingerprint ||
+                !sameIndexedDeadline)) {
+          throw _staleTaskEdit;
+        }
+        // Freshness timestamps are second-resolution in Drift. Compare only
+        // edited fields (and their actual deadline index / status marker)
+        // against the displayed revision, not the timestamp or whole payload.
+        if ((title != null && !sameField('title')) ||
+            (description != null && !sameField('description')) ||
+            (deadlineRequested &&
+                (!sameField('dueAt') || !sameIndexedDeadline)) ||
+            (status != null &&
+                (!sameField('status') || !sameField('statusUpdatedAt')))) {
+          throw _staleTaskEdit;
+        }
+
+        final payload = <String, dynamic>{...latest};
+        var startsAt = current.startsAt;
+        var contentChanged = false;
+        if (title != null && title != latest['title']) {
+          payload['title'] = title;
+          contentChanged = true;
+        }
+        if (description != null && description != latest['description']) {
+          payload['description'] = description;
+          contentChanged = true;
+        }
+        if (deadlineRequested) {
+          final requested = clearDueAt ? null : dueAt;
+          final raw = requested?.toIso8601String();
+          if (raw != latest['dueAt']) {
+            startsAt = requested;
+            payload['dueAt'] = raw;
+            contentChanged = true;
+          }
+        }
+        final now = DateTime.now().toUtc();
+        final statusChanged = status != null && status.name != latest['status'];
+        if (statusChanged) {
+          payload['status'] = status.name;
+          payload['statusUpdatedAt'] = now.toIso8601String();
+        }
+        final kept = _taskWasKept(current);
+        final accepted =
+            (contentChanged || ((confirm || contentRequested) && !kept)) &&
+            latest['userEdited'] != true;
+        if (accepted) payload['userEdited'] = true;
+        if (!contentChanged && !statusChanged && !accepted) return false;
+
+        // Patch the currently stored row. Retain all other fields, including
+        // unknown payload extensions, provider evidence and local bookkeeping.
+        await _database.upsertAcademicRecord(
+          AcademicRecord(
+            key: current.key,
+            source: current.source,
+            kind: current.kind,
+            externalId: current.externalId,
+            title: payload['title'] as String,
+            subjectId: current.subjectId,
+            startsAt: startsAt,
+            endsAt: current.endsAt,
+            payload: payload,
+            syncedAt: now,
+          ),
+        );
+        return !localOnly;
+      }),
     );
-    await _database.upsertAcademicRecord(
-      AcademicRecord(
-        key: record.key,
-        source: record.source,
-        kind: record.kind,
-        externalId: record.externalId,
-        title: task.title,
-        subjectId: task.subjectId,
-        startsAt: task.dueAt,
-        payload: {
-          ...task.toJson(),
-          if (status != null) 'statusUpdatedAt': now.toIso8601String(),
-          if (status == null && record.payload['statusUpdatedAt'] != null)
-            'statusUpdatedAt': record.payload['statusUpdatedAt'],
-          'userEdited':
-              record.payload['userEdited'] == true ||
-              confirm ||
-              title != null ||
-              description != null ||
-              dueAt != null ||
-              clearDueAt,
-        },
-        syncedAt: now,
-      ),
-    );
-    try {
-      await _synchronizeTasks?.call();
-    } catch (_) {
-      // The local action is durable; normal foreground/background sync retries it.
+    // The local-only task namespace remains private even after pairing.
+    // The existing derived-task callback runs only after a committed edit,
+    // outside the SQLite transaction and the in-process admission guard.
+    if (synchronize) {
+      try {
+        await _synchronizeTasks?.call();
+      } catch (_) {
+        // The local action is durable; normal foreground/background sync retries it.
+      }
     }
+  }
+
+  static const _staleTaskEdit = AcademicActionFailure(
+    'This task has changed. Close and reopen it before editing.',
+  );
+
+  bool _taskWasKept(AcademicRecord row) =>
+      row.payload['userEdited'] == true ||
+      row.payload['confirmedByUser'] == true;
+
+  /// Validate the raw task identity and indexes without normalizing malformed
+  /// local or derived scope through LectureTask.fromJson's display fallbacks.
+  /// Return whether this is the reserved canonical private task namespace.
+  bool _taskEditScope(AcademicRecord row) {
+    final payload = row.payload;
+    final id = row.externalId;
+    final lecture = payload['sourceLectureId'];
+    if (row.source != AcademicSource.manual ||
+        row.kind != AcademicRecordKind.lectureTask ||
+        id.isEmpty ||
+        id != id.trim() ||
+        row.key != AcademicRecord.keyFor(row.source, row.kind, id) ||
+        payload['id'] != id ||
+        lecture is! String ||
+        payload['title'] != row.title ||
+        payload['description'] is! String ||
+        payload['subjectId'] != row.subjectId ||
+        row.endsAt != null ||
+        !LectureTaskStatus.values.any(
+          (status) => status.name == payload['status'],
+        )) {
+      throw _staleTaskEdit;
+    }
+    final localOnly = id.toLowerCase().startsWith('local-task-');
+    if (localOnly) {
+      if (!LocalAcademicBackupPayload.isCanonicalLocalTaskIdentity(id) ||
+          lecture.isNotEmpty ||
+          row.subjectId != null ||
+          payload['sourceLectureTitle'] != '' ||
+          payload['supportingSegment'] != '' ||
+          payload['confidence'] != 'certain' ||
+          payload['timestampSeconds'] != null) {
+        throw _staleTaskEdit;
+      }
+    } else if (lecture.isEmpty || lecture != lecture.trim()) {
+      throw _staleTaskEdit;
+    }
+
+    if (!_taskDeadlineIndexMatches(payload['dueAt'], row.startsAt)) {
+      throw _staleTaskEdit;
+    }
+    final marker = payload['statusUpdatedAt'];
+    if (marker != null) {
+      final time = marker is String && marker.length <= 30
+          ? DateTime.tryParse(marker)
+          : null;
+      if (time == null || !time.isUtc || time.toIso8601String() != marker) {
+        throw _staleTaskEdit;
+      }
+    }
+    return localOnly;
+  }
+
+  /// Legacy pickers serialized a local wall clock without a timezone while
+  /// Drift indexed its actual instant. The original zone is not persisted.
+  /// Do not reinterpret a historical wall clock using the device's current
+  /// timezone or normalize it through a DST gap; validate its canonical
+  /// calendar spelling independently and keep the original pair unchanged.
+  bool _taskDeadlineIndexMatches(Object? raw, DateTime? index) {
+    if (raw == null) return index == null;
+    if (raw is! String || raw.length > 30 || index == null) return false;
+    final micros = index.microsecondsSinceEpoch;
+    if (micros % Duration.microsecondsPerSecond != 0) return false;
+    final indexedSecond = micros ~/ Duration.microsecondsPerSecond;
+
+    final utc = raw.endsWith('Z');
+    final wallAsUtc = utc ? raw : '${raw}Z';
+    final clock = DateTime.tryParse(wallAsUtc);
+    if (clock == null || !clock.isUtc || clock.toIso8601String() != wallAsUtc) {
+      return false;
+    }
+    // Drift stores epoch seconds by truncating integer milliseconds toward 0.
+    // UTC has a unique mapping. A floating local wall clock must be consistent
+    // with an actual whole-second civil offset of less than one day; historic
+    // offsets need not be whole hours/minutes. We do not infer a timezone.
+    final millis = clock.millisecondsSinceEpoch;
+    final approximateOffset =
+        millis ~/ Duration.millisecondsPerSecond - indexedSecond;
+    if (utc) return approximateOffset == 0;
+    // When the wall clock and instant straddle Unix epoch, truncation can
+    // differ by one second for fractional raw timestamps.
+    for (final adjustment in const [-1, 0, 1]) {
+      final offset = approximateOffset + adjustment;
+      if (offset.abs() < Duration.secondsPerDay &&
+          (millis - offset * Duration.millisecondsPerSecond) ~/
+                  Duration.millisecondsPerSecond ==
+              indexedSecond) {
+        return true;
+      }
+    }
+    return false;
   }
 
   @override

@@ -291,6 +291,10 @@ class AppLocalizationsPt extends AppLocalizations {
   String get taskSaveFailed => 'Não foi possível guardar esta tarefa.';
 
   @override
+  String get taskChangedReopen =>
+      'Esta tarefa foi alterada. Fecha e volta a abri-la antes de editar.';
+
+  @override
   String get editLocalTask => 'Editar tarefa local';
 
   @override

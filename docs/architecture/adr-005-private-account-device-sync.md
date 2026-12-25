@@ -313,3 +313,18 @@ it is not historical data or proof of ownership. This pure conversion is
 not an apply operation or a write permit. No runtime path calls it. A future
 transaction must recheck the selected values, eligible local ownership, review
 freshness, all destination collisions, and capacity before any write.
+
+### Legacy lecture task edit conflicts
+
+The task editor carries the displayed revision and sends only modified fields.
+A short local transaction re-reads the exact identity, checks the edited fields
+(and the deadline index and status marker), and preserves disjoint current
+changes and evidence. Canonical UTC deadlines must match the stored seconds
+index exactly. Older timezone-less deadlines retain both their canonical wall
+clock and compatible indexed instant across device timezone changes; the
+original timezone cannot be inferred. Deleted or inconsistent rows and
+conflicting edits require reopening the task; explicit acceptance of a
+suggestion cannot keep unreviewed changed content. Canonical local-only task edits do not initiate
+account sync, even after pairing. A committed derived-task edit retains the
+existing sync callback. This is not a new account ownership check or a
+cross-isolate/remote conflict protocol.
