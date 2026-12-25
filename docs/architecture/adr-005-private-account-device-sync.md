@@ -295,3 +295,21 @@ recovery. Synthetic SQLite contention and migration tests are not proof of
 atomic cross-store behavior, old-binary exclusion, native storage reliability
 or remote revocation. No actual user database migration has been performed
 as part of this engineering slice.
+
+### Dormant local backup row construction
+
+One already selected portable evaluation, grade, or local task can be
+converted into a canonical manual row without pairing or creating a writer.
+Evaluations and grades require an explicit unlinked choice; never bind a
+portable subject hint or fall back from an explicit target mapping. Keep
+manual identities, task status, nullable grade fields and the evaluation's
+reminder preference. Do not copy imported evidence, infer registration,
+mark a grade as official, or schedule a notification.
+
+The current Drift indexes store whole seconds. A selected date that would
+lose precision is refused, not rounded; its original portable value remains
+intact. The caller supplies a separate whole-second UTC bookkeeping time;
+it is not historical data or proof of ownership. This pure conversion is
+not an apply operation or a write permit. No runtime path calls it. A future
+transaction must recheck the selected values, eligible local ownership, review
+freshness, all destination collisions, and capacity before any write.
