@@ -6,6 +6,7 @@ import '../../core/integrations/relay/account_sync_client.dart';
 import '../../core/providers.dart';
 import '../../core/security/secure_credential_store.dart';
 import '../../domain/settings/app_settings.dart';
+import '../../l10n/classsync_localization.dart';
 
 class DeviceSyncSettings extends ConsumerStatefulWidget {
   const DeviceSyncSettings({required this.settings, super.key});
@@ -42,23 +43,26 @@ class _DeviceSyncSettingsState extends ConsumerState<DeviceSyncSettings> {
             Text(_message!, style: Theme.of(context).textTheme.bodyMedium),
           ],
           const SizedBox(height: 18),
-          const Card(
+          Card(
             child: Padding(
-              padding: EdgeInsets.all(20),
+              padding: const EdgeInsets.all(20),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('What follows you'),
-                  SizedBox(height: 8),
-                  Text(
-                    'Fireflies sources; Gemini and Notion keys; Notion mappings; Moodle token; Portal login; AI preferences; and lecture job status.',
-                  ),
-                  SizedBox(height: 14),
-                  Text('What stays on this device'),
-                  SizedBox(height: 8),
-                  Text(
-                    'Windows launch behavior, Android background behavior, notifications, cached transcripts, and full generated content.',
-                  ),
+                  Text(context.l10n.recoveryScopeFollowingTitle),
+                  const SizedBox(height: 8),
+                  Text(context.l10n.recoveryScopeSynced),
+                  const SizedBox(height: 14),
+                  Text(context.l10n.recoveryScopeLocalTitle),
+                  const SizedBox(height: 8),
+                  Text(context.l10n.recoveryScopeLocal),
+                  const SizedBox(height: 14),
+                  Text(context.l10n.recoveryScopeDataActionsTitle),
+                  const SizedBox(height: 8),
+                  Text(context.l10n.recoveryScopeDisconnect),
+                  const SizedBox(height: 8),
+                  Text(context.l10n.recoveryPurgeTitle),
+                  Text(context.l10n.recoveryPurgeHelp),
                 ],
               ),
             ),
@@ -72,13 +76,13 @@ class _DeviceSyncSettingsState extends ConsumerState<DeviceSyncSettings> {
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       Text(
-        'No ClassSync account',
+        context.l10n.recoveryAccountNoAccount,
         style: Theme.of(context).textTheme.titleLarge,
       ),
       const SizedBox(height: 8),
-      const Text(
-        'Join your existing account with its recovery code, or create one for your devices on a fresh profile. Each person should use a different local profile.',
-      ),
+      Text(context.l10n.recoveryAccountJoinHelp),
+      const SizedBox(height: 8),
+      Text(context.l10n.recoveryScopeWarning),
       const SizedBox(height: 18),
       Wrap(
         spacing: 10,
@@ -92,12 +96,12 @@ class _DeviceSyncSettingsState extends ConsumerState<DeviceSyncSettings> {
           OutlinedButton.icon(
             onPressed: _busy ? null : _join,
             icon: const Icon(Icons.devices_rounded),
-            label: const Text('Join with a code'),
+            label: Text(context.l10n.recoveryJoinWithCode),
           ),
           if (_partialDisconnectOwner != null)
             OutlinedButton(
               onPressed: _busy ? null : () => _disconnect(),
-              child: const Text('Retry local disconnect'),
+              child: Text(context.l10n.recoveryDisconnectRetry),
             ),
         ],
       ),
@@ -128,9 +132,9 @@ class _DeviceSyncSettingsState extends ConsumerState<DeviceSyncSettings> {
         ],
       ),
       const SizedBox(height: 16),
-      const Text(
-        'The relay stores encrypted snapshots. Keep the recovery code private: it can join another device and decrypt your keys.',
-      ),
+      Text(context.l10n.recoveryAccountConnectedHelp),
+      const SizedBox(height: 8),
+      Text(context.l10n.recoveryScopeWarning),
       const SizedBox(height: 16),
       Wrap(
         spacing: 10,
@@ -151,13 +155,13 @@ class _DeviceSyncSettingsState extends ConsumerState<DeviceSyncSettings> {
                 ? null
                 : () => _copy(account.recoveryCode, 'Recovery code copied.'),
             icon: const Icon(Icons.key_rounded),
-            label: const Text('Copy recovery code'),
+            label: Text(context.l10n.setupCopyRecoveryCode),
           ),
           TextButton(
             onPressed: _busy
                 ? null
                 : () => _disconnect(displayedAccount: account),
-            child: const Text('Disconnect this device'),
+            child: Text(context.l10n.recoveryDisconnectDevice),
           ),
         ],
       ),
@@ -196,34 +200,11 @@ class _DeviceSyncSettingsState extends ConsumerState<DeviceSyncSettings> {
   }
 
   Future<void> _join() async {
-    final controller = TextEditingController();
     final code = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Join your ClassSync account'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          obscureText: true,
-          decoration: const InputDecoration(
-            labelText: 'Recovery code',
-            hintText: 'CS1.…',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, controller.text),
-            child: const Text('Join'),
-          ),
-        ],
-      ),
+      builder: (context) => const _RecoveryJoinDialog(),
     );
-    controller.dispose();
-    if (code == null || code.trim().isEmpty) return;
+    if (!mounted || code == null || code.trim().isEmpty) return;
     await _run(() async {
       await ref
           .read(accountSyncClientProvider)
@@ -286,24 +267,21 @@ class _DeviceSyncSettingsState extends ConsumerState<DeviceSyncSettings> {
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
-          title: const Text('Disconnect this device?'),
+          title: Text(context.l10n.recoveryDisconnectTitle),
           content: SingleChildScrollView(
             child: Text(
-              '${displayedAccount == null ? 'Finish removing the remaining local account access and decryption key.' : 'Remove this device’s local account access and decryption key.'} '
-              'Local records and source credentials stay on this device. '
-              'Cloud snapshots and other devices are unchanged; this is not account deletion or remote revocation.\n\n'
-              'Save your recovery code in a password manager before disconnecting. '
-              'You need that code to rejoin this account.',
+              '${displayedAccount == null ? context.l10n.recoveryDisconnectFinish : context.l10n.recoveryDisconnectStart} '
+              '${context.l10n.recoveryDisconnectDetails}',
             ),
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel'),
+              child: Text(context.l10n.cancelAction),
             ),
             FilledButton(
               onPressed: () => Navigator.pop(context, true),
-              child: const Text('Disconnect'),
+              child: Text(context.l10n.recoveryDisconnectAction),
             ),
           ],
         ),
@@ -315,8 +293,7 @@ class _DeviceSyncSettingsState extends ConsumerState<DeviceSyncSettings> {
       if (mounted) {
         setState(() {
           _partialDisconnectOwner = null;
-          _message =
-              'This device is disconnected. Local data, the cloud account and other devices are unchanged.';
+          _message = context.l10n.recoveryDisconnectDone;
         });
       }
     } on LocalDisconnectChanged {
@@ -324,8 +301,7 @@ class _DeviceSyncSettingsState extends ConsumerState<DeviceSyncSettings> {
       if (mounted) {
         setState(() {
           _partialDisconnectOwner = null;
-          _message =
-              'The local pairing changed. Review it before disconnecting.';
+          _message = context.l10n.recoveryDisconnectChanged;
         });
       }
     } catch (_) {
@@ -333,8 +309,7 @@ class _DeviceSyncSettingsState extends ConsumerState<DeviceSyncSettings> {
       if (mounted) {
         setState(() {
           if (attempted) _partialDisconnectOwner = owner;
-          _message =
-              'Local disconnect could not be completed. Review the current account and retry.';
+          _message = context.l10n.recoveryDisconnectFailed;
         });
       }
     } finally {
@@ -448,4 +423,56 @@ class _DeviceSyncSettingsState extends ConsumerState<DeviceSyncSettings> {
       if (mounted) setState(() => _busy = false);
     }
   }
+}
+
+/// The input controller belongs to the dialog, not the Future returned by
+/// showDialog: that Future completes before the route finishes animating out.
+class _RecoveryJoinDialog extends StatefulWidget {
+  const _RecoveryJoinDialog();
+
+  @override
+  State<_RecoveryJoinDialog> createState() => _RecoveryJoinDialogState();
+}
+
+class _RecoveryJoinDialogState extends State<_RecoveryJoinDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(context.l10n.recoveryJoinTitle),
+    scrollable: true,
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(context.l10n.recoveryScopeWarning),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _controller,
+          autofocus: true,
+          obscureText: true,
+          decoration: InputDecoration(
+            labelText: context.l10n.recoveryCodeLabel,
+            hintText: 'CS1.…',
+          ),
+        ),
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: Text(context.l10n.cancelAction),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.pop(context, _controller.text),
+        child: Text(context.l10n.recoveryJoinAction),
+      ),
+    ],
+  );
 }

@@ -923,13 +923,11 @@ class _SettingsDetailBody extends ConsumerWidget {
                 ),
                 const Divider(),
                 ListTile(
-                  title: const Text('Purge stored lecture content'),
-                  subtitle: const Text(
-                    'Remove transcripts, partial AI work, and local summaries. Metadata remains.',
-                  ),
+                  title: Text(context.l10n.recoveryPurgeTitle),
+                  subtitle: Text(context.l10n.recoveryPurgeHelp),
                   trailing: OutlinedButton(
                     onPressed: () => _confirmPurge(context, ref),
-                    child: const Text('Purge'),
+                    child: Text(context.l10n.recoveryPurgeAction),
                   ),
                 ),
               ],
@@ -1057,18 +1055,17 @@ Future<void> _confirmPurge(BuildContext context, WidgetRef ref) async {
   final confirmed = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
-      title: const Text('Purge local lecture content?'),
-      content: const Text(
-        'This removes stored transcripts and summaries. Published Notion pages and job metadata remain.',
-      ),
+      title: Text(context.l10n.recoveryPurgeConfirmTitle),
+      scrollable: true,
+      content: Text(context.l10n.recoveryPurgeHelp),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context, false),
-          child: const Text('Cancel'),
+          child: Text(context.l10n.cancelAction),
         ),
         FilledButton(
           onPressed: () => Navigator.pop(context, true),
-          child: const Text('Purge'),
+          child: Text(context.l10n.recoveryPurgeAction),
         ),
       ],
     ),

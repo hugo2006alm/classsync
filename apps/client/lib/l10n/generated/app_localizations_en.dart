@@ -197,7 +197,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get localAcademicScope =>
-      'Your records stay on this device. Lecture automation and account sync are not configured.';
+      'Your records stay on this device. Lecture automation and account sync are not configured. There is no in-app backup or restore. Keep this app\'s data. An account recovery code cannot recover these records.';
 
   @override
   String get localAcademicConnections => 'ISEP Portal and Moodle';
@@ -422,14 +422,14 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get setupLocalOnlyHelp =>
-      'Timetable, grades and tasks. No AI or relay account needed.';
+      'Timetable, grades, tasks. No AI/relay; no in-app backup.';
 
   @override
   String get setupRecovery => 'Use recovery code';
 
   @override
   String get setupRecoveryHelp =>
-      'Already have an account? Restore your saved setup.';
+      'Already have an account? Restore saved setup, not a full data backup.';
 
   @override
   String get setupLectureGuide => 'For lecture automation, have these ready';
@@ -560,7 +560,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get setupAccountRecoveryHelp =>
-      'Use your recovery code to restore saved API keys and Notion mappings. No registration token needed.';
+      'Use your recovery code to restore saved API keys and Notion mappings. No registration token needed. Manual evaluations and grades, standalone tasks and other local-only data cannot be recovered with this code. Keep the original app data.';
 
   @override
   String get setupAccountCode => 'Recovery code from your first device';
@@ -582,7 +582,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get setupAccountSaveCodeHelp =>
-      'Save this recovery code before continuing. It restores account identity and decrypts account configuration on another device.';
+      'Save this recovery code before continuing. It restores account identity and decrypts account configuration on another device. It does not back up manual academic records or local-only content.';
 
   @override
   String get setupCopyRecoveryCode => 'Copy recovery code';
@@ -592,6 +592,103 @@ class AppLocalizationsEn extends AppLocalizations {
       'Save the recovery code in a password manager. The relay cannot decrypt your synced API keys or settings.';
 
   @override
+  String get recoveryScopeWarning =>
+      'A recovery code is not a full backup: manual grades, manual evaluations and local tasks are not recovered. In-app academic backup and restore are not available yet. Keep the original app data.';
+
+  @override
+  String get recoveryAccountNoAccount => 'No ClassSync account';
+
+  @override
+  String get recoveryAccountJoinHelp =>
+      'Join your existing account with its recovery code, or create one for your devices on a fresh profile. Each person should use a different local profile.';
+
+  @override
+  String get recoveryAccountConnectedHelp =>
+      'The relay stores encrypted snapshots. Keep the recovery code private: it can join another device and decrypt your keys.';
+
+  @override
+  String get recoveryScopeFollowingTitle => 'What follows you';
+
+  @override
+  String get recoveryScopeSynced =>
+      'Saved account configuration: Fireflies sources, Gemini and Notion keys, Notion mappings, Moodle token, Portal login and synced preferences. After a successful device sync, up to 500 job metadata entries and 500 lecture-derived tasks from the encrypted snapshot can also be recovered.';
+
+  @override
+  String get recoveryScopeLocalTitle => 'What stays on this device';
+
+  @override
+  String get recoveryScopeLocal =>
+      'Manual evaluations and grades, standalone tasks, imported academic caches and history stay on this device. So do Windows start-up, Android background behavior, local notifications, cached transcripts and full generated content. Published Notion pages remain in Notion.';
+
+  @override
+  String get recoveryScopeDataActionsTitle => 'Disconnect and local purge';
+
+  @override
+  String get recoveryScopeDisconnect =>
+      'Local disconnect removes this device\'s account access and decryption key, not records, source credentials or cloud snapshots. Other devices remain connected. It cannot revoke a lost device or delete the account.';
+
+  @override
+  String get recoveryJoinWithCode => 'Join with a code';
+
+  @override
+  String get recoveryJoinTitle => 'Join your ClassSync account';
+
+  @override
+  String get recoveryCodeLabel => 'Recovery code';
+
+  @override
+  String get recoveryJoinAction => 'Join';
+
+  @override
+  String get recoveryDisconnectDevice => 'Disconnect this device';
+
+  @override
+  String get recoveryDisconnectRetry => 'Retry local disconnect';
+
+  @override
+  String get recoveryDisconnectTitle => 'Disconnect this device?';
+
+  @override
+  String get recoveryDisconnectStart =>
+      'Remove this device’s local account access and decryption key.';
+
+  @override
+  String get recoveryDisconnectFinish =>
+      'Finish removing the remaining local account access and decryption key.';
+
+  @override
+  String get recoveryDisconnectDetails =>
+      'Local records and source credentials stay on this device. Cloud snapshots and other devices are unchanged; this is not account deletion or remote revocation.\n\nSave your recovery code in a password manager before disconnecting. You need that code to rejoin this account.';
+
+  @override
+  String get recoveryDisconnectAction => 'Disconnect';
+
+  @override
+  String get recoveryDisconnectDone =>
+      'This device is disconnected. Local data, the cloud account and other devices are unchanged.';
+
+  @override
+  String get recoveryDisconnectChanged =>
+      'The local pairing changed. Review it before disconnecting.';
+
+  @override
+  String get recoveryDisconnectFailed =>
+      'Local disconnect could not be completed. Review the current account and retry.';
+
+  @override
+  String get recoveryPurgeTitle => 'Purge stored lecture content';
+
+  @override
+  String get recoveryPurgeHelp =>
+      'Remove stored transcripts, partial AI work and local summaries. Job metadata, academic records, the account and published Notion pages remain.';
+
+  @override
+  String get recoveryPurgeConfirmTitle => 'Purge local lecture content?';
+
+  @override
+  String get recoveryPurgeAction => 'Purge';
+
+  @override
   String get setupReadyEyebrow => 'READY';
 
   @override
@@ -599,7 +696,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get setupLocalReadyDescription =>
-      'Your records stay on this device. No lecture services, account or relay are connected. If you skipped ISEP sources, connect them later in Settings.';
+      'Your records stay on this device. No lecture services, account or relay are connected. If you skipped ISEP sources, connect them later in Settings. There is no in-app backup or restore. Keep this app\'s data; an account recovery code cannot recover these records.';
 
   @override
   String get setupLocalReadyPrivacy =>

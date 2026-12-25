@@ -435,7 +435,7 @@ abstract class AppLocalizations {
   /// No description provided for @localAcademicScope.
   ///
   /// In en, this message translates to:
-  /// **'Your records stay on this device. Lecture automation and account sync are not configured.'**
+  /// **'Your records stay on this device. Lecture automation and account sync are not configured. There is no in-app backup or restore. Keep this app\'s data. An account recovery code cannot recover these records.'**
   String get localAcademicScope;
 
   /// No description provided for @localAcademicConnections.
@@ -843,7 +843,7 @@ abstract class AppLocalizations {
   /// No description provided for @setupLocalOnlyHelp.
   ///
   /// In en, this message translates to:
-  /// **'Timetable, grades and tasks. No AI or relay account needed.'**
+  /// **'Timetable, grades, tasks. No AI/relay; no in-app backup.'**
   String get setupLocalOnlyHelp;
 
   /// No description provided for @setupRecovery.
@@ -855,7 +855,7 @@ abstract class AppLocalizations {
   /// No description provided for @setupRecoveryHelp.
   ///
   /// In en, this message translates to:
-  /// **'Already have an account? Restore your saved setup.'**
+  /// **'Already have an account? Restore saved setup, not a full data backup.'**
   String get setupRecoveryHelp;
 
   /// No description provided for @setupLectureGuide.
@@ -1083,7 +1083,7 @@ abstract class AppLocalizations {
   /// No description provided for @setupAccountRecoveryHelp.
   ///
   /// In en, this message translates to:
-  /// **'Use your recovery code to restore saved API keys and Notion mappings. No registration token needed.'**
+  /// **'Use your recovery code to restore saved API keys and Notion mappings. No registration token needed. Manual evaluations and grades, standalone tasks and other local-only data cannot be recovered with this code. Keep the original app data.'**
   String get setupAccountRecoveryHelp;
 
   /// No description provided for @setupAccountCode.
@@ -1125,7 +1125,7 @@ abstract class AppLocalizations {
   /// No description provided for @setupAccountSaveCodeHelp.
   ///
   /// In en, this message translates to:
-  /// **'Save this recovery code before continuing. It restores account identity and decrypts account configuration on another device.'**
+  /// **'Save this recovery code before continuing. It restores account identity and decrypts account configuration on another device. It does not back up manual academic records or local-only content.'**
   String get setupAccountSaveCodeHelp;
 
   /// No description provided for @setupCopyRecoveryCode.
@@ -1139,6 +1139,174 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Save the recovery code in a password manager. The relay cannot decrypt your synced API keys or settings.'**
   String get setupRecoveryCodeSecurity;
+
+  /// No description provided for @recoveryScopeWarning.
+  ///
+  /// In en, this message translates to:
+  /// **'A recovery code is not a full backup: manual grades, manual evaluations and local tasks are not recovered. In-app academic backup and restore are not available yet. Keep the original app data.'**
+  String get recoveryScopeWarning;
+
+  /// No description provided for @recoveryAccountNoAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'No ClassSync account'**
+  String get recoveryAccountNoAccount;
+
+  /// No description provided for @recoveryAccountJoinHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Join your existing account with its recovery code, or create one for your devices on a fresh profile. Each person should use a different local profile.'**
+  String get recoveryAccountJoinHelp;
+
+  /// No description provided for @recoveryAccountConnectedHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'The relay stores encrypted snapshots. Keep the recovery code private: it can join another device and decrypt your keys.'**
+  String get recoveryAccountConnectedHelp;
+
+  /// No description provided for @recoveryScopeFollowingTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'What follows you'**
+  String get recoveryScopeFollowingTitle;
+
+  /// No description provided for @recoveryScopeSynced.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved account configuration: Fireflies sources, Gemini and Notion keys, Notion mappings, Moodle token, Portal login and synced preferences. After a successful device sync, up to 500 job metadata entries and 500 lecture-derived tasks from the encrypted snapshot can also be recovered.'**
+  String get recoveryScopeSynced;
+
+  /// No description provided for @recoveryScopeLocalTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'What stays on this device'**
+  String get recoveryScopeLocalTitle;
+
+  /// No description provided for @recoveryScopeLocal.
+  ///
+  /// In en, this message translates to:
+  /// **'Manual evaluations and grades, standalone tasks, imported academic caches and history stay on this device. So do Windows start-up, Android background behavior, local notifications, cached transcripts and full generated content. Published Notion pages remain in Notion.'**
+  String get recoveryScopeLocal;
+
+  /// No description provided for @recoveryScopeDataActionsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnect and local purge'**
+  String get recoveryScopeDataActionsTitle;
+
+  /// No description provided for @recoveryScopeDisconnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Local disconnect removes this device\'s account access and decryption key, not records, source credentials or cloud snapshots. Other devices remain connected. It cannot revoke a lost device or delete the account.'**
+  String get recoveryScopeDisconnect;
+
+  /// No description provided for @recoveryJoinWithCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Join with a code'**
+  String get recoveryJoinWithCode;
+
+  /// No description provided for @recoveryJoinTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Join your ClassSync account'**
+  String get recoveryJoinTitle;
+
+  /// No description provided for @recoveryCodeLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Recovery code'**
+  String get recoveryCodeLabel;
+
+  /// No description provided for @recoveryJoinAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Join'**
+  String get recoveryJoinAction;
+
+  /// No description provided for @recoveryDisconnectDevice.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnect this device'**
+  String get recoveryDisconnectDevice;
+
+  /// No description provided for @recoveryDisconnectRetry.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry local disconnect'**
+  String get recoveryDisconnectRetry;
+
+  /// No description provided for @recoveryDisconnectTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnect this device?'**
+  String get recoveryDisconnectTitle;
+
+  /// No description provided for @recoveryDisconnectStart.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove this device’s local account access and decryption key.'**
+  String get recoveryDisconnectStart;
+
+  /// No description provided for @recoveryDisconnectFinish.
+  ///
+  /// In en, this message translates to:
+  /// **'Finish removing the remaining local account access and decryption key.'**
+  String get recoveryDisconnectFinish;
+
+  /// No description provided for @recoveryDisconnectDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'Local records and source credentials stay on this device. Cloud snapshots and other devices are unchanged; this is not account deletion or remote revocation.\n\nSave your recovery code in a password manager before disconnecting. You need that code to rejoin this account.'**
+  String get recoveryDisconnectDetails;
+
+  /// No description provided for @recoveryDisconnectAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnect'**
+  String get recoveryDisconnectAction;
+
+  /// No description provided for @recoveryDisconnectDone.
+  ///
+  /// In en, this message translates to:
+  /// **'This device is disconnected. Local data, the cloud account and other devices are unchanged.'**
+  String get recoveryDisconnectDone;
+
+  /// No description provided for @recoveryDisconnectChanged.
+  ///
+  /// In en, this message translates to:
+  /// **'The local pairing changed. Review it before disconnecting.'**
+  String get recoveryDisconnectChanged;
+
+  /// No description provided for @recoveryDisconnectFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Local disconnect could not be completed. Review the current account and retry.'**
+  String get recoveryDisconnectFailed;
+
+  /// No description provided for @recoveryPurgeTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Purge stored lecture content'**
+  String get recoveryPurgeTitle;
+
+  /// No description provided for @recoveryPurgeHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove stored transcripts, partial AI work and local summaries. Job metadata, academic records, the account and published Notion pages remain.'**
+  String get recoveryPurgeHelp;
+
+  /// No description provided for @recoveryPurgeConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Purge local lecture content?'**
+  String get recoveryPurgeConfirmTitle;
+
+  /// No description provided for @recoveryPurgeAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Purge'**
+  String get recoveryPurgeAction;
 
   /// No description provided for @setupReadyEyebrow.
   ///
@@ -1155,7 +1323,7 @@ abstract class AppLocalizations {
   /// No description provided for @setupLocalReadyDescription.
   ///
   /// In en, this message translates to:
-  /// **'Your records stay on this device. No lecture services, account or relay are connected. If you skipped ISEP sources, connect them later in Settings.'**
+  /// **'Your records stay on this device. No lecture services, account or relay are connected. If you skipped ISEP sources, connect them later in Settings. There is no in-app backup or restore. Keep this app\'s data; an account recovery code cannot recover these records.'**
   String get setupLocalReadyDescription;
 
   /// No description provided for @setupLocalReadyPrivacy.

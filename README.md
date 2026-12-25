@@ -138,6 +138,14 @@ configuration, then asks for this device's automation preferences. It requires
 no bootstrap token and preserves the existing Fireflies webhook. The first
 device must have finished setup and synced its configuration.
 
+A recovery code is not a full backup. It cannot recover device-local manual
+evaluations/grades, standalone tasks, academic imports/history, transcripts
+or complete generated content. A subsequent successful device sync can recover
+bounded lecture job/task metadata already saved to the account. In-app academic
+backup and restore are not available yet; preserve your original app data.
+Local disconnect is not lost-device revocation or account deletion. See the
+[recovery and local data scope](docs/setup.md#restore-an-existing-account).
+
 The first-run wizard links to the public
 [ClassSync Notion template](https://checker-dryer-7e3.notion.site/ClassSync-Template-3d387b0ef0908153a466c7aa2f8f7332),
 tests a named Fireflies source, Gemini, and Notion; discovers the shared

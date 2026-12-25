@@ -198,7 +198,7 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get localAcademicScope =>
-      'Os teus registos ficam neste dispositivo. A automatização de aulas e a sincronização de conta não estão configuradas.';
+      'Os teus registos ficam neste dispositivo. A automatização de aulas e a sincronização de conta não estão configuradas. Ainda não existe cópia de segurança nem restauro na aplicação. Guarda os dados desta aplicação. Um código de recuperação de conta não recupera estes registos.';
 
   @override
   String get localAcademicConnections => 'Portal do ISEP e Moodle';
@@ -426,14 +426,14 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get setupLocalOnlyHelp =>
-      'Horário, notas e tarefas. Não precisas de IA nem de uma conta de sincronização.';
+      'Horário, notas, tarefas. Sem IA/relay nem cópia de segurança na app.';
 
   @override
   String get setupRecovery => 'Usar código de recuperação';
 
   @override
   String get setupRecoveryHelp =>
-      'Já tens conta? Recupera a configuração guardada.';
+      'Já tens conta? Recupera a configuração guardada. Isto não é uma cópia de segurança completa dos dados.';
 
   @override
   String get setupLectureGuide => 'Para automatizar aulas, prepara o seguinte';
@@ -567,7 +567,7 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get setupAccountRecoveryHelp =>
-      'Usa o código de recuperação para restaurar as chaves API e as ligações Notion guardadas. Não precisas de um token de registo.';
+      'Usa o código de recuperação para restaurar as chaves API e as ligações Notion guardadas. Não precisas de um token de registo. As avaliações e notas manuais, as tarefas locais e outros dados exclusivamente locais não são recuperados com este código. Guarda os dados da aplicação original.';
 
   @override
   String get setupAccountCode =>
@@ -590,7 +590,7 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get setupAccountSaveCodeHelp =>
-      'Guarda este código antes de continuar. Recupera a identidade da conta e decifra a configuração noutro dispositivo.';
+      'Guarda este código de recuperação antes de continuar. Permite recuperar a identidade da conta e decifrar a configuração noutro dispositivo. Não faz cópia de segurança dos registos académicos manuais nem dos dados que ficam no dispositivo.';
 
   @override
   String get setupCopyRecoveryCode => 'Copiar código de recuperação';
@@ -600,6 +600,103 @@ class AppLocalizationsPt extends AppLocalizations {
       'Guarda o código de recuperação num gestor de palavras-passe. O relay não tem a chave necessária para decifrar as chaves API e as definições sincronizadas.';
 
   @override
+  String get recoveryScopeWarning =>
+      'Um código de recuperação não é uma cópia de segurança completa: não recupera notas manuais, avaliações manuais nem tarefas locais. Ainda não existe cópia de segurança nem restauro académico na aplicação. Guarda os dados da aplicação original.';
+
+  @override
+  String get recoveryAccountNoAccount => 'Sem conta ClassSync';
+
+  @override
+  String get recoveryAccountJoinHelp =>
+      'Aderir à tua conta existente com o código de recuperação ou criar uma conta para os teus dispositivos num perfil novo. Cada pessoa deve usar um perfil local diferente.';
+
+  @override
+  String get recoveryAccountConnectedHelp =>
+      'O relay guarda cópias cifradas. Mantém o código de recuperação privado: permite associar outro dispositivo e decifrar as tuas chaves.';
+
+  @override
+  String get recoveryScopeFollowingTitle => 'O que é sincronizado';
+
+  @override
+  String get recoveryScopeSynced =>
+      'Configuração guardada da conta: fontes Fireflies, chave Gemini, token e ligações Notion, token Moodle, acesso Portal e preferências sincronizadas. Após uma sincronização entre dispositivos bem-sucedida, também é possível recuperar até 500 registos de metadados de aulas e 500 tarefas geradas a partir de aulas da cópia cifrada.';
+
+  @override
+  String get recoveryScopeLocalTitle => 'O que permanece neste dispositivo';
+
+  @override
+  String get recoveryScopeLocal =>
+      'As avaliações e notas manuais, as tarefas locais, os dados académicos importados e o histórico ficam neste dispositivo. O mesmo acontece com o arranque no Windows, a execução em segundo plano no Android, as notificações locais, as transcrições guardadas e os conteúdos gerados completos. As páginas publicadas no Notion permanecem no Notion.';
+
+  @override
+  String get recoveryScopeDataActionsTitle => 'Desligar e apagar localmente';
+
+  @override
+  String get recoveryScopeDisconnect =>
+      'Desligar localmente remove o acesso à conta e a chave de decifragem deste dispositivo, não os registos, as credenciais das fontes nem as cópias na nuvem. Os outros dispositivos continuam ligados. Não permite revogar o acesso de um dispositivo perdido nem eliminar a conta.';
+
+  @override
+  String get recoveryJoinWithCode => 'Aderir com um código';
+
+  @override
+  String get recoveryJoinTitle => 'Aderir à tua conta ClassSync';
+
+  @override
+  String get recoveryCodeLabel => 'Código de recuperação';
+
+  @override
+  String get recoveryJoinAction => 'Aderir';
+
+  @override
+  String get recoveryDisconnectDevice => 'Desligar este dispositivo';
+
+  @override
+  String get recoveryDisconnectRetry => 'Tentar desligar localmente novamente';
+
+  @override
+  String get recoveryDisconnectTitle => 'Desligar este dispositivo?';
+
+  @override
+  String get recoveryDisconnectStart =>
+      'Remove o acesso local à conta e a chave de decifragem deste dispositivo.';
+
+  @override
+  String get recoveryDisconnectFinish =>
+      'Conclui a remoção do acesso local à conta e da chave de decifragem que ainda estão neste dispositivo.';
+
+  @override
+  String get recoveryDisconnectDetails =>
+      'Os registos locais e as credenciais das fontes ficam neste dispositivo. As cópias na nuvem e os outros dispositivos não são alterados; isto não é uma eliminação da conta nem uma revogação remota.\n\nGuarda o código de recuperação num gestor de palavras-passe antes de desligar. Vais precisar desse código para voltares a aderir à conta.';
+
+  @override
+  String get recoveryDisconnectAction => 'Desligar';
+
+  @override
+  String get recoveryDisconnectDone =>
+      'Este dispositivo está desligado. Os dados locais, a conta na nuvem e os outros dispositivos não foram alterados.';
+
+  @override
+  String get recoveryDisconnectChanged =>
+      'A associação local à conta mudou. Revê-a antes de desligar.';
+
+  @override
+  String get recoveryDisconnectFailed =>
+      'Não foi possível desligar localmente. Revê a conta atual e tenta novamente.';
+
+  @override
+  String get recoveryPurgeTitle => 'Apagar conteúdo de aulas guardado';
+
+  @override
+  String get recoveryPurgeHelp =>
+      'Remove as transcrições guardadas, o trabalho parcial da IA e os resumos locais. Os metadados das aulas, os registos académicos, a conta e as páginas publicadas no Notion permanecem.';
+
+  @override
+  String get recoveryPurgeConfirmTitle => 'Apagar o conteúdo local das aulas?';
+
+  @override
+  String get recoveryPurgeAction => 'Apagar';
+
+  @override
   String get setupReadyEyebrow => 'PRONTO';
 
   @override
@@ -607,7 +704,7 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get setupLocalReadyDescription =>
-      'Os teus registos ficam neste dispositivo. Não estão ligados serviços de aulas, conta ou relay. Se ignoraste as fontes do ISEP, liga-as mais tarde nas Definições.';
+      'Os teus registos ficam neste dispositivo. Não estão ligados serviços de aulas, conta ou relay. Se ignoraste as fontes do ISEP, liga-as mais tarde nas Definições. Ainda não existe cópia de segurança nem restauro na aplicação. Guarda os dados desta aplicação; um código de recuperação de conta não recupera estes registos.';
 
   @override
   String get setupLocalReadyPrivacy =>
