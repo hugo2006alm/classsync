@@ -188,6 +188,36 @@ class AcademicSnapshotCheckpoints extends Table {
   List<String> get customConstraints => const ['CHECK (id = 1)'];
 }
 
+/// Device-local transition ordering journal, not an account or admission fact.
+/// No owner, credential, provider, payload or expiry is stored here.
+@DataClassName('LocalAcademicTransitionRow')
+class LocalAcademicTransitions extends Table {
+  IntColumn get id => integer().withDefault(const Constant(1))();
+  IntColumn get epoch => integer()();
+  IntColumn get phase => integer()();
+  IntColumn get kind => integer().nullable()();
+  // ASCII UUID bytes: do not normalize malformed text or UTF-8 markers.
+  BlobColumn get operationId => blob().nullable()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {id};
+
+  @override
+  List<String> get customConstraints => const [
+    'CHECK (id = 1)',
+    "CHECK (typeof(epoch) = 'integer' AND epoch BETWEEN 0 AND 9007199254740991)",
+    "CHECK (typeof(phase) = 'integer' AND phase IN (0, 1, 2))",
+    // Explicit null predicates keep SQLite's UNKNOWN CHECK result from
+    // accepting a partial pending tuple. Retain capacity for completion.
+    'CHECK ((phase = 0 AND kind IS NULL AND operation_id IS NULL) OR '
+        "(phase IN (1, 2) AND kind IS NOT NULL AND typeof(kind) = 'integer' "
+        "AND kind BETWEEN 1 AND 7 AND operation_id IS NOT NULL "
+        "AND typeof(operation_id) = 'blob' AND length(operation_id) = 36 "
+        'AND ((phase = 1 AND epoch BETWEEN 1 AND 9007199254740989) OR '
+        '(phase = 2 AND epoch BETWEEN 2 AND 9007199254740990))))',
+  ];
+}
+
 class AcademicSyncCheckpoint {
   const AcademicSyncCheckpoint({
     required this.writerId,
@@ -220,6 +250,7 @@ class AcademicSyncCheckpoint {
     AcademicCacheRecords,
     AcademicChangeRecords,
     AcademicSnapshotCheckpoints,
+    LocalAcademicTransitions,
   ],
 )
 class ClassSyncDatabase extends _$ClassSyncDatabase {
@@ -227,99 +258,175 @@ class ClassSyncDatabase extends _$ClassSyncDatabase {
     : super(executor ?? driftDatabase(name: 'classsync'));
 
   @override
-  int get schemaVersion => 12;
+  int get schemaVersion => 13;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
-    onCreate: (migrator) => migrator.createAll(),
+    onCreate: (migrator) => _migrateAtomically(0, schemaVersion, () async {
+      final hadJournal = await _hasLocalTransitionTable();
+      await migrator.createAll();
+      if (!hadJournal) await _createIdleTransitionMarker();
+    }),
     onUpgrade: (migrator, from, to) async {
-      if (from < 2) {
-        await migrator.addColumn(syncJobs, syncJobs.reprocessMode);
+      // Do not let Drift mark an unknown newer profile as this schema after
+      // a no-op downgrade. Previous binaries cannot be assumed to share this
+      // protection; their exclusion remains a separate activation gate.
+      if (from > to) {
+        throw StateError('This database needs a newer ClassSync version.');
       }
-      if (from < 3) {
-        await migrator.addColumn(
-          settingsRecords,
-          settingsRecords.notificationsEnabled,
-        );
-      }
-      if (from < 4) {
-        await migrator.addColumn(syncJobs, syncJobs.summaryPartialsJson);
-        await migrator.addColumn(syncJobs, syncJobs.leaseOwner);
-        await migrator.addColumn(syncJobs, syncJobs.leaseExpiresAt);
-      }
-      if (from < 5) {
-        await migrator.createTable(academicCacheRecords);
-        await migrator.createTable(academicChangeRecords);
-      }
-      if (from < 6) {
-        await migrator.addColumn(settingsRecords, settingsRecords.displayName);
-      }
-      if (from < 7) {
-        await migrator.addColumn(
-          settingsRecords,
-          settingsRecords.useAiClassification,
-        );
-        await customStatement(
-          "UPDATE settings_records SET classification_model = "
-          "'gemini-3.1-flash-lite' WHERE classification_model = "
-          "'gemini-3.8-flash'",
-        );
-        final hasSyncJobs = await customSelect(
-          "SELECT 1 FROM sqlite_master WHERE type = 'table' "
-          "AND name = 'sync_jobs' LIMIT 1",
-        ).getSingleOrNull();
-        if (hasSyncJobs != null) {
-          await customStatement(
-            "UPDATE sync_jobs SET last_error_type = NULL, "
-            "last_error_message = NULL, next_retry_at = NULL "
-            "WHERE status IN ('success', 'duplicate', 'ignored')",
+      await _migrateAtomically(from, to, () async {
+        if (from < 2) {
+          await migrator.addColumn(syncJobs, syncJobs.reprocessMode);
+        }
+        if (from < 3) {
+          await migrator.addColumn(
+            settingsRecords,
+            settingsRecords.notificationsEnabled,
           );
         }
-      }
-      if (from < 8) {
-        await migrator.addColumn(
-          settingsRecords,
-          settingsRecords.academicIntegrationsEnabled,
-        );
-      }
-      if (from < 9) {
-        await migrator.addColumn(
-          settingsRecords,
-          settingsRecords.startMinimized,
-        );
-      }
-      if (from < 10) {
-        final table = await customSelect(
-          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_jobs' LIMIT 1",
-        ).getSingleOrNull();
-        if (table != null) {
-          await migrator.addColumn(syncJobs, syncJobs.summaryReplacementJson);
+        if (from < 4) {
+          await migrator.addColumn(syncJobs, syncJobs.summaryPartialsJson);
+          await migrator.addColumn(syncJobs, syncJobs.leaseOwner);
+          await migrator.addColumn(syncJobs, syncJobs.leaseExpiresAt);
         }
-      }
-      if (from < 11) {
-        final table = await customSelect(
-          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_jobs' LIMIT 1",
-        ).getSingleOrNull();
-        if (table != null) {
-          await migrator.addColumn(syncJobs, syncJobs.publicationAttemptSource);
-          // Older interrupted initial publications have no create journal.
-          // Reconcile rather than issuing another possibly duplicate POST.
-          await customStatement(
-            "UPDATE sync_jobs SET publication_attempt_source = "
-            "COALESCE((SELECT notion_summaries_data_source_id FROM settings_records WHERE id=1), '') "
-            "WHERE notion_page_id IS NULL AND summary_replacement_json IS NULL "
-            "AND (status='publishing' OR (summary_json IS NOT NULL AND "
-            "status IN ('failed_retryable','failed_terminal') AND last_error_type LIKE 'Notion.%'))",
+        if (from < 5) {
+          await migrator.createTable(academicCacheRecords);
+          await migrator.createTable(academicChangeRecords);
+        }
+        if (from < 6) {
+          await migrator.addColumn(
+            settingsRecords,
+            settingsRecords.displayName,
           );
         }
-      }
-      if (from < 12) {
-        // Additive and empty: never infer a paired owner or seed from imported
-        // cache on migration. An explicitly verified owner initializes later.
-        await migrator.createTable(academicSnapshotCheckpoints);
-      }
+        if (from < 7) {
+          await migrator.addColumn(
+            settingsRecords,
+            settingsRecords.useAiClassification,
+          );
+          await customStatement(
+            "UPDATE settings_records SET classification_model = "
+            "'gemini-3.1-flash-lite' WHERE classification_model = "
+            "'gemini-3.8-flash'",
+          );
+          final hasSyncJobs = await customSelect(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'sync_jobs' LIMIT 1",
+          ).getSingleOrNull();
+          if (hasSyncJobs != null) {
+            await customStatement(
+              "UPDATE sync_jobs SET last_error_type = NULL, "
+              "last_error_message = NULL, next_retry_at = NULL "
+              "WHERE status IN ('success', 'duplicate', 'ignored')",
+            );
+          }
+        }
+        if (from < 8) {
+          await migrator.addColumn(
+            settingsRecords,
+            settingsRecords.academicIntegrationsEnabled,
+          );
+        }
+        if (from < 9) {
+          await migrator.addColumn(
+            settingsRecords,
+            settingsRecords.startMinimized,
+          );
+        }
+        if (from < 10) {
+          final table = await customSelect(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_jobs' LIMIT 1",
+          ).getSingleOrNull();
+          if (table != null) {
+            await migrator.addColumn(syncJobs, syncJobs.summaryReplacementJson);
+          }
+        }
+        if (from < 11) {
+          final table = await customSelect(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_jobs' LIMIT 1",
+          ).getSingleOrNull();
+          if (table != null) {
+            await migrator.addColumn(
+              syncJobs,
+              syncJobs.publicationAttemptSource,
+            );
+            // Older interrupted initial publications have no create journal.
+            // Reconcile rather than issuing another possibly duplicate POST.
+            await customStatement(
+              "UPDATE sync_jobs SET publication_attempt_source = "
+              "COALESCE((SELECT notion_summaries_data_source_id FROM settings_records WHERE id=1), '') "
+              "WHERE notion_page_id IS NULL AND summary_replacement_json IS NULL "
+              "AND (status='publishing' OR (summary_json IS NOT NULL AND "
+              "status IN ('failed_retryable','failed_terminal') AND last_error_type LIKE 'Notion.%'))",
+            );
+          }
+        }
+        if (from < 12) {
+          // Additive and empty: never infer a paired owner or seed from imported
+          // cache on migration. An explicitly verified owner initializes later.
+          await migrator.createTable(academicSnapshotCheckpoints);
+        }
+        if (from < 13) {
+          // Add ordering metadata only. Table creation and first marker share
+          // a transaction. If an interrupted version update left the table,
+          // preserve it, including missing/malformed/pending state; never seed
+          // again merely because the previous version marker is still present.
+          if (!await _hasLocalTransitionTable()) {
+            await migrator.createTable(localAcademicTransitions);
+            await _createIdleTransitionMarker();
+          }
+        }
+      });
     },
   );
+
+  /// Keep the full ordered historical DDL/data chain, additive journal seed,
+  /// and physical SQLite version in one commit. Drift 2.36's native dynamic
+  /// version delegate repeats the target marker after this callback returns;
+  /// a crash before that repeat must not leave the old marker with new DDL.
+  Future<void> _migrateAtomically(
+    int expectedVersion,
+    int targetVersion,
+    Future<void> Function() migrate,
+  ) => transaction(() async {
+    if (expectedVersion < 0 ||
+        expectedVersion >= targetVersion ||
+        targetVersion > 0x7fffffff) {
+      throw StateError('Unsupported ClassSync database version.');
+    }
+    final physical = await _physicalSchemaVersion();
+    // Another current-version connection may have opened first. Check again
+    // inside the write transaction, not just Drift's pre-transaction version.
+    if (physical == targetVersion) return;
+    if (physical != expectedVersion) {
+      throw StateError('The database version changed during migration.');
+    }
+    await migrate();
+    await customStatement('PRAGMA user_version = $targetVersion');
+    if (await _physicalSchemaVersion() != targetVersion) {
+      throw StateError('Could not commit the database version.');
+    }
+  });
+
+  Future<int> _physicalSchemaVersion() async {
+    final version = (await customSelect(
+      'PRAGMA user_version',
+    ).getSingle()).data['user_version'];
+    if (version is! int) throw StateError('Invalid database version.');
+    return version;
+  }
+
+  Future<bool> _hasLocalTransitionTable() async =>
+      await customSelect(
+        "SELECT 1 FROM sqlite_master WHERE name = 'local_academic_transitions' LIMIT 1",
+      ).getSingleOrNull() !=
+      null;
+
+  Future<void> _createIdleTransitionMarker() async {
+    await into(
+      localAcademicTransitions,
+    ).insert(LocalAcademicTransitionsCompanion.insert(epoch: 0, phase: 0));
+  }
 
   static const _maxAcademicSequence = 9007199254740991;
 

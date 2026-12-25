@@ -6821,6 +6821,357 @@ class AcademicSnapshotCheckpointsCompanion
   }
 }
 
+class $LocalAcademicTransitionsTable extends LocalAcademicTransitions
+    with TableInfo<$LocalAcademicTransitionsTable, LocalAcademicTransitionRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $LocalAcademicTransitionsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<int> id = GeneratedColumn<int>(
+    'id',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(1),
+  );
+  static const VerificationMeta _epochMeta = const VerificationMeta('epoch');
+  @override
+  late final GeneratedColumn<int> epoch = GeneratedColumn<int>(
+    'epoch',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _phaseMeta = const VerificationMeta('phase');
+  @override
+  late final GeneratedColumn<int> phase = GeneratedColumn<int>(
+    'phase',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _kindMeta = const VerificationMeta('kind');
+  @override
+  late final GeneratedColumn<int> kind = GeneratedColumn<int>(
+    'kind',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _operationIdMeta = const VerificationMeta(
+    'operationId',
+  );
+  @override
+  late final GeneratedColumn<Uint8List> operationId =
+      GeneratedColumn<Uint8List>(
+        'operation_id',
+        aliasedName,
+        true,
+        type: DriftSqlType.blob,
+        requiredDuringInsert: false,
+      );
+  @override
+  List<GeneratedColumn> get $columns => [id, epoch, phase, kind, operationId];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'local_academic_transitions';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<LocalAcademicTransitionRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    }
+    if (data.containsKey('epoch')) {
+      context.handle(
+        _epochMeta,
+        epoch.isAcceptableOrUnknown(data['epoch']!, _epochMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_epochMeta);
+    }
+    if (data.containsKey('phase')) {
+      context.handle(
+        _phaseMeta,
+        phase.isAcceptableOrUnknown(data['phase']!, _phaseMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_phaseMeta);
+    }
+    if (data.containsKey('kind')) {
+      context.handle(
+        _kindMeta,
+        kind.isAcceptableOrUnknown(data['kind']!, _kindMeta),
+      );
+    }
+    if (data.containsKey('operation_id')) {
+      context.handle(
+        _operationIdMeta,
+        operationId.isAcceptableOrUnknown(
+          data['operation_id']!,
+          _operationIdMeta,
+        ),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  LocalAcademicTransitionRow map(
+    Map<String, dynamic> data, {
+    String? tablePrefix,
+  }) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return LocalAcademicTransitionRow(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}id'],
+      )!,
+      epoch: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}epoch'],
+      )!,
+      phase: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}phase'],
+      )!,
+      kind: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}kind'],
+      ),
+      operationId: attachedDatabase.typeMapping.read(
+        DriftSqlType.blob,
+        data['${effectivePrefix}operation_id'],
+      ),
+    );
+  }
+
+  @override
+  $LocalAcademicTransitionsTable createAlias(String alias) {
+    return $LocalAcademicTransitionsTable(attachedDatabase, alias);
+  }
+}
+
+class LocalAcademicTransitionRow extends DataClass
+    implements Insertable<LocalAcademicTransitionRow> {
+  final int id;
+  final int epoch;
+  final int phase;
+  final int? kind;
+  final Uint8List? operationId;
+  const LocalAcademicTransitionRow({
+    required this.id,
+    required this.epoch,
+    required this.phase,
+    this.kind,
+    this.operationId,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<int>(id);
+    map['epoch'] = Variable<int>(epoch);
+    map['phase'] = Variable<int>(phase);
+    if (!nullToAbsent || kind != null) {
+      map['kind'] = Variable<int>(kind);
+    }
+    if (!nullToAbsent || operationId != null) {
+      map['operation_id'] = Variable<Uint8List>(operationId);
+    }
+    return map;
+  }
+
+  LocalAcademicTransitionsCompanion toCompanion(bool nullToAbsent) {
+    return LocalAcademicTransitionsCompanion(
+      id: Value(id),
+      epoch: Value(epoch),
+      phase: Value(phase),
+      kind: kind == null && nullToAbsent ? const Value.absent() : Value(kind),
+      operationId: operationId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(operationId),
+    );
+  }
+
+  factory LocalAcademicTransitionRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return LocalAcademicTransitionRow(
+      id: serializer.fromJson<int>(json['id']),
+      epoch: serializer.fromJson<int>(json['epoch']),
+      phase: serializer.fromJson<int>(json['phase']),
+      kind: serializer.fromJson<int?>(json['kind']),
+      operationId: serializer.fromJson<Uint8List?>(json['operationId']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<int>(id),
+      'epoch': serializer.toJson<int>(epoch),
+      'phase': serializer.toJson<int>(phase),
+      'kind': serializer.toJson<int?>(kind),
+      'operationId': serializer.toJson<Uint8List?>(operationId),
+    };
+  }
+
+  LocalAcademicTransitionRow copyWith({
+    int? id,
+    int? epoch,
+    int? phase,
+    Value<int?> kind = const Value.absent(),
+    Value<Uint8List?> operationId = const Value.absent(),
+  }) => LocalAcademicTransitionRow(
+    id: id ?? this.id,
+    epoch: epoch ?? this.epoch,
+    phase: phase ?? this.phase,
+    kind: kind.present ? kind.value : this.kind,
+    operationId: operationId.present ? operationId.value : this.operationId,
+  );
+  LocalAcademicTransitionRow copyWithCompanion(
+    LocalAcademicTransitionsCompanion data,
+  ) {
+    return LocalAcademicTransitionRow(
+      id: data.id.present ? data.id.value : this.id,
+      epoch: data.epoch.present ? data.epoch.value : this.epoch,
+      phase: data.phase.present ? data.phase.value : this.phase,
+      kind: data.kind.present ? data.kind.value : this.kind,
+      operationId: data.operationId.present
+          ? data.operationId.value
+          : this.operationId,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('LocalAcademicTransitionRow(')
+          ..write('id: $id, ')
+          ..write('epoch: $epoch, ')
+          ..write('phase: $phase, ')
+          ..write('kind: $kind, ')
+          ..write('operationId: $operationId')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode =>
+      Object.hash(id, epoch, phase, kind, $driftBlobEquality.hash(operationId));
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is LocalAcademicTransitionRow &&
+          other.id == this.id &&
+          other.epoch == this.epoch &&
+          other.phase == this.phase &&
+          other.kind == this.kind &&
+          $driftBlobEquality.equals(other.operationId, this.operationId));
+}
+
+class LocalAcademicTransitionsCompanion
+    extends UpdateCompanion<LocalAcademicTransitionRow> {
+  final Value<int> id;
+  final Value<int> epoch;
+  final Value<int> phase;
+  final Value<int?> kind;
+  final Value<Uint8List?> operationId;
+  const LocalAcademicTransitionsCompanion({
+    this.id = const Value.absent(),
+    this.epoch = const Value.absent(),
+    this.phase = const Value.absent(),
+    this.kind = const Value.absent(),
+    this.operationId = const Value.absent(),
+  });
+  LocalAcademicTransitionsCompanion.insert({
+    this.id = const Value.absent(),
+    required int epoch,
+    required int phase,
+    this.kind = const Value.absent(),
+    this.operationId = const Value.absent(),
+  }) : epoch = Value(epoch),
+       phase = Value(phase);
+  static Insertable<LocalAcademicTransitionRow> custom({
+    Expression<int>? id,
+    Expression<int>? epoch,
+    Expression<int>? phase,
+    Expression<int>? kind,
+    Expression<Uint8List>? operationId,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (epoch != null) 'epoch': epoch,
+      if (phase != null) 'phase': phase,
+      if (kind != null) 'kind': kind,
+      if (operationId != null) 'operation_id': operationId,
+    });
+  }
+
+  LocalAcademicTransitionsCompanion copyWith({
+    Value<int>? id,
+    Value<int>? epoch,
+    Value<int>? phase,
+    Value<int?>? kind,
+    Value<Uint8List?>? operationId,
+  }) {
+    return LocalAcademicTransitionsCompanion(
+      id: id ?? this.id,
+      epoch: epoch ?? this.epoch,
+      phase: phase ?? this.phase,
+      kind: kind ?? this.kind,
+      operationId: operationId ?? this.operationId,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<int>(id.value);
+    }
+    if (epoch.present) {
+      map['epoch'] = Variable<int>(epoch.value);
+    }
+    if (phase.present) {
+      map['phase'] = Variable<int>(phase.value);
+    }
+    if (kind.present) {
+      map['kind'] = Variable<int>(kind.value);
+    }
+    if (operationId.present) {
+      map['operation_id'] = Variable<Uint8List>(operationId.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('LocalAcademicTransitionsCompanion(')
+          ..write('id: $id, ')
+          ..write('epoch: $epoch, ')
+          ..write('phase: $phase, ')
+          ..write('kind: $kind, ')
+          ..write('operationId: $operationId')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$ClassSyncDatabase extends GeneratedDatabase {
   _$ClassSyncDatabase(QueryExecutor e) : super(e);
   $ClassSyncDatabaseManager get managers => $ClassSyncDatabaseManager(this);
@@ -6839,6 +7190,8 @@ abstract class _$ClassSyncDatabase extends GeneratedDatabase {
       $AcademicChangeRecordsTable(this);
   late final $AcademicSnapshotCheckpointsTable academicSnapshotCheckpoints =
       $AcademicSnapshotCheckpointsTable(this);
+  late final $LocalAcademicTransitionsTable localAcademicTransitions =
+      $LocalAcademicTransitionsTable(this);
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -6853,6 +7206,7 @@ abstract class _$ClassSyncDatabase extends GeneratedDatabase {
     academicCacheRecords,
     academicChangeRecords,
     academicSnapshotCheckpoints,
+    localAcademicTransitions,
   ];
 }
 
@@ -10355,6 +10709,233 @@ typedef $$AcademicSnapshotCheckpointsTableProcessedTableManager =
       AcademicSnapshotCheckpointRow,
       PrefetchHooks Function()
     >;
+typedef $$LocalAcademicTransitionsTableCreateCompanionBuilder =
+    LocalAcademicTransitionsCompanion Function({
+      Value<int> id,
+      required int epoch,
+      required int phase,
+      Value<int?> kind,
+      Value<Uint8List?> operationId,
+    });
+typedef $$LocalAcademicTransitionsTableUpdateCompanionBuilder =
+    LocalAcademicTransitionsCompanion Function({
+      Value<int> id,
+      Value<int> epoch,
+      Value<int> phase,
+      Value<int?> kind,
+      Value<Uint8List?> operationId,
+    });
+
+class $$LocalAcademicTransitionsTableFilterComposer
+    extends Composer<_$ClassSyncDatabase, $LocalAcademicTransitionsTable> {
+  $$LocalAcademicTransitionsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get epoch => $composableBuilder(
+    column: $table.epoch,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get phase => $composableBuilder(
+    column: $table.phase,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get kind => $composableBuilder(
+    column: $table.kind,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<Uint8List> get operationId => $composableBuilder(
+    column: $table.operationId,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$LocalAcademicTransitionsTableOrderingComposer
+    extends Composer<_$ClassSyncDatabase, $LocalAcademicTransitionsTable> {
+  $$LocalAcademicTransitionsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get epoch => $composableBuilder(
+    column: $table.epoch,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get phase => $composableBuilder(
+    column: $table.phase,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get kind => $composableBuilder(
+    column: $table.kind,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<Uint8List> get operationId => $composableBuilder(
+    column: $table.operationId,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$LocalAcademicTransitionsTableAnnotationComposer
+    extends Composer<_$ClassSyncDatabase, $LocalAcademicTransitionsTable> {
+  $$LocalAcademicTransitionsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<int> get epoch =>
+      $composableBuilder(column: $table.epoch, builder: (column) => column);
+
+  GeneratedColumn<int> get phase =>
+      $composableBuilder(column: $table.phase, builder: (column) => column);
+
+  GeneratedColumn<int> get kind =>
+      $composableBuilder(column: $table.kind, builder: (column) => column);
+
+  GeneratedColumn<Uint8List> get operationId => $composableBuilder(
+    column: $table.operationId,
+    builder: (column) => column,
+  );
+}
+
+class $$LocalAcademicTransitionsTableTableManager
+    extends
+        RootTableManager<
+          _$ClassSyncDatabase,
+          $LocalAcademicTransitionsTable,
+          LocalAcademicTransitionRow,
+          $$LocalAcademicTransitionsTableFilterComposer,
+          $$LocalAcademicTransitionsTableOrderingComposer,
+          $$LocalAcademicTransitionsTableAnnotationComposer,
+          $$LocalAcademicTransitionsTableCreateCompanionBuilder,
+          $$LocalAcademicTransitionsTableUpdateCompanionBuilder,
+          (
+            LocalAcademicTransitionRow,
+            BaseReferences<
+              _$ClassSyncDatabase,
+              $LocalAcademicTransitionsTable,
+              LocalAcademicTransitionRow
+            >,
+          ),
+          LocalAcademicTransitionRow,
+          PrefetchHooks Function()
+        > {
+  $$LocalAcademicTransitionsTableTableManager(
+    _$ClassSyncDatabase db,
+    $LocalAcademicTransitionsTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$LocalAcademicTransitionsTableFilterComposer(
+                $db: db,
+                $table: table,
+              ),
+          createOrderingComposer: () =>
+              $$LocalAcademicTransitionsTableOrderingComposer(
+                $db: db,
+                $table: table,
+              ),
+          createComputedFieldComposer: () =>
+              $$LocalAcademicTransitionsTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                Value<int> epoch = const Value.absent(),
+                Value<int> phase = const Value.absent(),
+                Value<int?> kind = const Value.absent(),
+                Value<Uint8List?> operationId = const Value.absent(),
+              }) => LocalAcademicTransitionsCompanion(
+                id: id,
+                epoch: epoch,
+                phase: phase,
+                kind: kind,
+                operationId: operationId,
+              ),
+          createCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                required int epoch,
+                required int phase,
+                Value<int?> kind = const Value.absent(),
+                Value<Uint8List?> operationId = const Value.absent(),
+              }) => LocalAcademicTransitionsCompanion.insert(
+                id: id,
+                epoch: epoch,
+                phase: phase,
+                kind: kind,
+                operationId: operationId,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<
+                    $LocalAcademicTransitionsTable,
+                    LocalAcademicTransitionRow
+                  >(table),
+                  BaseReferences<
+                    _$ClassSyncDatabase,
+                    $LocalAcademicTransitionsTable,
+                    LocalAcademicTransitionRow
+                  >(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$LocalAcademicTransitionsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$ClassSyncDatabase,
+      $LocalAcademicTransitionsTable,
+      LocalAcademicTransitionRow,
+      $$LocalAcademicTransitionsTableFilterComposer,
+      $$LocalAcademicTransitionsTableOrderingComposer,
+      $$LocalAcademicTransitionsTableAnnotationComposer,
+      $$LocalAcademicTransitionsTableCreateCompanionBuilder,
+      $$LocalAcademicTransitionsTableUpdateCompanionBuilder,
+      (
+        LocalAcademicTransitionRow,
+        BaseReferences<
+          _$ClassSyncDatabase,
+          $LocalAcademicTransitionsTable,
+          LocalAcademicTransitionRow
+        >,
+      ),
+      LocalAcademicTransitionRow,
+      PrefetchHooks Function()
+    >;
 
 class $ClassSyncDatabaseManager {
   final _$ClassSyncDatabase _db;
@@ -10383,5 +10964,10 @@ class $ClassSyncDatabaseManager {
       $$AcademicSnapshotCheckpointsTableTableManager(
         _db,
         _db.academicSnapshotCheckpoints,
+      );
+  $$LocalAcademicTransitionsTableTableManager get localAcademicTransitions =>
+      $$LocalAcademicTransitionsTableTableManager(
+        _db,
+        _db.localAcademicTransitions,
       );
 }

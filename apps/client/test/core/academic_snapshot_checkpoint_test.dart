@@ -556,6 +556,7 @@ void main() {
         await migrated.customStatement(
           'DROP TABLE academic_snapshot_checkpoints',
         );
+        await migrated.customStatement('DROP TABLE local_academic_transitions');
         await migrated.customStatement('PRAGMA user_version=11');
         await migrated.close();
         migrated = ClassSyncDatabase(NativeDatabase(file));

@@ -258,3 +258,40 @@ legacy v2 access. Legacy enrollment revalidates the initial admission after
 HTTP under the same guard before persisting its response. This prevents a
 delayed local legacy credential from being written after a newer account
 pairing, but is not a guarantee of remote revocation or cross-isolate safety.
+
+### Dormant device-local transition journal (schema v13)
+
+The additive v13 migration creates a singleton ordering marker, initially
+idle at epoch zero, without inferring an account, changing settings, or
+rewriting existing academic, provider or queue rows as part of this addition.
+Fresh creation and the complete ordered forward migration, including any
+previously defined historical changes, commit the schema, journal seed and
+physical SQLite version together. A failed migration can retry from the
+unchanged previous schema. Drift may repeat the already committed version
+marker after the callback; a delayed current-version opener checks the
+physical marker again within the transaction and does not replay the chain
+or reset the journal. An existing journal is not reseeded when a migration
+version update was interrupted; missing or malformed state or an unexpected
+physical schema version is refused by the journal. This client also refuses to downgrade an unknown newer schema; older
+binaries cannot be assumed to have that guard. It stores only an exact bounded
+epoch, transition phase, kind and a non-secret operation UUID, not credentials,
+owner identifiers, payloads, timestamps or remote results.
+
+A reservation, start and completion each compare-and-swap the exact current
+row and advance the epoch. Only an unstarted reservation can be canceled;
+starting must be committed before any possible effect. Live instance-bound
+handles cannot be reconstructed from reopened pending records. A started
+record is never automatically cleared, expired, taken over or retried. A
+matching handle establishes ordering only, not ownership or evidence that
+an external operation completed. Nested transactions cannot return a durable
+transition handle before their outer commit.
+
+The journal has no runtime consumers and does not change the read-only local
+admission probe or enable restoration, pairing, revocation or upload. Before
+activation, every relevant credential, settings, job and academic write
+boundary (including independent background processes) needs coordinated
+participation, verified side effects and explicit interrupted-operation
+recovery. Synthetic SQLite contention and migration tests are not proof of
+atomic cross-store behavior, old-binary exclusion, native storage reliability
+or remote revocation. No actual user database migration has been performed
+as part of this engineering slice.

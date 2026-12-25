@@ -1,0 +1,201 @@
+{
+  "source": "edcd0c91c27556aec4a0e4433802e77395009182",
+  "version": 12,
+  "tables": [
+    {
+      "name": "academic_cache_records",
+      "sql": "CREATE TABLE \"academic_cache_records\" (\"record_key\" TEXT NOT NULL, \"source\" TEXT NOT NULL, \"kind\" TEXT NOT NULL, \"external_id\" TEXT NOT NULL, \"subject_id\" TEXT NULL, \"title\" TEXT NOT NULL, \"starts_at\" INTEGER NULL, \"ends_at\" INTEGER NULL, \"payload_json\" TEXT NOT NULL, \"fingerprint\" TEXT NOT NULL, \"changed_fields_json\" TEXT NOT NULL DEFAULT '[]', \"last_changed_at\" INTEGER NULL, \"synced_at\" INTEGER NOT NULL, PRIMARY KEY (\"record_key\"))",
+      "rows": [
+        {
+          "record_key": "manual:evaluation:synthetic-manual",
+          "source": "manual",
+          "kind": "evaluation",
+          "external_id": "synthetic-manual",
+          "subject_id": null,
+          "title": "Synthetic first",
+          "starts_at": 1798156800,
+          "ends_at": null,
+          "payload_json": "{\"title\":\"Synthetic second\"}",
+          "fingerprint": "{\"title\":\"Synthetic second\"}",
+          "changed_fields_json": "[\"title\"]",
+          "last_changed_at": 1798162889,
+          "synced_at": 1798156800
+        },
+        {
+          "record_key": "portal:evaluation:synthetic-import",
+          "source": "portal",
+          "kind": "evaluation",
+          "external_id": "synthetic-import",
+          "subject_id": null,
+          "title": "Synthetic imported",
+          "starts_at": 1798156800,
+          "ends_at": null,
+          "payload_json": "{\"title\":\"Synthetic imported\"}",
+          "fingerprint": "{\"title\":\"Synthetic imported\"}",
+          "changed_fields_json": "[]",
+          "last_changed_at": null,
+          "synced_at": 1798156800
+        }
+      ]
+    },
+    {
+      "name": "academic_change_records",
+      "sql": "CREATE TABLE \"academic_change_records\" (\"id\" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, \"record_key\" TEXT NOT NULL, \"kind\" TEXT NOT NULL, \"previous_payload_json\" TEXT NOT NULL, \"changed_fields_json\" TEXT NOT NULL, \"changed_at\" INTEGER NOT NULL)",
+      "rows": [
+        {
+          "id": 1,
+          "record_key": "manual:evaluation:synthetic-manual",
+          "kind": "evaluation",
+          "previous_payload_json": "{\"title\":\"Synthetic first\"}",
+          "changed_fields_json": "[\"title\"]",
+          "changed_at": 1798162889
+        }
+      ]
+    },
+    {
+      "name": "academic_snapshot_checkpoints",
+      "sql": "CREATE TABLE \"academic_snapshot_checkpoints\" (\"id\" INTEGER NOT NULL DEFAULT 1, \"owner_account_id\" TEXT NOT NULL, \"writer_id\" TEXT NOT NULL, \"snapshot_json\" TEXT NOT NULL, \"confirmed_revision\" INTEGER NOT NULL DEFAULT 0, \"remote_fingerprint\" TEXT NULL, \"generation\" INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (\"id\"), CHECK (id = 1))",
+      "rows": [
+        {
+          "id": 1,
+          "owner_account_id": "synthetic-owner",
+          "writer_id": "dbd14fab-a515-4800-bf1e-34633dcd5ea8",
+          "snapshot_json": "{\"accountId\":\"synthetic-owner\",\"clock\":{},\"records\":[],\"schemaVersion\":1,\"scope\":\"academic\"}",
+          "confirmed_revision": 0,
+          "remote_fingerprint": null,
+          "generation": 0
+        }
+      ]
+    },
+    {
+      "name": "cached_subjects",
+      "sql": "CREATE TABLE \"cached_subjects\" (\"notion_id\" TEXT NOT NULL, \"name\" TEXT NOT NULL, \"year\" TEXT NOT NULL, \"semester\" TEXT NOT NULL, \"status\" TEXT NOT NULL, \"notion_url\" TEXT NULL, \"aliases_json\" TEXT NOT NULL DEFAULT '[]', \"professors_json\" TEXT NOT NULL DEFAULT '[]', \"schedule_hints_json\" TEXT NOT NULL DEFAULT '[]', \"last_synced_at\" INTEGER NOT NULL, PRIMARY KEY (\"notion_id\"))",
+      "rows": [
+        {
+          "notion_id": "synthetic-subject",
+          "name": "Synthetic subject",
+          "year": "1",
+          "semester": "1",
+          "status": "In progress",
+          "notion_url": null,
+          "aliases_json": "[]",
+          "professors_json": "[]",
+          "schedule_hints_json": "[]",
+          "last_synced_at": 1798156800
+        }
+      ]
+    },
+    {
+      "name": "classification_corrections",
+      "sql": "CREATE TABLE \"classification_corrections\" (\"id\" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, \"title_pattern\" TEXT NULL, \"speaker_hint\" TEXT NULL, \"weekday\" INTEGER NULL, \"time_hint\" TEXT NULL, \"subject_id\" TEXT NOT NULL, \"subject_name\" TEXT NOT NULL, \"created_at\" INTEGER NOT NULL)",
+      "rows": [
+        {
+          "id": 1,
+          "title_pattern": "synthetic lecture",
+          "speaker_hint": null,
+          "weekday": null,
+          "time_hint": null,
+          "subject_id": "synthetic-subject",
+          "subject_name": "Synthetic subject",
+          "created_at": 1798162889
+        }
+      ]
+    },
+    {
+      "name": "job_events",
+      "sql": "CREATE TABLE \"job_events\" (\"id\" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, \"job_id\" TEXT NOT NULL REFERENCES sync_jobs (id), \"stage\" TEXT NOT NULL, \"message\" TEXT NOT NULL, \"created_at\" INTEGER NOT NULL)",
+      "rows": [
+        {
+          "id": 1,
+          "job_id": "synthetic-job",
+          "stage": "discovered",
+          "message": "Transcript discovered",
+          "created_at": 1798162889
+        }
+      ]
+    },
+    {
+      "name": "settings_records",
+      "sql": "CREATE TABLE \"settings_records\" (\"id\" INTEGER NOT NULL DEFAULT 1, \"display_name\" TEXT NOT NULL DEFAULT '', \"setup_complete\" INTEGER NOT NULL CHECK (\"setup_complete\" IN (0, 1)), \"automatic_sync\" INTEGER NOT NULL CHECK (\"automatic_sync\" IN (0, 1)), \"launch_with_windows\" INTEGER NOT NULL CHECK (\"launch_with_windows\" IN (0, 1)), \"start_minimized\" INTEGER NOT NULL DEFAULT 1 CHECK (\"start_minimized\" IN (0, 1)), \"sync_on_launch\" INTEGER NOT NULL CHECK (\"sync_on_launch\" IN (0, 1)), \"background_mobile_sync\" INTEGER NOT NULL CHECK (\"background_mobile_sync\" IN (0, 1)), \"notifications_enabled\" INTEGER NOT NULL DEFAULT 1 CHECK (\"notifications_enabled\" IN (0, 1)), \"polling_minutes\" INTEGER NOT NULL, \"overlap_hours\" INTEGER NOT NULL, \"worker_count\" INTEGER NOT NULL, \"keep_transcripts\" INTEGER NOT NULL CHECK (\"keep_transcripts\" IN (0, 1)), \"clean_completed_payloads\" INTEGER NOT NULL CHECK (\"clean_completed_payloads\" IN (0, 1)), \"diagnostics_retention_days\" INTEGER NOT NULL, \"use_ai_classification\" INTEGER NOT NULL DEFAULT 1 CHECK (\"use_ai_classification\" IN (0, 1)), \"academic_integrations_enabled\" INTEGER NOT NULL DEFAULT 1 CHECK (\"academic_integrations_enabled\" IN (0, 1)), \"classification_model\" TEXT NOT NULL, \"summary_model\" TEXT NOT NULL, \"auto_classify_threshold\" REAL NOT NULL, \"review_threshold\" REAL NOT NULL, \"summary_language\" TEXT NOT NULL, \"summary_detail\" TEXT NOT NULL, \"notion_metadata_enabled\" INTEGER NOT NULL CHECK (\"notion_metadata_enabled\" IN (0, 1)), \"notion_subjects_data_source_id\" TEXT NULL, \"notion_summaries_data_source_id\" TEXT NULL, \"relay_base_url\" TEXT NULL, PRIMARY KEY (\"id\"))",
+      "rows": [
+        {
+          "id": 1,
+          "display_name": "Synthetic only",
+          "setup_complete": 1,
+          "automatic_sync": 1,
+          "launch_with_windows": 1,
+          "start_minimized": 1,
+          "sync_on_launch": 1,
+          "background_mobile_sync": 1,
+          "notifications_enabled": 1,
+          "polling_minutes": 360,
+          "overlap_hours": 48,
+          "worker_count": 1,
+          "keep_transcripts": 0,
+          "clean_completed_payloads": 1,
+          "diagnostics_retention_days": 14,
+          "use_ai_classification": 1,
+          "academic_integrations_enabled": 1,
+          "classification_model": "gemini-3.1-flash-lite",
+          "summary_model": "gemini-3.8-flash",
+          "auto_classify_threshold": 0.85,
+          "review_threshold": 0.6,
+          "summary_language": "Português (Portugal)",
+          "summary_detail": "detailed",
+          "notion_metadata_enabled": 1,
+          "notion_subjects_data_source_id": "synthetic-subjects",
+          "notion_summaries_data_source_id": "synthetic-summaries",
+          "relay_base_url": "https://relay.example.invalid"
+        }
+      ]
+    },
+    {
+      "name": "sync_cursors",
+      "sql": "CREATE TABLE \"sync_cursors\" (\"source\" TEXT NOT NULL, \"cursor_at\" INTEGER NOT NULL, PRIMARY KEY (\"source\"))",
+      "rows": [
+        {
+          "source": "synthetic-cursor",
+          "cursor_at": 1798156800
+        }
+      ]
+    },
+    {
+      "name": "sync_jobs",
+      "sql": "CREATE TABLE \"sync_jobs\" (\"id\" TEXT NOT NULL, \"fireflies_id\" TEXT NOT NULL UNIQUE, \"meeting_title\" TEXT NOT NULL, \"meeting_date\" INTEGER NOT NULL, \"fireflies_url\" TEXT NULL, \"status\" TEXT NOT NULL DEFAULT 'discovered', \"source_type\" TEXT NOT NULL DEFAULT 'fireflies', \"subject_id\" TEXT NULL, \"subject_name\" TEXT NULL, \"classification_confidence\" REAL NULL, \"classification_candidates_json\" TEXT NULL, \"transcript_json\" TEXT NULL, \"summary_title\" TEXT NULL, \"summary_json\" TEXT NULL, \"summary_partials_json\" TEXT NULL, \"summary_replacement_json\" TEXT NULL, \"publication_attempt_source\" TEXT NULL, \"notion_page_id\" TEXT NULL, \"notion_url\" TEXT NULL, \"reprocess_mode\" TEXT NULL, \"attempt_count\" INTEGER NOT NULL DEFAULT 0, \"next_retry_at\" INTEGER NULL, \"last_error_type\" TEXT NULL, \"last_error_message\" TEXT NULL, \"discovered_at\" INTEGER NOT NULL, \"started_at\" INTEGER NULL, \"updated_at\" INTEGER NOT NULL, \"completed_at\" INTEGER NULL, \"lease_owner\" TEXT NULL, \"lease_expires_at\" INTEGER NULL, PRIMARY KEY (\"id\"))",
+      "rows": [
+        {
+          "id": "synthetic-job",
+          "fireflies_id": "synthetic-recording",
+          "meeting_title": "Synthetic lecture",
+          "meeting_date": 1798156800,
+          "fireflies_url": null,
+          "status": "discovered",
+          "source_type": "fireflies",
+          "subject_id": null,
+          "subject_name": null,
+          "classification_confidence": null,
+          "classification_candidates_json": null,
+          "transcript_json": null,
+          "summary_title": null,
+          "summary_json": null,
+          "summary_partials_json": null,
+          "summary_replacement_json": null,
+          "publication_attempt_source": null,
+          "notion_page_id": null,
+          "notion_url": null,
+          "reprocess_mode": null,
+          "attempt_count": 0,
+          "next_retry_at": null,
+          "last_error_type": null,
+          "last_error_message": null,
+          "discovered_at": 1798162889,
+          "started_at": null,
+          "updated_at": 1798162889,
+          "completed_at": null,
+          "lease_owner": null,
+          "lease_expires_at": null
+        }
+      ]
+    }
+  ]
+}
