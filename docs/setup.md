@@ -70,6 +70,27 @@ If no complete configuration has been synced, finish setup and sync on the
 first device, then retry. Recovery never replaces a missing remote snapshot
 with the new device's blank defaults. Keep the recovery code private.
 
+**A recovery code is not a full backup.** Initial recovery restores saved
+configuration; a later successful device sync can also recover the encrypted
+jobs snapshot, limited to 500 job metadata entries and 500 lecture-derived tasks.
+Supporting transcript evidence, manual evaluations and grades, standalone tasks,
+imported academic caches/history, device-specific notification/startup/background
+settings, cached transcripts and full generated content remain local. Previously
+published Notion pages remain in Notion. Keep the original app data; verifying
+recovered configuration does not protect your local-only records. In-app
+academic backup and restore are not available yet, including for a standalone
+academic workspace.
+
+**Account & device sync → Disconnect this device** removes local account access
+and the decryption key, not local records, source credentials, cloud snapshots
+or other devices' access. It does not delete the cloud account or revoke a
+lost device. There is no email recovery; protect the recovery code in a
+password manager. A separate **Storage & privacy → Purge stored lecture
+content** removes local transcripts, partial AI work and summaries (including
+saved old summary content in a pending replacement), while job metadata, academic records, account
+access and published Notion pages remain. This is not a full local-profile or
+cloud-account purge.
+
 ## Before opening ClassSync
 
 1. In Fireflies, open **Settings → Personal → Developer settings** and copy the
