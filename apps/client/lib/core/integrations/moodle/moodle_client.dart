@@ -479,14 +479,19 @@ class MoodleClient {
     var stopStatuses = false;
     Future<void> readStatus(MoodleAssignment assignment) async {
       try {
+        final assignmentId = int.parse(assignment.externalId);
         final status = await _call(
           token,
           'mod_assign_get_submission_status',
-          parameters: {'assignid': int.parse(assignment.externalId)},
+          parameters: {'assignid': assignmentId},
           maxAttempts: 1,
           timeout: const Duration(seconds: 5),
         );
-        final value = decodeSubmissionState(status, userId: userId);
+        final value = decodeSubmissionState(
+          status,
+          userId: userId,
+          assignmentId: assignmentId,
+        );
         if (value != null) {
           statuses[assignment.externalId] = assignment.copyWith(
             submissionState: value,
@@ -1182,15 +1187,31 @@ class MoodleClient {
       ? value as String
       : null;
 
-  static String? decodeSubmissionState(dynamic json, {int? userId}) {
+  static String? decodeSubmissionState(
+    dynamic json, {
+    int? userId,
+    int? assignmentId,
+  }) {
     if (json is! Map || !_noWarnings(json['warnings'])) return null;
     final attempt = json['lastattempt'];
     if (attempt is! Map) return null;
     final submission = attempt['submission'];
     if (submission is Map) {
+      // The Web Service requires a student ID. Assignment and latest are
+      // optional, but when supplied they must confirm this specific attempt.
       if (userId != null &&
-          submission['userid'] != null &&
-          submission['userid'] != userId) {
+          (!_positiveId(submission['userid']) ||
+              submission['userid'] != userId)) {
+        return null;
+      }
+      if (assignmentId != null &&
+          submission.containsKey('assignment') &&
+          (!_positiveId(submission['assignment']) ||
+              submission['assignment'] != assignmentId)) {
+        return null;
+      }
+      if (submission.containsKey('latest') &&
+          (submission['latest'] is! int || submission['latest'] != 1)) {
         return null;
       }
       return _submissionValue(submission['status']);

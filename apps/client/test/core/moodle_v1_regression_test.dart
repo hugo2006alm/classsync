@@ -57,6 +57,62 @@ Map<String, Object> _discussion(int id) => {
 
 void main() {
   test(
+    'same-title assignments only hydrate status for the requested student and instance',
+    () async {
+      final near = _epoch(_now.add(const Duration(days: 2)));
+      final responses = <int, Map<String, Object?>>{
+        11: {'userid': 1, 'assignment': 11, 'latest': 1},
+        12: {'userid': 1, 'assignment': 11},
+        13: {'userid': 2, 'assignment': 13},
+        14: {'assignment': 14},
+        15: {'userid': 1},
+        16: {'userid': 1, 'assignment': 16, 'latest': 0},
+        17: {'userid': 1, 'assignment': null},
+        18: {'userid': 1, 'assignment': '18'},
+        19: {'userid': 1, 'assignment': 19, 'latest': '1'},
+      };
+      final client = _client(
+        (function, params) => switch (function) {
+          'core_webservice_get_site_info' => {
+            'userid': 1,
+            'functions': [
+              {'name': 'mod_assign_get_submission_status'},
+            ],
+          },
+          'core_enrol_get_users_courses' => [_course(42)],
+          'mod_assign_get_assignments' => {
+            'courses': [
+              _courseAssignments(42, [
+                for (final id in responses.keys) _assignment(id, due: near),
+              ]),
+            ],
+          },
+          'mod_assign_get_submission_status' => {
+            'lastattempt': {
+              'submission': {
+                ...responses[params['assignid']]!,
+                'status': 'submitted',
+              },
+            },
+          },
+          _ => throw StateError(function),
+        },
+      );
+
+      final bundle = await client.synchronize('fixture');
+      expect(bundle.assignmentSnapshotComplete, isTrue);
+      expect(bundle.assignments, hasLength(responses.length));
+      for (final item in bundle.assignments) {
+        expect(
+          item.submissionState,
+          const {'11', '15'}.contains(item.externalId) ? 'submitted' : null,
+          reason: 'assignment ${item.externalId}',
+        );
+      }
+    },
+  );
+
+  test(
     'malformed or over-budget enrolled list cannot be committed as complete',
     () async {
       for (final broken in <Object>[

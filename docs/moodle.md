@@ -81,6 +81,10 @@ Scope permissions and malformed optional data must not erase the last known
 valid mark or submission state. Submission hydration remains bounded to 12
 near deadlines; other states may be unknown or last known. It does not infer a
 submission from disabled submission controls or unsupported status strings.
+This lookup requires the submission's student ID to match the connected user.
+The assignment instance ID and latest-attempt flag are optional in Moodle;
+if present, they must match the request and identify the latest attempt.
+A contradictory response does not replace a saved submission state.
 Group-only state that is not proven for the connected student remains outside
 this dated-task hydration contract.
 
