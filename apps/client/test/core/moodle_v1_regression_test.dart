@@ -56,6 +56,25 @@ Map<String, Object> _discussion(int id) => {
 };
 
 void main() {
+  test('unscoped assignment metadata cannot mark a task submitted', () async {
+    final client = _client(
+      (function, _) => switch (function) {
+        'core_webservice_get_site_info' => {'userid': 1, 'functions': []},
+        'core_enrol_get_users_courses' => [_course(42)],
+        'mod_assign_get_assignments' => {
+          'courses': [
+            _courseAssignments(42, [
+              {..._assignment(11), 'submissionstatus': 'submitted'},
+            ]),
+          ],
+        },
+        _ => throw StateError(function),
+      },
+    );
+    final bundle = await client.synchronize('fixture');
+    expect(bundle.assignments.single.submissionState, isNull);
+  });
+
   test(
     'same-title assignments only hydrate status for the requested student and instance',
     () async {

@@ -81,6 +81,7 @@ Scope permissions and malformed optional data must not erase the last known
 valid mark or submission state. Submission hydration remains bounded to 12
 near deadlines; other states may be unknown or last known. It does not infer a
 submission from disabled submission controls or unsupported status strings.
+Course-wide assignment metadata is not evidence of a user's submission.
 This lookup requires the submission's student ID to match the connected user.
 The assignment instance ID and latest-attempt flag are optional in Moodle;
 if present, they must match the request and identify the latest attempt.

@@ -1088,7 +1088,8 @@ class MoodleClient {
           ? '$baseUrl/course/view.php?id=$courseId'
           : '$baseUrl/mod/assign/view.php?id=$moduleId',
       moduleId: moduleId,
-      submissionState: _submissionValue(item['submissionstatus']),
+      // Assignment list rows have no verified student submission state.
+      // Only hydrate from mod_assign_get_submission_status.
       modifiedAt: modified == null
           ? null
           : DateTime.fromMillisecondsSinceEpoch(modified * 1000, isUtc: true),
