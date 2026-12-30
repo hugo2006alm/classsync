@@ -141,10 +141,14 @@ void main() {
           expect(find.byType(AcademicScreen), findsOneWidget, reason: path);
           expect(find.text('Library'), findsNothing);
         }
-        expect(fixture.container.exists(notionLibraryProvider), isFalse);
+        final activeProviders = fixture.container
+            .allProviders()
+            .map((entry) => entry.provider)
+            .toSet();
+        expect(activeProviders, isNot(contains(notionLibraryProvider)));
         expect(
-          fixture.container.exists(notionPageContentProvider('synthetic')),
-          isFalse,
+          activeProviders,
+          isNot(contains(notionPageContentProvider('synthetic'))),
         );
         router.go('/settings');
         await tester.pumpAndSettle();
