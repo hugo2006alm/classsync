@@ -20,6 +20,7 @@ import '../../domain/academic/manual_grade_validation.dart';
 import '../../domain/academic/academic_models.dart';
 import '../../domain/academic/portal_record_validation.dart';
 import '../../domain/academic/grade_roster_term.dart';
+import '../../domain/academic/school_calendar_projection.dart';
 import '../../core/academic/academic_sync_service.dart';
 import '../../core/integrations/portal/portal_edition_exam_calendar.dart';
 import '../shared/page_frame.dart';
@@ -1265,13 +1266,13 @@ class _SchoolCalendarSection extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final entries =
-        records
-            .where((item) => item.kind == AcademicRecordKind.schoolCalendar)
-            .map((item) => SchoolCalendarEntry.fromJson(item.payload))
-            .toList()
-          ..sort((a, b) => a.start.compareTo(b.start));
-    if (entries.isEmpty) {
+    final projection = SchoolCalendarProjection.fromEntries(
+      records
+          .where((item) => item.kind == AcademicRecordKind.schoolCalendar)
+          .map((item) => SchoolCalendarEntry.fromJson(item.payload)),
+      now: DateTime.now(),
+    );
+    if (projection.isEmpty) {
       return const EmptyState(
         icon: Icons.date_range_outlined,
         title: 'No school calendar cached',
@@ -1279,16 +1280,11 @@ class _SchoolCalendarSection extends ConsumerWidget {
             'Reload to import teaching periods, breaks and exam seasons from Portal.',
       );
     }
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final upcoming = entries
-        .where((item) => !item.end.isBefore(today))
-        .toList();
-    final visible = upcoming.take(6).toList();
-    final later = upcoming.skip(visible.length).toList();
-    final past = entries.where((item) => item.end.isBefore(today)).toList()
-      ..sort((a, b) => b.start.compareTo(a.start));
-    final url = entries.first.sourceUrl;
+    final today = projection.today;
+    final visible = projection.visible;
+    final later = projection.later;
+    final past = projection.past;
+    final url = projection.sourceUrl;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1296,9 +1292,9 @@ class _SchoolCalendarSection extends ConsumerWidget {
           children: [
             Expanded(
               child: Text(
-                upcoming.isEmpty
+                projection.upcomingCount == 0
                     ? 'No dates ahead'
-                    : 'Coming up · ${upcoming.length}',
+                    : 'Coming up · ${projection.upcomingCount}',
                 style: Theme.of(context).textTheme.titleMedium,
               ),
             ),
