@@ -2892,7 +2892,9 @@ class IsepPortalParser {
           lecturer: element.attributes['data-lecturer'],
           sourceUrl: sourceUrl,
           exceptional: element.attributes['data-exceptional'] == 'true',
-          cancelled: element.attributes['data-cancelled'] == 'true',
+          cancelled:
+              attributes['data-cancelled'] == 'true' ||
+              _cancelledLesson(attributes['data-type'] ?? ''),
         ),
       );
     }
