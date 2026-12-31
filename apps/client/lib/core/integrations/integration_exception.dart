@@ -71,6 +71,7 @@ class IntegrationException implements Exception {
           ? '$integration is temporarily unavailable.'
           : '$integration rejected the request.',
       retryable: retryable,
+      retryAfter: status == 503 ? retryAfter : null,
       statusCode: status,
     );
   }
