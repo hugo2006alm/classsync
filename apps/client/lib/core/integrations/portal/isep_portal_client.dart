@@ -3703,6 +3703,7 @@ class IsepPortalParser {
     final grouped = <String, List<GradeComponent>>{};
     final invalid = <String>{};
     final minimumFinal = <String, double>{};
+    final labelsByIdentity = <String, Set<String>>{};
     for (final row in rows) {
       final label = _value(row, const [
         'formula',
@@ -3728,6 +3729,11 @@ class IsepPortalParser {
           const {'total', 'classificacao final'}.contains(_normalize(title))) {
         continue;
       }
+      // Alternative labels become normalized persisted IDs. Distinct labels
+      // that collide must not silently overwrite each other in the cache,
+      // even when one of the alternatives has invalid or incomplete weights.
+      final identity = _normalize(label);
+      labelsByIdentity.putIfAbsent(identity, () => {}).add(label);
       // A component row with an absent weight cannot complete an official
       // formula even if the remaining rows happen to add up to 100%.
       if (raw.isEmpty) {
@@ -3796,6 +3802,8 @@ class IsepPortalParser {
     return [
       for (final entry in grouped.entries)
         if (!invalid.contains(entry.key) &&
+            _normalize(entry.key).isNotEmpty &&
+            labelsByIdentity[_normalize(entry.key)]?.length == 1 &&
             entry.value.length <= 20 &&
             entry.value.map((grade) => _normalize(grade.name)).toSet().length ==
                 entry.value.length &&
