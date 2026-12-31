@@ -206,8 +206,9 @@ SERAA lesson-type row with its `Id` (when explicitly `TP`, `PL`, or
 `TC`). The corresponding `ResumoFaltas.Numero` is the absence count;
 late arrivals and excused absences shown separately are not added to it.
 `CDET`, unknown or contradictory category labels cannot establish counts;
-repeated official group rows are rejected rather than summed. Same-name course
-editions retain separate records. Ordinary aggregate refreshes may retain the
+repeated official group rows are rejected rather than summed. Otherwise identical
+rows require distinct group IDs, regardless of JSON key order. Same-name
+course editions retain separate records. Ordinary aggregate refreshes may retain the
 proven same-edition, same-term plan for up to seven days, but never borrow an
 old missed count. A requested full plan recheck that cannot reconfirm a
 denominator shows it as unknown while retaining newly verified official counts;
