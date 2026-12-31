@@ -1043,7 +1043,14 @@ void main() {
                 'data-type="$type" data-cancelled="$cancelled"></div>';
             body = jsonEncode({
               'd': [
-                slot('TP$index', 0, 'TP'),
+                if (weekMode == 'label-cancel' && index == 2)
+                  slot(
+                    'TP$index',
+                    0,
+                    'TP cancelada',
+                  ).replaceFirst(' data-cancelled="false"', '')
+                else
+                  slot('TP$index', 0, 'TP'),
                 slot('PL$index', 1, 'PL'),
                 if (index == 2) slot('copy', 1, 'PL'),
                 if (index == 2) slot('wrong-edition', 2, 'PL', false, 100),
@@ -1167,6 +1174,11 @@ void main() {
         reason: mode,
       );
     }
+    prior.clear();
+    weekMode = 'label-cancel';
+    final reduced = (await client.getAbsences(estimateTotals: true)).single;
+    expect(reduced.byType.map((row) => row.plannedClasses), [2, 3]);
+    expect(reduced.byType.map((row) => row.limit), [0, 1]);
     for (final mode in ['makeup', 'overlap', 'tc', 'unknown', 'theory']) {
       prior.clear();
       weekMode = mode;

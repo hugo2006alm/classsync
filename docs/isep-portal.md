@@ -191,7 +191,9 @@ matching academic year and semester in the enrolled student's personal
 timetable. A dated semester row on the official calendar bounds the search even
 when its teaching blocks are separate rows; exam-only rows do not establish a
 semester. Exact edition/type matching, duplicate slots, explicit
-cancellations and make-up sessions are treated separately. Exact duplicates
+cancellations and make-up sessions are treated separately. A lesson type such as
+`TP cancelada` marks a cancellation even without a separate `data-cancelled`
+flag. Exact duplicates
 count once; unresolved overlapping intervals of the same course/type and
 ambiguous course editions or unknown class types do not produce a timetable
 allowance. Independent explicit Portal plans remain authoritative when
