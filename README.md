@@ -283,7 +283,9 @@ existing installation:
 - Logs and diagnostics redact tokens, Authorization headers, transcripts, and
   generated summaries.
 - Automatic cleanup can remove completed transcript payloads while retaining
-  audit metadata.
+  audit metadata. This also applies when the relay confirms publication after
+  an interruption or on another device. A saved Notion link is retained only
+  for the same page.
 - Relay loss falls back to overlap-window Fireflies polling.
 - Ambiguous or manual-only classifications stop in **Needs review** before
   publishing or attributing tasks. A changed class or regenerated summary uses

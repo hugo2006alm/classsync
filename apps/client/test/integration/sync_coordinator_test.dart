@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:classsync/core/database/classsync_database.dart';
 import 'package:classsync/core/integrations/fireflies/fireflies_client.dart';
@@ -154,6 +155,163 @@ void main() {
       }
     },
   );
+
+  test(
+    'startup recovers a relay commit after interrupted local completion',
+    () async {
+      await database.customStatement(
+        "CREATE TRIGGER interrupt_completion BEFORE UPDATE OF status ON sync_jobs "
+        "WHEN NEW.status='success' BEGIN SELECT RAISE(ABORT, 'interrupted'); END",
+      );
+      await coordinator.run(SyncReason.manual);
+      final pending = (await database.readJobs()).single;
+      expect(pending.status, SyncJobStatus.failedRetryable);
+      expect(pending.transcriptJson, isNotNull);
+      expect(pending.notionUrl, 'https://notion.so/notion-page');
+      expect(relay.completedPages[pending.firefliesId], pending.notionPageId);
+
+      // Make the retry due without sleeping through the backoff.
+      await database.customStatement('DROP TRIGGER interrupt_completion');
+      await database.customStatement(
+        'UPDATE sync_jobs SET next_retry_at = NULL WHERE id = ?',
+        [pending.id],
+      );
+      final restarted = SyncCoordinator(
+        database: database,
+        credentials: _FakeCredentials(),
+        fireflies: fireflies,
+        gemini: gemini,
+        notion: notion,
+        relay: relay,
+        notifier: notifier,
+      );
+      await restarted.run(SyncReason.desktopStartup);
+      final recovered = (await database.readJob(pending.id))!;
+      expect(recovered.status, SyncJobStatus.duplicate);
+      expect(recovered.notionPageId, pending.notionPageId);
+      expect(recovered.notionUrl, pending.notionUrl);
+      expect(recovered.transcriptJson, isNull);
+      expect(recovered.lastErrorType, isNull);
+      expect(recovered.leaseOwner, isNull);
+      expect(notion.createCalls, 1);
+      expect(notion.contentCalls, 1);
+      expect(gemini.summaryCalls, 1);
+      expect(notifier.successes, 0);
+    },
+  );
+
+  test(
+    'a second device cleans up a relay-completed lecture by default',
+    () async {
+      relay.completedPages['meeting-1'] = 'another-page';
+      await coordinator.run(SyncReason.mobileBackground);
+
+      final job = (await database.readJobs()).single;
+      expect(job.status, SyncJobStatus.duplicate);
+      expect(job.notionPageId, 'another-page');
+      expect(job.transcriptJson, isNull);
+      expect(gemini.summaryCalls, 0);
+      expect(notion.createCalls, 0);
+      expect(notion.contentCalls, 0);
+    },
+  );
+
+  for (final id in ['   ', '---', ' - - ']) {
+    test(
+      'an empty relay page identity cannot trigger transcript cleanup: "$id"',
+      () async {
+        relay.completedPages['meeting-1'] = id;
+        await coordinator.run(SyncReason.mobileBackground);
+
+        final job = (await database.readJobs()).single;
+        expect(job.status, SyncJobStatus.queued);
+        expect(job.nextRetryAt, isNotNull);
+        expect(job.notionPageId, isNull);
+        expect(job.transcriptJson, isNotNull);
+        expect(notion.createCalls, 0);
+      },
+    );
+  }
+
+  test(
+    'lost relay response recovers the same page after SQLite reopens',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'classsync-retry-',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      final file = File('${directory.path}/retry.sqlite');
+      SyncCoordinator worker(ClassSyncDatabase db) => SyncCoordinator(
+        database: db,
+        credentials: _FakeCredentials(),
+        fireflies: fireflies,
+        gemini: gemini,
+        notion: notion,
+        relay: relay,
+        notifier: notifier,
+      );
+      final first = ClassSyncDatabase(NativeDatabase(file));
+      try {
+        await first.initialize();
+        await first.saveSettings(await database.readSettings());
+        relay.loseNextCompletionResponse = true;
+        await worker(first).run(SyncReason.manual);
+        final pending = (await first.readJobs()).single;
+        expect(pending.status, SyncJobStatus.failedRetryable);
+        expect(pending.transcriptJson, isNotNull);
+        expect(relay.completedPages[pending.firefliesId], pending.notionPageId);
+        relay.completedPages[pending.firefliesId] =
+            '  ${pending.notionPageId}  ';
+        await first.customStatement(
+          'UPDATE sync_jobs SET next_retry_at = NULL',
+        );
+      } finally {
+        await first.close();
+      }
+      final reopened = ClassSyncDatabase(NativeDatabase(file));
+      try {
+        await reopened.initialize();
+        await worker(reopened).run(SyncReason.desktopStartup);
+        final recovered = (await reopened.readJobs()).single;
+        expect(recovered.status, SyncJobStatus.duplicate);
+        expect(recovered.notionPageId, 'notion-page');
+        expect(recovered.notionUrl, 'https://notion.so/notion-page');
+        expect(recovered.transcriptJson, isNull);
+        expect(recovered.leaseOwner, isNull);
+        expect(notion.createCalls, 1);
+        expect(notion.contentCalls, 1);
+        expect(gemini.summaryCalls, 1);
+      } finally {
+        await reopened.close();
+      }
+    },
+  );
+
+  for (final (clean, keep) in [(true, true), (false, false)]) {
+    test(
+      'relay recovery honors retention without reusing a stale URL (clean: $clean, keep: $keep)',
+      () async {
+        await database.saveSettings(
+          (await database.readSettings()).copyWith(
+            cleanCompletedPayloads: clean,
+            keepTranscripts: keep,
+          ),
+        );
+        notion.failNextContentAppend = true;
+        await coordinator.run(SyncReason.manual);
+        final pending = (await database.readJobs()).single;
+        expect(pending.notionUrl, isNotNull);
+        relay.completedPages[pending.firefliesId] = 'another-page';
+        await coordinator.retryJob(pending.id);
+        final recovered = (await database.readJob(pending.id))!;
+        expect(recovered.status, SyncJobStatus.duplicate);
+        expect(recovered.notionPageId, 'another-page');
+        expect(recovered.notionUrl, isNull);
+        expect(recovered.transcriptJson, isNotNull);
+        expect(notion.createCalls, 1);
+      },
+    );
+  }
 
   test(
     'explicit rate limit releases intent and preserves Retry-After',
@@ -1310,6 +1468,7 @@ class _FakeNotion extends NotionClient {
 
 class _FakeRelay extends RelayClient {
   var claimCalls = 0;
+  var loseNextCompletionResponse = false;
   final completedPages = <String, String>{};
   final publicationIntents = <String, String>{};
   var claimBusy = false;
@@ -1364,6 +1523,15 @@ class _FakeRelay extends RelayClient {
     required String notionPageId,
   }) async {
     completedPages[firefliesId] = notionPageId;
+    if (loseNextCompletionResponse) {
+      loseNextCompletionResponse = false;
+      throw const IntegrationException(
+        integration: 'ClassSync Relay',
+        code: 'timeout',
+        userMessage: 'Completion response timed out',
+        retryable: true,
+      );
+    }
   }
 
   @override
