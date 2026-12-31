@@ -666,21 +666,33 @@ class SyncCoordinator {
           firefliesId: job.firefliesId,
           reprocessPageId: _reprocessClaimPage(job),
         );
+        final pageId = claim.notionPageId?.trim();
         if (claim.completed &&
-            claim.notionPageId != null &&
+            pageId != null &&
+            notionPageIdentity(pageId).trim().isNotEmpty &&
             replacement == null) {
+          // A previous attempt can commit on the relay and stop before the
+          // local completion checkpoint. The relay only returns a page ID.
+          final samePage =
+              job.notionPageId != null &&
+              notionPageIdentity(job.notionPageId!.trim()) ==
+                  notionPageIdentity(pageId);
+          final pageUrl = samePage ? job.notionUrl : null;
           await _checkpoint(jobId, owner, () async {
-            await _database.saveNotionPage(jobId, claim.notionPageId!, null);
+            await _database.saveNotionPage(jobId, pageId, pageUrl);
             await _database.setJobStatus(
               jobId,
               SyncJobStatus.duplicate,
-              'Another device already published this lecture',
+              'Relay confirmed this lecture was already published',
               terminal: true,
             );
+            if (settings.cleanCompletedPayloads && !settings.keepTranscripts) {
+              await _database.clearTranscriptPayload(jobId);
+            }
           });
           return true;
         }
-        if (!claim.acquired &&
+        if ((!claim.acquired || claim.completed) &&
             !(claim.completed &&
                 replacement?.newPageId != null &&
                 notionPageIdentity(claim.notionPageId ?? '') ==
