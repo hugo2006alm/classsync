@@ -1,6 +1,8 @@
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:collection/collection.dart' show DeepCollectionEquality;
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:html/dom.dart';
@@ -4239,12 +4241,25 @@ class IsepPortalParser {
         // CDET is the official group identity. A repeated row is an
         // incomplete/contradictory source, not a second attendance count.
         final groups = <String>{};
+        // Legacy rows may omit CDET. Compare their complete payloads without
+        // depending on JSON object key order, including nested summaries.
+        const equality = DeepCollectionEquality();
+        final payloadHasGroup = HashMap<Map<String, dynamic>, bool>(
+          equals: equality.equals,
+          hashCode: equality.hash,
+        );
         for (final type in lessonTypes) {
           final group = '${type['CDET'] ?? ''}'.trim();
-          final key = group.isEmpty
-              ? 'payload:${jsonEncode(type)}'
-              : 'group:$group';
-          if (!groups.add(key)) throw unknownAttendance;
+          if (group.isNotEmpty && !groups.add(group)) throw unknownAttendance;
+          final payload = {...type}..remove('CDET');
+          final previousHasGroup = payloadHasGroup[payload];
+          // Identical counts are legitimate only when two distinct group
+          // identifiers prove these are separate rows.
+          if (previousHasGroup != null &&
+              (!previousHasGroup || group.isEmpty)) {
+            throw unknownAttendance;
+          }
+          payloadHasGroup[payload] = group.isNotEmpty;
         }
         final edition = '${subject['CDE'] ?? ''}'.trim();
         final subjectId = [

@@ -203,6 +203,53 @@ void main() {
         );
       },
     );
+    test('unidentified groups cannot be counted twice by reordering JSON', () {
+      final original = {
+        'Sigla': 'TP',
+        'ResumoFaltas': {'Numero': 2, 'Horas': 4},
+      };
+      for (final duplicate in [
+        {'ResumoFaltas': original['ResumoFaltas'], 'Sigla': 'TP'},
+        {
+          'Sigla': 'TP',
+          'ResumoFaltas': {'Horas': 4, 'Numero': 2},
+        },
+        {...original, 'CDET': '  '},
+      ]) {
+        expect(
+          () => attendance([
+            course(91, [original, duplicate]),
+          ]),
+          throwsA(
+            isA<IntegrationException>().having(
+              (error) => error.code,
+              'code',
+              'attendance_unverified',
+            ),
+          ),
+        );
+      }
+    });
+    test('one missing group ID cannot prove two otherwise matching rows', () {
+      final identified = type('PL', 91, 2);
+      final anonymous = {...identified}..remove('CDET');
+      for (final pair in [
+        [identified, anonymous],
+        [anonymous, identified],
+      ]) {
+        expect(
+          () => attendance([course(91, pair)]),
+          throwsA(isA<IntegrationException>()),
+        );
+      }
+    });
+    test('distinct groups with identical counts retain the official total', () {
+      final row = attendance([
+        course(91, [type('TP', 1, 2), type('TP', 2, 2)]),
+      ]).single;
+      expect(row.absences, 4);
+      expect(row.byType, isEmpty);
+    });
     test('known nonattendance Id cannot be relabelled TC', () {
       final row = attendance([
         course(91, [
