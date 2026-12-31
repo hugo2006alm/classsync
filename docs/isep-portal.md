@@ -78,7 +78,10 @@ retained as provenance:
 - registration context: `inscrição em exames`, `inscrições em exames`;
 - enrolment comes from `getDisciplinesEvent`, current grades from
   `getPartialGradesEvent`, and academic history from `getStudentFileEvent` on
-  the student record page;
+  the student record page; consecutive, unambiguous academic-year labels and
+  exactly one latest panel are required for year-scoped enrolment and history.
+  A malformed year or truncated latest curriculum does not verify earlier data;
+  the affected section fails independently and retains its previous snapshot;
 - absences use the authenticated SERAA `GetStudentYearEditions` and
   `GetStudentAttendance` JSON methods;
 - the school calendar uses the read-only

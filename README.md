@@ -48,7 +48,9 @@ provider content are not fully translated yet. See [localization](docs/localizat
   pages and a direct Open in Notion action.
 - Read-only ISEP Portal integration for enrolment, timetable, official exams,
   published grades, academic history, absences, and the school calendar, with
-  fail-closed WebForms/JSON parsing. Grades imports weights and minimums from the
+  fail-closed WebForms/JSON parsing. Ambiguous enrolment or history year scopes
+  retain the last verified records instead of falling back to an older year.
+  Grades imports weights and minimums from the
   enrolled course edition. Absences counts TP and PL independently from the
   personal timetable and shows how many absences remain before the limit.
 - Moodle Web Services integration for enrolled courses, assignments, and
