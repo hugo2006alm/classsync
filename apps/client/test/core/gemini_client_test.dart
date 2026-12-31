@@ -207,6 +207,40 @@ void main() {
   );
 
   test(
+    'a Gemini 503 Retry-After header is handed to the queue without another request',
+    () async {
+      var count = 0;
+      final client = GeminiClient(
+        delay: (_) async => fail('Should not sleep inside the integration'),
+        dio: _stubDio((options, handler) {
+          count++;
+          final error = _apiError(options, 503, 'UNAVAILABLE', 'Capacity');
+          error.response!.headers.set('retry-after', '120');
+          handler.reject(error);
+        }),
+      );
+      await expectLater(
+        client.classify(
+          apiKey: 'test-key',
+          model: 'gemini-3.8-flash',
+          transcript: _transcript,
+          subjects: [_subject],
+        ),
+        throwsA(
+          isA<IntegrationException>()
+              .having((error) => error.code, 'code', 'capacity_unavailable')
+              .having(
+                (error) => error.retryAfter,
+                'deadline',
+                const Duration(seconds: 120),
+              ),
+        ),
+      );
+      expect(count, 1);
+    },
+  );
+
+  test(
     'a long Gemini Retry-After is handed to the queue without another request',
     () async {
       var count = 0;
