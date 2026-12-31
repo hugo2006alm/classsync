@@ -404,25 +404,21 @@ class MoodleClient {
               continue;
             }
             final id = item['id'] as int;
-            // Instance IDs are site-wide, not course or title scoped. An
-            // inconsistent duplicate must not overwrite one known assignment.
-            if (!seen.add(id)) {
+            // Record both identities before rejecting either. A repeated
+            // instance can also claim another assignment's module, even
+            // across batches or when its own deadline is malformed.
+            final repeated = !seen.add(id);
+            final module = item['cmid'];
+            final owner = _positiveId(module)
+                ? seenModules.putIfAbsent(module as int, () => id)
+                : id;
+            if (owner != id) byId.remove(owner.toString());
+            if (repeated ||
+                owner != id ||
+                !_validAssignmentRow(item, courseId)) {
               byId.remove(id.toString());
               assignmentsVerified = false;
               continue;
-            }
-            if (!_validAssignmentRow(item, courseId)) {
-              assignmentsVerified = false;
-              continue;
-            }
-            final module = item['cmid'];
-            if (module is int) {
-              final original = seenModules.putIfAbsent(module, () => id);
-              if (original != id) {
-                byId.remove(original.toString());
-                assignmentsVerified = false;
-                continue;
-              }
             }
             final assignment = _assignmentFromRow(
               item,
