@@ -66,30 +66,50 @@ class StrictIsepPortalParser extends IsepPortalParser {
     return byId.values.toList();
   }
 
+  static final _yearHeading = RegExp(r'\b\d{4}\s*[/\-]');
+  static final _yearRange = RegExp(r'\b(\d{4})\s*[/\-]\s*(\d{2,4})\b');
+
+  static int? _consecutiveAcademicYear(String label) {
+    final matches = _yearRange.allMatches(label).toList();
+    if (matches.length != 1) return null;
+    final start = int.parse(matches.single.group(1)!);
+    final end = matches.single.group(2)!;
+    return (end == '${start + 1}' ||
+            end == '${(start + 1) % 100}'.padLeft(2, '0'))
+        ? start
+        : null;
+  }
+
   static String _latestDatedStudentFileSection(String html) {
     final document = html_parser.parse(html);
-    final accordion = document.querySelector('#accordionStudentFile');
-    if (accordion == null) return html;
-    final candidates = <({int year, Element section})>[];
-    Element? heading;
-    for (final child in accordion.children) {
+    final accordions = document.querySelectorAll('#accordionStudentFile');
+    if (accordions.isEmpty) return html;
+    if (accordions.length != 1) throw _invalidRows('academic history');
+
+    // Keep headings even when the corresponding panel is missing. Otherwise a
+    // truncated current curriculum can be mistaken for a verified older one.
+    final candidates = <({int year, List<Element> panels})>[];
+    List<Element>? panels;
+    for (final child in accordions.single.children) {
       if (child.localName == 'h3') {
-        heading = child;
-        continue;
+        panels = null;
+        if (!_yearHeading.hasMatch(child.text)) continue;
+        final year = _consecutiveAcademicYear(child.text);
+        if (year == null) throw _invalidRows('academic history');
+        panels = <Element>[];
+        candidates.add((year: year, panels: panels));
+      } else {
+        panels?.add(child);
       }
-      if (heading == null) continue;
-      final match = RegExp(
-        r'\b(\d{4})\s*[/\-]\s*\d{2,4}\b',
-      ).firstMatch(heading.text);
-      if (match == null) continue;
-      candidates.add((year: int.parse(match.group(1)!), section: child));
     }
     if (candidates.isEmpty) throw _invalidRows('academic history');
     candidates.sort((a, b) => b.year.compareTo(a.year));
-    if (candidates.length > 1 && candidates.first.year == candidates[1].year) {
+    final latest = candidates.first;
+    if ((candidates.length > 1 && latest.year == candidates[1].year) ||
+        latest.panels.length != 1) {
       throw _invalidRows('academic history');
     }
-    return candidates.first.section.outerHtml;
+    return latest.panels.single.outerHtml;
   }
 
   static bool _hasBoundedPartialGradeData(String html) {
@@ -114,29 +134,28 @@ class StrictIsepPortalParser extends IsepPortalParser {
     final document = html_parser.parse(html);
     final tabs = document.querySelectorAll('a[href^="#tabDisc"]');
     if (tabs.isNotEmpty) {
-      int? yearOf(String label) {
-        final match = RegExp(
-          r'\b(20\d{2})\s*[/\-]\s*(20\d{2}|\d{2})\b',
-        ).firstMatch(label);
-        if (match == null) return null;
-        final start = int.parse(match.group(1)!);
-        final end = match.group(2)!;
-        return (end == '${start + 1}' ||
-                end == '${(start + 1) % 100}'.padLeft(2, '0'))
-            ? start
-            : null;
-      }
-
-      final years = tabs.map((a) => yearOf(a.text)).whereType<int>().toList()
-        ..sort();
-      if (years.isEmpty) throw _invalidRows('enrolment');
-      final latest = tabs.where((a) => yearOf(a.text) == years.last).toList();
+      final years = tabs.map((a) => _consecutiveAcademicYear(a.text)).toList();
+      if (years.any((year) => year == null)) throw _invalidRows('enrolment');
+      final latestYear = years.cast<int>().reduce((a, b) => a > b ? a : b);
+      final latest = tabs
+          .where((a) => _consecutiveAcademicYear(a.text) == latestYear)
+          .toList();
       if (latest.length != 1) throw _invalidRows('enrolment');
       final tab = latest.single;
-      final panel = document.getElementById(
-        tab.attributes['href']!.substring(1),
-      );
-      if (panel == null) throw _invalidRows('enrolment');
+      final href = tab.attributes['href']!;
+      if (tabs
+              .where((candidate) => candidate.attributes['href'] == href)
+              .length !=
+          1) {
+        throw _invalidRows('enrolment');
+      }
+      final panelId = href.substring(1);
+      final panels = document
+          .querySelectorAll('[id]')
+          .where((element) => element.id == panelId)
+          .toList();
+      if (panels.length != 1) throw _invalidRows('enrolment');
+      final panel = panels.single;
       final anchors = panel
           .querySelectorAll('a[href]')
           .where(
