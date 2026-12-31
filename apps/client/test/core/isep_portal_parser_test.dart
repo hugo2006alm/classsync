@@ -1374,6 +1374,26 @@ void main() {
       },
     );
 
+    test('conflicting formula labels cannot share one persisted identity', () {
+      final result = parser.parseEditionFormulas(
+        '<a id="UcYearEdition1_lnkYearEdition">2026/2027</a>'
+        '<section><h2>Avalia&ccedil;&atilde;o</h2><table><tr>'
+        '<th>Regime</th><th>Componente</th><th>Peso</th></tr>'
+        '<tr><td>Normal</td><td>Exam</td><td>100%</td></tr>'
+        '<tr><td>NORMAL</td><td>Lab</td><td>100%</td></tr>'
+        '<tr><td>Recurso</td><td>Resit</td><td>100%</td></tr>'
+        '</table></section>',
+        sourceUrl: 'https://portal.isep.ipp.pt/fixture',
+        course: course,
+      );
+      expect(result.map((f) => f.label), ['Recurso']);
+      expect(result.single.id, 'edition:12:recurso');
+      expect(
+        GradeCalculator.calculate(result.single, target: 10).possible,
+        isTrue,
+      );
+    });
+
     test('does not add the exam to a complete coursework scheme', () {
       final components = formulas(courseworkWeight: 100).single.components;
       expect(components.map((e) => e.name), ['M1 - NR']);
@@ -1433,6 +1453,7 @@ void main() {
     var partial = false;
     var failedFiche = false;
     var publishedGlobalExam = false;
+    var conflictingAlternatives = false;
     var unlinkedFiche = false;
     String? directFicheYear;
     var directFicheHasOfficialGrid = true;
@@ -1508,6 +1529,15 @@ void main() {
               '<a href="/intranet/education/visualiza_ficha_uc_v10.aspx?cde=${options.uri.queryParameters['id']}&amp;hist=saved" aria-label="Course unit information"><span></span></a>'
                   '<a href="https://elsewhere.invalid/visualiza_ficha_uc_v10.aspx?cde=12">Ficha</a>',
             '/intranet/education/visualiza_ficha_uc_v10.aspx'
+                when conflictingAlternatives =>
+              '<a id="UcYearEdition1_lnkYearEdition">2026/2027</a>'
+                  '<section><h2>Avalia&ccedil;&atilde;o</h2><table><tr>'
+                  '<th>Regime</th><th>Componente</th><th>Peso</th></tr>'
+                  '<tr><td>Normal</td><td>Exam</td><td>100%</td></tr>'
+                  '<tr><td>NORMAL</td><td>Lab</td><td>invalid</td></tr>'
+                  '<tr><td>Recurso</td><td>Resit</td><td>100%</td></tr>'
+                  '</table></section>',
+            '/intranet/education/visualiza_ficha_uc_v10.aspx'
                 when publishedGlobalExam =>
               _fucGlobalWeightHtml(),
             '/intranet/education/visualiza_ficha_uc_v10.aspx' =>
@@ -1568,6 +1598,14 @@ void main() {
       );
       return result;
     }
+
+    conflictingAlternatives = true;
+    final conflictClient = await freshClient();
+    final unambiguous = (await conflictClient.getFucFormulas()).single;
+    expect(unambiguous.label, 'Recurso');
+    expect(unambiguous.id, 'edition:12:recurso');
+    expect(unambiguous.components.single.sourceUrl, endsWith('cde=12'));
+    conflictingAlternatives = false;
 
     unlinkedFiche = true;
     directFicheYear = '2026/2027';
