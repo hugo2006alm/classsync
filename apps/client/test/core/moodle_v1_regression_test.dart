@@ -502,6 +502,39 @@ void main() {
       expect(result, isNull);
     },
   );
+  for (final duplicateFirst in [true, false]) {
+    test('a repeated instance cannot hide a cross-batch module conflict '
+        '(duplicate first: $duplicateFirst)', () async {
+      final duplicate = _assignment(1, module: 82);
+      final conflicting = _assignment(2, module: 82);
+      final client = _client(
+        (function, params) => switch (function) {
+          'core_webservice_get_site_info' => {'userid': 1, 'functions': []},
+          'core_enrol_get_users_courses' => [
+            for (var id = 1; id <= 11; id++) _course(id),
+          ],
+          'mod_assign_get_assignments' => {
+            'courses': [
+              for (final id
+                  in params.entries
+                      .where((e) => e.key.toString().startsWith('courseids['))
+                      .map((e) => e.value as int))
+                _courseAssignments(id, [
+                  if (id == 1) _assignment(1, module: 81),
+                  if (id == 10) duplicateFirst ? duplicate : conflicting,
+                  if (id == 11) duplicateFirst ? conflicting : duplicate,
+                  if (id == 11) _assignment(3, module: 83),
+                ]),
+            ],
+          },
+          _ => throw StateError(function),
+        },
+      );
+      final result = await client.synchronize('fixture', since: _now);
+      expect(result.assignmentSnapshotComplete, isFalse);
+      expect(result.assignments.map((a) => a.externalId), ['3']);
+    });
+  }
   test(
     'duplicate course-module identity across assignment instances remains ambiguous',
     () async {
