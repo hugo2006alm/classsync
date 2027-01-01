@@ -344,6 +344,7 @@ class MoodleClient {
     final byId = <String, MoodleAssignment>{};
     final seen = <int>{};
     final seenModules = <int, int>{};
+    final invisibleModules = <int>{};
     IntegrationException? firstAssignmentError;
     IntegrationException? authenticationFailure;
     var assignmentReadSucceeded = false;
@@ -391,6 +392,12 @@ class MoodleClient {
             .toSet();
         if (returnedIds.length != courseRows.length) {
           throw _invalidAssignmentSnapshot;
+        }
+        final warnings = response['warnings'];
+        if (warnings is List) {
+          invisibleModules.addAll(
+            warnings.map(_moduleVisibilityWarningId).whereType<int>(),
+          );
         }
         if (returnedIds.length != batch.length ||
             !_onlyModuleVisibilityWarnings(response['warnings'], courseRows)) {
@@ -441,6 +448,16 @@ class MoodleClient {
     }
     if (!assignmentReadSucceeded) {
       throw firstAssignmentError ?? _invalidAssignmentSnapshot;
+    }
+
+    // A module warning may originate in a different batch from the visible
+    // assignment. Treat conflicting evidence as partial in either order and
+    // do not overwrite a saved deadline with that assignment.
+    for (final module in invisibleModules) {
+      final owner = seenModules[module];
+      if (owner == null) continue;
+      assignmentsVerified = false;
+      byId.remove(owner.toString());
     }
 
     final now = DateTime.now();
@@ -944,14 +961,19 @@ class MoodleClient {
           if (assignment['cmid'] is int) assignment['cmid'] as int,
     };
     return warnings.every((warning) {
-      if (warning is! Map ||
-          warning['item'] != 'module' ||
-          warning['warningcode'] != '1') {
-        return false;
-      }
-      final id = warning['itemid'];
-      return id is int && id > 0 && !visibleModuleIds.contains(id);
+      final id = _moduleVisibilityWarningId(warning);
+      return id != null && !visibleModuleIds.contains(id);
     });
+  }
+
+  static int? _moduleVisibilityWarningId(Object? warning) {
+    if (warning is! Map ||
+        warning['item'] != 'module' ||
+        warning['warningcode'] != '1') {
+      return null;
+    }
+    final id = warning['itemid'];
+    return id is int && id > 0 ? id : null;
   }
 
   Future<dynamic> _call(
