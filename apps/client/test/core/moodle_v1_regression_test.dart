@@ -277,6 +277,50 @@ void main() {
     },
   );
 
+  for (final reversed in [false, true]) {
+    test(
+      'conflicting news post identities preserve cache (reversed: $reversed)',
+      () async {
+        final rows = [
+          {..._discussion(9), 'id': 109, 'parent': 0},
+          {..._discussion(10), 'id': 109, 'parent': 0},
+        ];
+        final client = _client(
+          (function, params) => switch (function) {
+            'core_webservice_get_site_info' => {'userid': 1},
+            'core_enrol_get_users_courses' => [_course(42), _course(43)],
+            'mod_assign_get_assignments' => {
+              'courses': [
+                _courseAssignments(42, []),
+                _courseAssignments(43, []),
+              ],
+            },
+            'mod_forum_get_forums_by_courses' => [
+              {'id': 7, 'course': 42, 'type': 'news'},
+              {'id': 8, 'course': 43, 'type': 'news'},
+            ],
+            'mod_forum_get_forum_discussions_paginated' => {
+              'discussions': [
+                if (params['forumid'] == 7) rows[reversed ? 1 : 0],
+                if (params['forumid'] == 8) ...[
+                  rows[reversed ? 0 : 1],
+                  {..._discussion(11), 'parent': 0},
+                  {..._discussion(12), 'parent': 101},
+                ],
+              ],
+              'warnings': [],
+            },
+            _ => throw StateError(function),
+          },
+        );
+        final bundle = await client.synchronize('fixture');
+        expect(bundle.announcementsVerified, isFalse);
+        expect(bundle.announcements.map((a) => a.externalId), ['11']);
+        expect(bundle.announcements.single.courseId, '43');
+      },
+    );
+  }
+
   test(
     'malformed or partial news response is not a verified empty list',
     () async {
