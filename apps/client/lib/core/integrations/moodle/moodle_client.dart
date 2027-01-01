@@ -605,6 +605,10 @@ class MoodleClient {
     if (forumById.length > 100) announcementsVerified = false;
     final byDiscussion = <String, MoodleAnnouncement>{};
     final seenDiscussions = <String>{};
+    // The returned root post ID must not belong to two discussions, even
+    // across different forum responses. Preserve cached rows on a conflict.
+    final postOwners = <int, String>{};
+    final conflictingDiscussions = <String>{};
     for (final forum in forumById.values.take(100)) {
       dynamic discussions;
       try {
@@ -641,7 +645,17 @@ class MoodleClient {
       for (final row in rows.take(20)) {
         if (row is Map && _positiveId(row['discussion'])) {
           final id = row['discussion'].toString();
-          if (!seenDiscussions.add(id)) {
+          final post = row['id'];
+          if (_positiveId(post)) {
+            final owner = postOwners.putIfAbsent(post as int, () => id);
+            if (owner != id) {
+              conflictingDiscussions.addAll([owner, id]);
+              byDiscussion.remove(owner);
+              byDiscussion.remove(id);
+              announcementsVerified = false;
+            }
+          }
+          if (!seenDiscussions.add(id) || conflictingDiscussions.contains(id)) {
             byDiscussion.remove(id);
             announcementsVerified = false;
             continue;
@@ -1132,6 +1146,9 @@ class MoodleClient {
   static bool _validDiscussion(Object? row) =>
       row is Map &&
       _positiveId(row['discussion']) &&
+      (!row.containsKey('id') || _positiveId(row['id'])) &&
+      (!row.containsKey('parent') ||
+          (row['parent'] is int && row['parent'] == 0)) &&
       _epochSeconds(row['created']) &&
       row['created'] != 0 &&
       (row['timemodified'] == null || _epochSeconds(row['timemodified'])) &&
