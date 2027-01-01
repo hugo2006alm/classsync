@@ -60,6 +60,10 @@ A zero due date means no dated
 deadline and is not converted into a fabricated date. Missing course-module
 identity links to the course, not an invented assignment-module URL.
 
+Forum discovery reads up to ten enrolled courses per request. A failed or
+malformed batch leaves news verification partial while unaffected batches
+can still recover notices; authentication, permission or rate-limit stops
+do not trigger more discovery or discussion requests.
 News pages are bounded recent windows, not complete forum history. The modern
 read requests newest modified discussions; the legacy read uses its documented
 modified sort. Every permitted forum is checked independently of the
