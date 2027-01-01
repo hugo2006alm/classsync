@@ -8,9 +8,13 @@ GradeComponent component(
   double? grade,
   double? minimum,
   String year = '2026/2027',
+  String? subjectId,
+  String? context,
 }) => GradeComponent(
   externalId: id,
   subjectCode: 'SYN',
+  subjectId: subjectId,
+  courseContext: context,
   subjectName: 'Synthetic module',
   name: name ?? id,
   academicYear: year,
@@ -24,8 +28,10 @@ AssessmentFormula formula(
   List<GradeComponent> components, {
   bool confirmed = true,
   double minimum = 9.5,
+  String? subjectId,
 }) => AssessmentFormula(
   id: 'synthetic',
+  subjectId: subjectId,
   label: 'Synthetic FUC',
   components: components,
   minimumFinalGrade: minimum,
@@ -33,6 +39,44 @@ AssessmentFormula formula(
 );
 
 void main() {
+  test(
+    'known course-plan and mapped subject conflicts cannot yield an estimate',
+    () {
+      final invalid = [
+        formula([
+          component('Exam', .5, context: 'Plan A'),
+          component('Lab', .5, context: 'Plan B'),
+        ]),
+        formula([
+          component('Exam', .5, subjectId: 'subject-a'),
+          component('Lab', .5, subjectId: 'subject-b'),
+        ]),
+        formula([
+          component('Exam', 1, subjectId: 'subject-b'),
+        ], subjectId: 'subject-a'),
+      ];
+      for (final f in invalid) {
+        final result = GradeCalculator.calculate(f, target: 10);
+        expect(result.calculable, isFalse);
+        expect(result.possible, isFalse);
+        expect(result.requiredAverage, isNull);
+      }
+
+      // Unknowns and normalized labels are not conflicts.
+      expect(
+        GradeCalculator.calculate(
+          formula([
+            component('Exam', .4, context: 'Plan A', subjectId: 'subject-a'),
+            component('Lab', .3, context: 'plan A'),
+            component('Project', .3),
+          ], subjectId: 'subject-a'),
+          target: 10,
+        ).calculable,
+        isTrue,
+      );
+    },
+  );
+
   test('decimal weights distinguish zero from an absent NR mark', () {
     final actual = GradeCalculator.calculate(
       formula([
