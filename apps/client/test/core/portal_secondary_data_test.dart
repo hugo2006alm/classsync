@@ -25,6 +25,42 @@ final layoutChanged = isA<IntegrationException>().having(
 );
 
 void main() {
+  test(
+    'malformed explicit outstanding balance or payment date cannot certify a charge',
+    () {
+      const header =
+          '<table><tr><th>ID</th><th>Descricao</th><th>Valor</th><th>Por pagar</th><th>Vencimento</th><th>Estado</th><th>Data pagamento</th></tr>';
+      const row =
+          '<tr><td>fee-a</td><td>Propina</td><td>100</td><td>60</td><td>28/10/2026</td><td>Pendente</td><td>27/10/2026</td></tr>';
+      expect(
+        parser.parseTuitionCharges('$header$row</table>', sourceUrl: portal),
+        hasLength(1),
+      );
+      for (final broken in [
+        row.replaceFirst('>60<', '>unavailable<'),
+        row.replaceFirst('27/10/2026', '31/02/2026'),
+      ]) {
+        expect(
+          () => parser.parseTuitionCharges(
+            '$header$broken</table>',
+            sourceUrl: portal,
+          ),
+          throwsA(layoutChanged),
+        );
+      }
+      // A genuinely absent optional monetary value is not malformed.
+      expect(
+        parser
+            .parseTuitionCharges(
+              '$header${row.replaceFirst('>60<', '><')}</table>',
+              sourceUrl: portal,
+            )
+            .single
+            .outstandingAmount,
+        isNull,
+      );
+    },
+  );
   test('complete plan preserves future and partial installments', () {
     final values = parser.parseTuitionCharges(
       plan('$partialRow$futureRow'),

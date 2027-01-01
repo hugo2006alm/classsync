@@ -4779,16 +4779,15 @@ class IsepPortalParser {
           'total',
         ]),
       );
-      final outstanding = _money(
-        _value(row, const [
-          'valor pendente',
-          'em divida',
-          'valor em divida',
-          'por pagar',
-          'saldo',
-          'restante',
-        ]),
-      );
+      final rawOutstanding = _value(row, const [
+        'valor pendente',
+        'em divida',
+        'valor em divida',
+        'por pagar',
+        'saldo',
+        'restante',
+      ]);
+      final outstanding = _money(rawOutstanding);
       final rawReference = _value(row, const [
         'referencia multibanco',
         'referencia pagamento',
@@ -4800,9 +4799,24 @@ class IsepPortalParser {
         'mora',
         'em atraso',
       ]);
+      final rawPaidDate = _value(row, const [
+        'data pagamento',
+        'pago em',
+        'data liquidacao',
+        'liquidado em',
+      ]);
+      final rawPaidTime = _value(row, const [
+        'hora pagamento',
+        'hora liquidacao',
+      ]);
+      final paidAt = _secondaryDateTime(rawPaidDate, rawPaidTime);
       if (row.values.every((value) => value.trim().isEmpty)) continue;
       if (title.isEmpty ||
           (rawDue.isNotEmpty && dueAt == null) ||
+          (rawOutstanding.isNotEmpty &&
+              (outstanding == null || !outstanding.isFinite)) ||
+          ((rawPaidDate.isNotEmpty || rawPaidTime.isNotEmpty) &&
+              paidAt == null) ||
           (status == TuitionPaymentState.paid &&
               outstanding != null &&
               outstanding > 0)) {
@@ -4849,15 +4863,7 @@ class IsepPortalParser {
           amount: amount,
           outstandingAmount: outstanding,
           dueAt: dueAt,
-          paidAt: _secondaryDateTime(
-            _value(row, const [
-              'data pagamento',
-              'pago em',
-              'data liquidacao',
-              'liquidado em',
-            ]),
-            _value(row, const ['hora pagamento', 'hora liquidacao']),
-          ),
+          paidAt: paidAt,
           hasLateInterest:
               (_money(lateInterest) ?? 0) > 0 ||
               const {
