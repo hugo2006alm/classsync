@@ -347,6 +347,9 @@ void main() {
                 _assignment(1, module: 81),
                 _assignment(2, module: 82),
                 _assignment(3, module: 83),
+                _assignment(4, module: 84),
+                _assignment(5, module: 85),
+                _assignment(6, module: 86),
               ]),
             ],
           },
@@ -360,6 +363,9 @@ void main() {
                   mark(1, module: 81),
                   mark(2, module: 82, hidden: true),
                   mark(3),
+                  mark(99, module: 84),
+                  mark(5, module: 85),
+                  mark(100, module: 85),
                 ],
               },
             ],
@@ -377,6 +383,12 @@ void main() {
       expect(by('2').mark, isNull);
       expect(by('3').markChecked, isTrue);
       expect(by('3').mark?.maximum, 25);
+      // A foreign primary item claiming a known module can neither withdraw
+      // nor certify its mark. A genuinely absent sibling remains verified.
+      expect(by('4').markChecked, isFalse);
+      expect(by('5').markChecked, isFalse);
+      expect(by('6').markChecked, isTrue);
+      expect(by('6').mark, isNull);
     },
   );
 
