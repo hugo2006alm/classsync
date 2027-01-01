@@ -578,7 +578,11 @@ void main() {
           {'item': item, 'warningcode': code, 'itemid': id},
         ];
         final result = await client.synchronize('fixture');
-        expect(result.assignments.single.externalId, '7');
+        if (item == 'module' && code == '1' && id == 84) {
+          expect(result.assignments, isEmpty);
+        } else {
+          expect(result.assignments.single.externalId, '7');
+        }
         expect(result.assignmentsVerified, verified, reason: '$item/$code/$id');
       }
     },

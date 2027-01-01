@@ -56,6 +56,49 @@ Map<String, Object> _discussion(int id) => {
 };
 
 void main() {
+  for (final warningFirst in <bool?>[true, false, null]) {
+    test(
+      'visibility contradiction across assignment batches (warning first: $warningFirst)',
+      () async {
+        final client = _client(
+          (function, params) => switch (function) {
+            'core_webservice_get_site_info' => {'userid': 1, 'functions': []},
+            'core_enrol_get_users_courses' => [
+              for (var id = 1; id <= 11; id++) _course(id),
+            ],
+            'mod_assign_get_assignments' => {
+              'courses': [
+                for (final id
+                    in params.entries
+                        .where((e) => e.key.toString().startsWith('courseids['))
+                        .map((e) => e.value as int))
+                  _courseAssignments(id, [
+                    if (id == (warningFirst == true ? 11 : 1))
+                      _assignment(1, module: 81),
+                    if (id == 11) _assignment(2, module: 82),
+                  ]),
+              ],
+              'warnings': [
+                if (warningFirst != null &&
+                    (params['courseids[0]'] == 1) == warningFirst)
+                  {'item': 'module', 'itemid': 81, 'warningcode': '1'},
+                {'item': 'module', 'itemid': 83, 'warningcode': '1'},
+              ],
+            },
+            _ => throw StateError(function),
+          },
+        );
+        final result = await client.synchronize('fixture', since: _now);
+        expect(result.assignmentsVerified, warningFirst == null);
+        expect(result.assignmentSnapshotComplete, warningFirst == null);
+        expect(result.assignments.map((a) => a.externalId).toSet(), {
+          if (warningFirst == null) '1',
+          '2',
+        });
+      },
+    );
+  }
+
   test('unscoped assignment metadata cannot mark a task submitted', () async {
     final client = _client(
       (function, _) => switch (function) {

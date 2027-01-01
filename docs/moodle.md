@@ -53,7 +53,10 @@ reconciles all verified dated assignments even when their modification
 timestamp did not change. This handles new course enrollments, per-user due
 date changes and removed/withdrawn deadlines. Only a complete, verified list
 within the budget may replace those deadlines. Partial responses merge
-verified rows without deleting the others. A zero due date means no dated
+verified rows without deleting the others. A visibility warning contradicting
+a visible module in any batch suppresses that assignment and makes the
+refresh partial; known deadlines are retained until unambiguous evidence.
+A zero due date means no dated
 deadline and is not converted into a fabricated date. Missing course-module
 identity links to the course, not an invented assignment-module URL.
 
