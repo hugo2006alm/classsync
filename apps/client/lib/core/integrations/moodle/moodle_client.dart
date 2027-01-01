@@ -814,6 +814,11 @@ class MoodleClient {
       ))
         a.externalId: a,
     };
+    final moduleOwners = {
+      for (final assignment in byId.values)
+        ?assignment.moduleId: assignment.externalId,
+    };
+    final conflicts = <String>{};
     final gradeItemIds = <int>{};
     for (final item in items.cast<Map>()) {
       final gradeItemId = item['id'];
@@ -837,13 +842,20 @@ class MoodleClient {
       }
       if (item['itemnumber'] != 0) continue;
       final id = item['iteminstance'].toString();
+      // Even an out-of-scope primary item can claim a known course module.
+      // Do not mistake contradictory evidence for an absent (withdrawn) mark.
+      final module = item['cmid'];
+      if (_positiveId(module)) {
+        final owner = moduleOwners.putIfAbsent(module.toString(), () => id);
+        if (owner != id) conflicts.addAll([owner, id]);
+      }
       if (byId.containsKey(id)) (identified[id] ??= []).add(item);
     }
     final marks = <String, MoodleAssignmentMark>{};
     // An absent primary item in a complete scoped report is distinct from an
     // ambiguous/malformed returned one. The latter must not withdraw a cache.
     final verified = byId.keys
-        .where((id) => !identified.containsKey(id))
+        .where((id) => !identified.containsKey(id) && !conflicts.contains(id))
         .toSet();
     bool? flag(Map item, String key) {
       final value = item[key];
@@ -853,7 +865,7 @@ class MoodleClient {
     }
 
     for (final entry in identified.entries) {
-      if (entry.value.length != 1) continue;
+      if (entry.value.length != 1 || conflicts.contains(entry.key)) continue;
       final item = entry.value.single;
       final module = byId[entry.key]!.moduleId;
       if (item['cmid'] != null &&
