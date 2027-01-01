@@ -56,6 +56,71 @@ Map<String, Object> _discussion(int id) => {
 };
 
 void main() {
+  for (final errorCode in <String?>[
+    null,
+    'invalidresponse',
+    'invalidtoken',
+    'accessexception',
+  ]) {
+    test('bounded forum discovery (second batch error: $errorCode)', () async {
+      final batches = <List<int>>[];
+      final news = <int>[];
+      final client = _client((function, params) {
+        final ids = params.entries
+            .where((e) => e.key.toString().startsWith('courseids['))
+            .map((e) => e.value as int)
+            .toList();
+        switch (function) {
+          case 'core_webservice_get_site_info':
+            return {'userid': 1};
+          case 'core_enrol_get_users_courses':
+            return [for (var i = 1; i <= 27; i++) _course(i)];
+          case 'mod_assign_get_assignments':
+            return {
+              'courses': [for (final id in ids) _courseAssignments(id, [])],
+            };
+          case 'mod_forum_get_forums_by_courses':
+            batches.add(ids);
+            if (ids.length > 10 || (errorCode != null && ids.contains(11))) {
+              return {
+                'exception': 'moodle_exception',
+                'errorcode': errorCode ?? 'invalidresponse',
+              };
+            }
+            return [
+              for (final id in ids)
+                {'id': id + 100, 'course': id, 'type': 'news'},
+            ];
+          case 'mod_forum_get_forum_discussions_paginated':
+            final id = params['forumid'] as int;
+            news.add(id);
+            return {
+              'discussions': [_discussion(id)],
+              'warnings': [],
+            };
+          default:
+            throw StateError(function);
+        }
+      });
+      final result = await client.synchronize('fixture');
+      final stop =
+          errorCode == 'invalidtoken' || errorCode == 'accessexception';
+      expect(batches.map((ids) => ids.length), stop ? [10, 10] : [10, 10, 7]);
+      expect(result.assignmentsVerified, isTrue);
+      expect(result.announcementsVerified, errorCode == null);
+      expect(
+        result.authenticationFailure?.code,
+        errorCode == 'invalidtoken' ? 'invalidtoken' : null,
+      );
+      expect(news, hasLength(stop ? 0 : (errorCode == null ? 27 : 17)));
+      expect(result.announcements.map((a) => a.courseId).toSet(), {
+        if (!stop)
+          for (var i = 1; i <= 27; i++)
+            if (errorCode == null || i <= 10 || i >= 21) '$i',
+      });
+    });
+  }
+
   for (final warningFirst in <bool?>[true, false, null]) {
     test(
       'visibility contradiction across assignment batches (warning first: $warningFirst)',

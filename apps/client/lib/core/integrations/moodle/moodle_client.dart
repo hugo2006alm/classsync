@@ -582,43 +582,62 @@ class MoodleClient {
       return bundle(const [], false);
     }
 
-    dynamic forumsJson;
-    try {
-      forumsJson = await _call(
-        token,
-        'mod_forum_get_forums_by_courses',
-        parameters: {
-          for (var index = 0; index < ids.length; index++)
-            'courseids[$index]': ids[index],
-        },
-        maxAttempts: 1,
-        timeout: const Duration(seconds: 8),
-      );
-    } on IntegrationException catch (error) {
-      stopOnAuth(error);
-      return bundle(const [], false);
-    }
-    if (forumsJson is! List) return bundle(const [], false);
     final forumById = <int, Map>{};
     final seenForums = <int>{};
     var announcementsVerified = true;
-    for (final forum in forumsJson) {
-      if (forum is! Map ||
-          !_positiveId(forum['id']) ||
-          !_positiveId(forum['course']) ||
-          !ids.contains(forum['course']) ||
-          forum['type'] is! String) {
+    // The full forum discovery response can contain large descriptions and
+    // attachments. Bound each read and let unaffected batches recover news
+    // instead of making one failed course batch hide every announcement.
+    for (var start = 0; start < ids.length && !stopOptionalReads; start += 10) {
+      final batch = ids.skip(start).take(10).toList();
+      dynamic forumsJson;
+      try {
+        forumsJson = await _call(
+          token,
+          'mod_forum_get_forums_by_courses',
+          parameters: {
+            for (var index = 0; index < batch.length; index++)
+              'courseids[$index]': batch[index],
+          },
+          maxAttempts: 1,
+          timeout: const Duration(seconds: 8),
+        );
+      } on IntegrationException catch (error) {
+        announcementsVerified = false;
+        stopOnAuth(error);
+        if (error.statusCode == 403 ||
+            const {
+              'accessexception',
+              'servicenotavailable',
+              'nopermissions',
+            }.contains(error.code)) {
+          return bundle(const [], false);
+        }
+        continue;
+      }
+      if (forumsJson is! List) {
         announcementsVerified = false;
         continue;
       }
-      final id = forum['id'] as int;
-      if (!seenForums.add(id)) {
-        announcementsVerified = false;
-        forumById.remove(id);
-      } else if (forum['type'] == 'news') {
-        forumById[id] = forum;
+      for (final forum in forumsJson) {
+        if (forum is! Map ||
+            !_positiveId(forum['id']) ||
+            !_positiveId(forum['course']) ||
+            !batch.contains(forum['course']) ||
+            forum['type'] is! String) {
+          announcementsVerified = false;
+          continue;
+        }
+        final id = forum['id'] as int;
+        if (!seenForums.add(id)) {
+          announcementsVerified = false;
+          forumById.remove(id);
+        } else if (forum['type'] == 'news') {
+          forumById[id] = forum;
+        }
       }
     }
+    if (stopOptionalReads) return bundle(const [], false);
     if (forumById.length > 100) announcementsVerified = false;
     final byDiscussion = <String, MoodleAnnouncement>{};
     final seenDiscussions = <String>{};
