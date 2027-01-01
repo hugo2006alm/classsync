@@ -9,7 +9,8 @@ recovery introduced before this issue.
 
 - A grade estimate requires confirmed weights adding to 100% (only small
   rounding tolerance), finite values/thresholds on the 0–20 scale, unique
-  component identities, and compatible known course codes and academic years.
+  component identities, and compatible known course codes, academic years,
+  mapped subject IDs and course-plan contexts.
   An invalid/incomplete structure explicitly declines to calculate; it is
   not a valid but unreachable grade target. Zero is a published mark; a
   missing mark remains unknown, including non-repeatable coursework (NR).

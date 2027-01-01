@@ -1325,6 +1325,8 @@ class GradeCalculator {
     final ids = <String>{};
     final names = <String>{};
     final years = <String>{};
+    final subjectIds = <String>{(formula.subjectId ?? '').trim()}..remove('');
+    final courseContexts = <String>{};
     final subjectCodes = <String>{
       SubjectMapper.normalize(formula.subjectCode ?? ''),
     }..remove('');
@@ -1342,6 +1344,10 @@ class GradeCalculator {
       }
       final year = item.academicYear?.trim();
       if (year != null && year.isNotEmpty) years.add(year);
+      final subjectId = item.subjectId?.trim();
+      if (subjectId != null && subjectId.isNotEmpty) subjectIds.add(subjectId);
+      final context = SubjectMapper.normalize(item.courseContext ?? '');
+      if (context.isNotEmpty) courseContexts.add(context);
       final code = SubjectMapper.normalize(item.subjectCode ?? '');
       if (code.isNotEmpty) subjectCodes.add(code);
       final part = item.weight;
@@ -1355,7 +1361,10 @@ class GradeCalculator {
         errors.add('Invalid mark or component minimum.');
       }
     }
-    if (years.length > 1 || subjectCodes.length > 1) {
+    if (years.length > 1 ||
+        subjectCodes.length > 1 ||
+        subjectIds.length > 1 ||
+        courseContexts.length > 1) {
       errors.add('Assessment components refer to conflicting course editions.');
     }
     if ((weight - 1).abs() >= _weightTolerance) {
