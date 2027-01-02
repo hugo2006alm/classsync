@@ -25,6 +25,45 @@ final layoutChanged = isA<IntegrationException>().having(
 );
 
 void main() {
+  test('conflicting explicit tuition installment evidence cannot count twice', () {
+    const header =
+        '<table><tr><th>ID Cobrança</th><th>Descrição</th><th>Prestação</th><th>Valor</th><th>Por pagar</th><th>Vencimento</th><th>Estado</th><th>Referência Multibanco</th><th>Juros Mora</th></tr>';
+    const matching =
+        '<tr><td>fee-a</td><td>Propina</td><td>2ª Prestação</td><td>100</td><td>100</td><td>28/10/2026</td><td>Pendente</td><td></td><td>0</td></tr>';
+    final conflictingDate = matching.replaceFirst('28/10/2026', '29/10/2026');
+    final conflictingAmount = matching.replaceFirst('>100<', '>110<');
+    for (final rows in [
+      conflictingDate,
+      conflictingAmount,
+      matching.replaceFirst('>100<', '><'),
+      matching.replaceFirst('28/10/2026', ''),
+      matching + conflictingDate.replaceFirst('fee-a', 'fee-b'),
+    ]) {
+      expect(
+        () => parser.parseTuitionCharges(
+          '${plan(futureRow)}$header$rows</table>',
+          sourceUrl: portal,
+        ),
+        throwsA(layoutChanged),
+      );
+    }
+    final unrelated = conflictingDate.replaceFirst('Propina', 'Seguro Escolar');
+    expect(
+      parser.parseTuitionCharges(
+        '${plan(futureRow)}$header$unrelated</table>',
+        sourceUrl: portal,
+      ),
+      hasLength(2),
+    );
+    expect(
+      parser.parseTuitionCharges(
+        '${plan(futureRow)}$header$matching</table>',
+        sourceUrl: portal,
+      ),
+      hasLength(1),
+    );
+  });
+
   test(
     'malformed explicit outstanding balance or payment date cannot certify a charge',
     () {

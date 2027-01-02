@@ -4897,19 +4897,23 @@ class IsepPortalParser {
                 (doc.amount! - plan.amount!).abs() < 0.01,
           )
           .toList();
-      final explicit = matches
+      final explicit = deduped
           .where(
             (doc) =>
+                !doc.id.startsWith('plan:') &&
                 doc.installment != null &&
                 plan.installment != null &&
                 _normalize(doc.installment!) == _normalize(plan.installment!) &&
                 _normalize(doc.title).contains('propina'),
           )
           .toList();
-      if (matches.isNotEmpty && explicit.length != 1) {
-        // Equal dates and amounts alone do not prove a document belongs to a
-        // payment-plan installment. Keep the saved cache rather than merging
-        // or counting a possibly duplicated payment.
+      if (explicit.length > 1 ||
+          (explicit.isNotEmpty && !matches.contains(explicit.single)) ||
+          (matches.isNotEmpty && explicit.isEmpty)) {
+        // Equal dates and amounts alone do not prove identity. Conversely,
+        // matching tuition/instalment labels with disagreeing date or amount
+        // could be an edited charge, or a different academic year. Without
+        // unambiguous evidence, keep the saved cache rather than count both.
         throw _unverifiedSecondary('tuition and payments');
       }
       if (explicit.isEmpty) {
